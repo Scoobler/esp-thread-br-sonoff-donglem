@@ -1,10 +1,12 @@
 import { ESPLoader, Transport } from "https://unpkg.com/esptool-js@0.7.1/bundle.js";
+import { isDmpkg1, parseDmpkg1, parseLegacyRaw, selectPublishedPackage, sha256 } from "./dmpkg.mjs";
 
 const $ = (id) => document.getElementById(id);
 const modeInputs = [...document.querySelectorAll('input[name="mode"]')];
+const developerMode = new URLSearchParams(window.location.search).get("developer") === "1";
 const MODE = {
-  fresh: { address: 0x0, manifestKey: "full", label: "Fresh installation", destructive: true },
-  upgrade: { address: 0x20000, manifestKey: "upgrade", label: "Upgrade", destructive: false }
+  fresh: { label: "Fresh installation", destructive: true },
+  upgrade: { label: "Upgrade", destructive: false }
 };
 let releaseManifest = null;
 let busy = false;
@@ -15,20 +17,24 @@ const log = (message) => {
 };
 const status = (message) => { $("status").textContent = message; log(message); };
 const currentMode = () => MODE[modeInputs.find(i => i.checked).value];
+const selection = () => ({ mode: modeInputs.find(i => i.checked).value, forceRcp: $("include-rcp").checked });
 
 function refresh() {
   const mode = currentMode();
-  const custom = $("source").value === "custom";
-  $("latest-details").hidden = custom;
-  $("custom-details").hidden = !custom;
+  const developerFile = developerMode && $("developer-file").files.length > 0;
+  $("developer-details").hidden = !developerMode;
   $("mode-warning").innerHTML = mode.destructive
-    ? "Fresh installation <strong>erases all ESP32 flash</strong> and clears existing network and Thread settings. Use this for first-time installation or when replacing stock Sonoff ESP32 firmware. The MG24 RCP is not changed."
-    : "Upgrade is <strong>only for devices already running Scoobler OpenThread Border Router firmware</strong>. It updates the ESP32 application and Web UI from <strong>0x20000</strong> while retaining supported network and Thread settings. Use Fresh installation when replacing stock Sonoff firmware.";
+    ? "Fresh installation <strong>erases all ESP32 flash</strong> and clears existing network and Thread settings. Use this for first-time installation or when replacing stock Sonoff ESP32 firmware. The browser never contacts the MG24."
+    : "Upgrade is <strong>only for devices already running Scoobler OpenThread Border Router firmware</strong>. It writes the validated partition table, both application slots, Web storage and rcp_fw while retaining supported network and Thread settings. Use Fresh installation when replacing stock Sonoff firmware.";
   $("confirmation-label").lastChild.textContent = mode.destructive
     ? " I understand this will erase all ESP32 settings, and have backed up my Thread dataset if one exists."
     : " This device already runs Scoobler OpenThread Border Router firmware, and I have backed up my Thread dataset.";
+  const legacyPublished = releaseManifest && !releaseManifest.packages;
+  $("include-rcp").disabled = !developerFile && legacyPublished;
+  $("rcp-hint").hidden = !(!developerFile && legacyPublished);
+  if (!developerFile && legacyPublished) $("include-rcp").checked = false;
   $("flash").disabled = busy || !$("confirm").checked ||
-    (custom ? !$("custom-file").files.length : !releaseManifest);
+    (developerMode ? !developerFile : !releaseManifest);
 }
 modeInputs.forEach(i => i.addEventListener("change", () => {
   // The acknowledgement belongs to the selected operation; changing
@@ -36,35 +42,33 @@ modeInputs.forEach(i => i.addEventListener("change", () => {
   $("confirm").checked = false;
   refresh();
 }));
-$("source").addEventListener("change", refresh);
-$("custom-file").addEventListener("change", refresh);
+$("developer-file").addEventListener("change", refresh);
 $("confirm").addEventListener("change", refresh);
+$("include-rcp").addEventListener("change", refresh);
 
-const bytesToHex = (array) => [...array].map(x => x.toString(16).padStart(2, "0")).join("");
-const sha256 = async (data) => bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", data)));
 const formatMiB = (n) => (n / 1024 / 1024).toFixed(2) + " MiB";
 
-async function getImage(mode) {
-  const custom = $("source").value === "custom";
-  if (custom) {
-    const file = $("custom-file").files[0];
+async function decodeFirmware(bytes, source) {
+  if (isDmpkg1(bytes)) {
+    status("Validating DMPKG1 structure and every flash-segment checksum…");
+    const firmware = await parseDmpkg1(bytes, selection());
+    status(`Validated ${firmware.variant} package with ${firmware.segments.length} explicit ESP32 segments.`);
+    return firmware;
+  }
+  const firmware = parseLegacyRaw(bytes, selection());
+  status(`${source} is a legacy raw v2.3.0-compatible image.`);
+  return firmware;
+}
+
+async function getFirmware() {
+  if (developerMode) {
+    const file = $("developer-file").files[0];
     if (!file) throw Error("Choose a firmware image");
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (bytes.length === 0) throw Error("Selected firmware file is empty");
-    // Merged full images are based at 0x0 but the bootloader begins at 0x1000.
-    if (mode.destructive && (bytes.length <= 0x1000 || bytes[0x1000] !== 0xe9)) {
-      throw Error("Fresh install merged image must contain the ESP32 bootloader at 0x1000 (magic 0xE9)");
-    }
-    if (!mode.destructive && bytes[0] !== 0xe9) {
-      throw Error("Upgrade image should start with an ESP32 application header (0xE9)");
-    }
-    status(`Loaded custom file ${file.name}, ${formatMiB(bytes.length)}`);
-    return bytes;
+    status(`Loaded developer package ${file.name}, ${formatMiB(bytes.length)}`);
+    return decodeFirmware(bytes, "Developer package");
   }
-  const record = releaseManifest[mode.manifestKey];
-  if (!record || !record.file || !/^[a-f0-9]{64}$/i.test(record.sha256)) {
-    throw Error("Invalid published firmware manifest");
-  }
+  const record = selectPublishedPackage(releaseManifest, selection());
   const url = new URL(record.file, window.location.href);
   if (url.origin !== window.location.origin) throw Error("Firmware URL must be hosted on this site");
   status(`Downloading ${record.file}…`);
@@ -77,14 +81,13 @@ async function getImage(mode) {
     throw Error("SHA-256 mismatch: refusing to flash firmware");
   }
   status("Firmware checksum verified.");
-  return new Uint8Array(data);
+  return decodeFirmware(new Uint8Array(data), "Published firmware");
 }
 
 async function flash() {
   if (busy) return;
   const mode = currentMode();
-  const custom = $("source").value === "custom";
-  if (!$("confirm").checked || (!custom && !releaseManifest)) return;
+  if (!$("confirm").checked || (developerMode ? !$("developer-file").files.length : !releaseManifest)) return;
   // The explicit mode-specific acknowledgement checkbox above is the
   // confirmation. Do not show a redundant native browser confirm dialog.
   busy = true; refresh();
@@ -96,7 +99,7 @@ async function flash() {
     // and hashing a multi-megabyte image, which can outlast that activation.
     status("Select the Dongle-M USB serial port in the browser prompt.");
     const port = await navigator.serial.requestPort();
-    const image = await getImage(mode);
+    const firmware = await getFirmware();
     transport = new Transport(port, true);
     const terminal = {
       clean() {},
@@ -116,19 +119,23 @@ async function flash() {
     if (mode.destructive) {
       status("Erasing entire ESP32 flash…");
       await loader.eraseFlash();
-      status("Full chip erase complete. Programming merged firmware at 0x0…");
+      status("Full chip erase complete. Programming validated package segments…");
     } else {
-      status("Programming upgrade image at 0x20000 without full-chip erase…");
+      status("Programming partition table, both app slots, Web storage, then rcp_fw without full-chip erase…");
     }
+    const fileArray = firmware.segments.map(segment => ({ data: segment.data, address: segment.address }));
+    const writtenBySegment = new Array(fileArray.length).fill(0);
+    const totalBytes = fileArray.reduce((sum, segment) => sum + segment.data.length, 0);
     await loader.writeFlash({
-      fileArray: [{ data: image, address: mode.address }],
+      fileArray,
       eraseAll: false,
       compress: true,
       flashMode: mode.destructive ? "dio" : "keep",
       flashFreq: mode.destructive ? "40m" : "keep",
       flashSize: mode.destructive ? "16MB" : "keep",
-      reportProgress(_index, written, total) {
-        $("progress").value = Math.min(100, 100 * written / total);
+      reportProgress(index, written) {
+        writtenBySegment[index] = written;
+        $("progress").value = Math.min(100, 100 * writtenBySegment.reduce((sum, value) => sum + value, 0) / totalBytes);
       }
     });
     // esptool-js v0.7.1 after("hard_reset") only deasserts RTS; it does
@@ -156,13 +163,14 @@ async function loadManifest() {
     const response = await fetch("./firmware.json", { cache: "no-store" });
     if (!response.ok) throw Error("No published firmware manifest available yet");
     const json = await response.json();
-    if (!json.version || json.full?.offset !== 0 || json.upgrade?.offset !== 0x20000 ||
-        !json.full?.file || !json.upgrade?.file) throw Error("Firmware manifest is invalid");
+    if (!json.version || (!json.packages && (!json.full?.file || !json.upgrade?.file))) throw Error("Firmware manifest is invalid");
     releaseManifest = json;
-    $("release").textContent = `Published release: ${json.version} · Fresh: ${json.full.file} · Upgrade: ${json.upgrade.file}`;
+    $("release").textContent = json.packages
+      ? `Published release: ${json.version} · DMPKG1 packages available for Fresh installation and Upgrade.`
+      : `Published release: ${json.version} · Legacy raw images available for Fresh installation and Upgrade.`;
     status(`Release ${json.version} available.`);
   } catch (error) {
-    $("release").textContent = `Published release unavailable: ${error.message}. You can still use a trusted custom file.`;
+    $("release").textContent = `Published release unavailable: ${error.message}.`;
     status("No published firmware loaded.");
   }
   refresh();

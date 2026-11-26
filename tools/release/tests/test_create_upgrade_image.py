@@ -48,6 +48,16 @@ class UpgradeImageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Partition layout changed"):
             UPGRADE.check_partition_table(self.table)
 
+    def test_appended_rcp_layout_keeps_legacy_upgrade_compatible(self):
+        entries = []
+        for label, (offset, size) in UPGRADE.RCP_LAYOUT.items():
+            ptype = 0 if label.startswith("ota_") else 1
+            subtype = 0 if label == "otadata" else 2
+            entries.append(struct.pack("<HBBII16sI", 0x50AA, ptype, subtype, offset, size,
+                                       label.encode().ljust(16, b"\x00"), 0))
+        self.table.write_bytes(b"".join(entries) + b"\xeb\xeb" + b"\x00" * 30)
+        UPGRADE.check_partition_table(self.table)
+
     def test_upgrade_image_offsets_and_preservation_boundary(self):
         import subprocess
         import sys

@@ -71,5 +71,9 @@ docs/_build
 # Local hardware-test bundles
 /artifacts/
 
+# MG24 firmware redistribution is not yet established. Local test or supplied
+# Gecko Bootloader images must not enter the repository.
+*.gbl
+
 # Local maintenance prompt
 /LOCAL_*.md

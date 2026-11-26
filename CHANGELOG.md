@@ -7,6 +7,23 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Add the unvalidated DMPKG1 Web Flasher integration: schema and per-segment
+  SHA-256 validation before any erase/write, explicit ESP32 flash offsets, and
+  normal or `+RCP` package selection through one MG24 checkbox. The browser
+  only stages bundled MG24 data in ESP32 `rcp_fw` storage; it never contacts or
+  flashes the MG24.
+- Extend tagged-release packaging to publish the four checksum-pinned DMPKG1
+  variants and their checksums when the required MG24 source metadata is
+  configured. Legacy v2.3.0 raw `.bin` files remain supported by the flasher.
+
+### Validation
+
+- Added browser-package tests with synthetic MG24 storage fixtures, plus
+  DMPKG1 builder validation. No DMPKG1 firmware or MG24 update path has been
+  hardware validated.
+
 ### Documentation
 
 - Rework the README for the published v2.3.0 release: make the installation

@@ -185,7 +185,7 @@ Use desktop **Chrome or Edge** with a USB-C connection to the Dongle-M. The page
 3. Choose the correct operation:
    - **Fresh installation:** for devices still running Sonoff's ESP32 firmware, or when you want to start over. **This erases the ESP32's saved settings**, including Wi-Fi credentials and the Thread dataset.
    - **Upgrade:** only for a Dongle-M already running a compatible version of **this project's firmware**. Keeps the saved Wi-Fi and Thread settings; **do not use it to convert directly from Sonoff firmware**.
-4. Leave **Latest published release** selected, acknowledge the selected operation and click **Connect and flash**. The **Custom .bin** option is intended for development/testing.
+4. Leave the published release selected, optionally enable **Also install/update MG24 OpenThread firmware**, acknowledge the selected operation and click **Connect and flash**.
 5. Wait for the ESP32 to restart. With Fresh installation, connect via Ethernet or configure Wi-Fi and restore the Thread dataset if needed. With Upgrade, check that the existing connection and dataset were retained.
 
 Back up an existing [Thread dataset](#dataset-backup--upgrade-notes) before flashing, even when using Upgrade.

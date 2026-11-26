@@ -37,9 +37,36 @@ The UI offers two operations:
 - **Fresh installation:** explicit full-chip erase then merged image at `0x0`. This removes Wi-Fi credentials, Thread state and ESP32 settings. It is required when replacing the original Sonoff ESP32 firmware.
 - **Upgrade:** **only for an existing compatible installation of this project's firmware**. No full-chip erase; writes only the upgrade binary at `0x20000`. In the validated layout, this leaves NVS and OTA metadata untouched.
 
-Both operations support published firmware or a manually selected custom `.bin` file. The default published image is downloaded from GitHub Pages and verified against its SHA-256 checksum before flashing. Custom binary files require extra care and are not release-verified.
+Both operations select the published package from GitHub Pages and verify its SHA-256 checksum before flashing. A developer-only query-gated override remains available for local DMPKG1 hardware validation; legacy raw `.bin` parsing remains in the implementation for v2.3.0 rollback support.
 
 The published GitHub Pages flasher has completed a hardware Upgrade test, in addition to the pre-release Fresh/Upgrade validation. **Neither option flashes or changes the MG24 RCP.**
+
+### DMPKG1 candidate behaviour (not hardware validated)
+
+The next packaging format is DMPKG1. It carries separately addressed ESP32
+segments rather than one padded Upgrade image. Before opening an erase/write
+operation, the browser validates the package schema, complete payload layout,
+target addresses, and SHA-256 of every segment. A package selected with
+**Also install/update MG24 OpenThread firmware** only writes its `rcp_fw`
+SPIFFS image to the ESP32; the browser does not communicate with the MG24 or
+run a Gecko Bootloader protocol.
+
+For an Upgrade, the segments are written in this order: partition table,
+OTA0, OTA1, Web storage, then `rcp_fw`. No full-chip erase is used and NVS,
+OTA selection, and PHY storage are never addressed. A power interruption has
+the following bounded, unvalidated outcomes:
+
+| Stage reached | State after interruption |
+| --- | --- |
+| Before an ESP32 write | No flash change from the flasher. |
+| Partition table | The replacement table may be present while applications remain old. Preserved settings partitions are not deliberately erased. |
+| Either application slot | One or both application slots may contain a partial/new image; OTA selection is deliberately untouched. Boot outcome and recovery are not claimed. |
+| Web storage | Applications may be new while Web storage is old, new, or partial. |
+| `rcp_fw` | The ESP32-held SPIFFS image may be old, new, or partial. The browser has still not changed the MG24. |
+
+This sequencing deliberately avoids erasing preserved settings, but it is not
+atomic and no power-loss recovery claim is made. Hardware validation is
+required before a DMPKG1 release.
 
 ## Manual USB commands
 

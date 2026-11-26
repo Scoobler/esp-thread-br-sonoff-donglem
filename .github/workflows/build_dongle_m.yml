@@ -28,7 +28,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v5
       - name: Check JavaScript module syntax
-        run: node --check site/flasher/flasher.js
+        run: |
+          node --check site/flasher/flasher.js
+          node --check site/flasher/dmpkg.mjs
+          node --test site/flasher/tests/*.test.mjs
 
   build:
     name: Build Dongle-M firmware
@@ -115,10 +118,45 @@ jobs:
             examples/basic_thread_border_router/build-sonoff-dongle-m \
             --output "artifacts/${UPGRADE_NAME}"
 
+      - name: Create checksum-pinned DMPKG1 release packages
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          MG24_REDISTRIBUTION_APPROVED: ${{ vars.MG24_REDISTRIBUTION_APPROVED }}
+          MG24_FIRMWARE_PATH: ${{ vars.MG24_FIRMWARE_PATH }}
+          MG24_FIRMWARE_SHA256: ${{ vars.MG24_FIRMWARE_SHA256 }}
+          MG24_FIRMWARE_VERSION: ${{ vars.MG24_FIRMWARE_VERSION }}
+          MG24_UART_BAUD: ${{ vars.MG24_UART_BAUD }}
+        run: |
+          set -euo pipefail
+          [[ "${MG24_REDISTRIBUTION_APPROVED:-}" == "true" ]] || { echo "::error::MG24 redistribution permission is pending; set MG24_REDISTRIBUTION_APPROVED=true only after approval"; exit 1; }
+          : "${MG24_FIRMWARE_PATH:?Set MG24_FIRMWARE_PATH to a runner-local, permission-cleared MG24 image before tagging}"
+          : "${MG24_FIRMWARE_SHA256:?Set the MG24 firmware SHA-256 repository variable before tagging}"
+          : "${MG24_FIRMWARE_VERSION:?Set the MG24 firmware version repository variable before tagging}"
+          [[ -f "${MG24_FIRMWARE_PATH}" ]] || { echo "::error::MG24 firmware image is missing: ${MG24_FIRMWARE_PATH}"; exit 1; }
+          [[ "${MG24_FIRMWARE_SHA256}" =~ ^[a-fA-F0-9]{64}$ ]] || { echo "::error::MG24_FIRMWARE_SHA256 must be a SHA-256"; exit 1; }
+          MG24_UART_BAUD="${MG24_UART_BAUD:-115200}"
+          printf '%s  %s\n' "${MG24_FIRMWARE_SHA256}" "${MG24_FIRMWARE_PATH}" | sha256sum --check --strict
+          python3 tools/release/create_firmware_packages.py \
+            examples/basic_thread_border_router/build-sonoff-dongle-m \
+            --output-dir artifacts/packages \
+            --release-id "${GITHUB_REF_NAME}" \
+            --source-id "$(git rev-parse HEAD)" \
+            --esp32-version "${GITHUB_REF_NAME}" \
+            --mg24-image "${MG24_FIRMWARE_PATH}" \
+            --mg24-version "${MG24_FIRMWARE_VERSION}" \
+            --mg24-baud "${MG24_UART_BAUD}"
+          for variant in full upgrade full-rcp upgrade-rcp; do
+            source="artifacts/packages/dongle-m-${variant}.dmpkg"
+            destination="artifacts/sonoff-dongle-m-otbr-${GITHUB_REF_NAME}-${variant}.dmpkg"
+            mv "${source}" "${destination}"
+            mv "${source}.sha256" "${destination}.sha256"
+          done
+
       - name: Show firmware checksums
         shell: bash
         run: |
-          ls -lh artifacts/*.bin artifacts/*.sha256
+          ls -lh artifacts/*.bin artifacts/*.dmpkg artifacts/*.sha256 2>/dev/null || ls -lh artifacts/*.bin artifacts/*.sha256
           cat artifacts/*.sha256
 
       - name: Upload firmware artifacts
@@ -127,6 +165,7 @@ jobs:
           name: sonoff-dongle-m-firmware
           path: |
             artifacts/*.bin
+            artifacts/*.dmpkg
             artifacts/*.sha256
           if-no-files-found: error
           retention-days: 14
@@ -184,6 +223,7 @@ jobs:
           body_path: ${{ steps.release_notes.outputs.path }}
           files: |
             artifacts/*.bin
+            artifacts/*.dmpkg
             artifacts/*.sha256
           fail_on_unmatched_files: true
 
@@ -228,6 +268,7 @@ jobs:
           mkdir -p artifacts
           gh release download "${RELEASE_TAG}" \
             --pattern "sonoff-dongle-m-otbr-${RELEASE_TAG}*.bin*" \
+            --pattern "sonoff-dongle-m-otbr-${RELEASE_TAG}*.dmpkg*" \
             --dir artifacts
 
 
@@ -236,6 +277,8 @@ jobs:
         run: |
           set -euo pipefail
           node --check site/flasher/flasher.js
+          node --check site/flasher/dmpkg.mjs
+          node --test site/flasher/tests/*.test.mjs
 
       - name: Assemble GitHub Pages release site
         shell: bash
@@ -246,18 +289,38 @@ jobs:
           mkdir -p dist
           cp -r site/flasher/. dist/
           cp artifacts/*.bin dist/
+          find artifacts -maxdepth 1 -name '*.dmpkg' -exec cp {} dist/ \;
           python3 - <<'PY'
           import hashlib, json, os
           from pathlib import Path
 
           tag = os.environ["RELEASE_TAG"]
           dist = Path("dist")
+          packages = {
+              "full": f"sonoff-dongle-m-otbr-{tag}-full.dmpkg",
+              "upgrade": f"sonoff-dongle-m-otbr-{tag}-upgrade.dmpkg",
+              "full+rcp": f"sonoff-dongle-m-otbr-{tag}-full-rcp.dmpkg",
+              "upgrade+rcp": f"sonoff-dongle-m-otbr-{tag}-upgrade-rcp.dmpkg",
+          }
           images = {
               "full": (f"sonoff-dongle-m-otbr-{tag}.bin", 0),
               "upgrade": (f"sonoff-dongle-m-otbr-{tag}-upgrade.bin", 0x20000),
           }
           manifest = {"version": tag}
-          for key, (filename, offset) in images.items():
+          if all((dist / filename).is_file() for filename in packages.values()):
+              manifest["packages"] = {}
+              for key, filename in packages.items():
+                  path = dist / filename
+                  sha = hashlib.sha256(path.read_bytes()).hexdigest()
+                  expected = (Path("artifacts") / (filename + ".sha256")).read_text().split()[0]
+                  if sha != expected:
+                      raise SystemExit(f"Checksum mismatch for {filename}")
+                  manifest["packages"][key] = {"file": filename, "sha256": sha}
+          elif any((dist / filename).is_file() for filename in packages.values()):
+              raise SystemExit("Incomplete DMPKG1 release package set")
+          else:
+            # v2.3.0 and earlier published raw images. Keep them deployable.
+            for key, (filename, offset) in images.items():
               path = dist / filename
               if not path.is_file():
                   raise SystemExit(f"Required release image missing: {filename}")
