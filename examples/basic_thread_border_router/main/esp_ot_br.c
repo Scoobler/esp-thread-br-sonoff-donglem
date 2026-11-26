@@ -31,6 +31,7 @@
 
 #include "border_router_launch.h"
 #include "dongle_m_led.h"
+#include "dongle_m_rcp_bootloader.h"
 #include "dongle_m_rcp_probe.h"
 #include "esp_br_board.h"
 #include "esp_br_web.h"
@@ -115,6 +116,20 @@ void app_main(void)
 #endif
 
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_DONGLE_M_BOOTLOADER_DIAGNOSTIC
+    ESP_LOGW(TAG, "Temporary MG24 bootloader diagnostic enabled; no firmware upload will be attempted");
+    esp_err_t bootloader_error = dongle_m_rcp_bootloader_enter();
+    if (bootloader_error == ESP_OK) {
+        bootloader_error = dongle_m_rcp_bootloader_exit();
+    }
+    if (bootloader_error != ESP_OK) {
+        ESP_LOGW(TAG, "MG24 bootloader diagnostic failed: %s; continuing with normal Spinel probe",
+                 esp_err_to_name(bootloader_error));
+    } else {
+        ESP_LOGI(TAG, "MG24 bootloader diagnostic completed; UART%d is available for Spinel probe",
+                 CONFIG_ESP_BR_RCP_UART_PORT);
+    }
+#endif
     uint32_t detected_baud_rate;
     esp_err_t probe_error = dongle_m_rcp_probe(&detected_baud_rate);
     if (probe_error != ESP_OK) {

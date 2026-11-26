@@ -9,6 +9,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add an inactive, Sonoff-specific MG24 Gecko Bootloader control interface.
+  It owns UART1 only for an explicit session, sends the documented carriage
+  return, verifies the complete `BL >` menu prompt, then releases UART1 and
+  returns GPIO12 to a pulled-down input. It does not transfer firmware, alter
+  normal Spinel startup, or run automatically.
 - Add the unvalidated DMPKG1 Web Flasher integration: schema and per-segment
   SHA-256 validation before any erase/write, explicit ESP32 flash offsets, and
   normal or `+RCP` package selection through one MG24 checkbox. The browser
