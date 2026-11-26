@@ -72,11 +72,21 @@ def _sha256(data):
 
 
 def _contains_sampled_file_data(image, data):
-    """Check data pages without pretending the SPIFFS image is a flat file."""
+    """Check sampled data while allowing SPIFFS page metadata between chunks."""
     if not data:
         return False
     sample_size = min(16, len(data))
-    return all(image.find(data[offset:offset + sample_size]) >= 0 for offset in range(0, len(data), 64))
+    for offset in range(0, len(data), 64):
+        sample = data[offset:offset + sample_size]
+        if image.find(sample) >= 0:
+            continue
+        # SPIFFS can place a page header between two otherwise contiguous
+        # pieces of a file. Verify both sides independently rather than
+        # treating the serialized image as a flat file.
+        if not any(image.find(sample[:split]) >= 0 and image.find(sample[split:]) >= 0
+                   for split in range(1, len(sample))):
+            return False
+    return True
 
 
 def _find_spiffsgen(spiffsgen_path=None):

@@ -9,6 +9,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add an uninvoked, Dongle-M-specific MG24 Gecko Bootloader XMODEM-CRC
+  transfer backend. It streams and verifies staged SPIFFS metadata and GBL
+  SHA-256 before taking UART1, and verifies Spinel at 460800 baud after a
+  transfer. The normal boot path remains unchanged and cannot initiate it.
 - Add an inactive, Sonoff-specific MG24 Gecko Bootloader control interface.
   It owns UART1 only for an explicit session, sends the documented carriage
   return, verifies the complete `BL >` menu prompt, then releases UART1 and

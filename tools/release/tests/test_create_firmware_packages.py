@@ -69,6 +69,12 @@ class FirmwarePackageTests(unittest.TestCase):
             self.assertLessEqual(end, next_start, f"{label} overlaps {next_label}")
         self.assertEqual(PACKAGES.RCP_LAYOUT["web_storage"][0] + PACKAGES.RCP_LAYOUT["web_storage"][1], 0x6A0000)
 
+    def test_spiffs_sample_check_allows_page_metadata_between_chunks(self):
+        data = b"0123456789abcdef"
+        serialized = b"01234567SPIFFS-PAGE-METADATA89abcdef"
+        self.assertTrue(PACKAGES._contains_sampled_file_data(serialized, data))
+        self.assertFalse(PACKAGES._contains_sampled_file_data(serialized, b"0123456789abcdeg"))
+
     def test_upgrade_preserves_persistent_partitions(self):
         manifest, _payload = PACKAGES.read_package(self.create(self.root / "one")["upgrade"])
         self.assertFalse(manifest["flash"]["destructive"])
