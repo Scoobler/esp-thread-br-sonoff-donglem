@@ -18,4 +18,20 @@ menu "Sonoff Dongle-M Development Diagnostics"
             MG24 updater once during startup. Keep disabled for normal builds;
             this is not automatic RCP updating.
 
+    config ESP_BR_DONGLE_M_RCP_RECOVERY
+        bool
+        default y
+        help
+            Automatic recovery is part of the Dongle-M production policy. A
+            compatible RCP is retained unless the staged package explicitly
+            authorizes an eligible upgrade.
+
+    config ESP_BR_DONGLE_M_RCP_RECOVERY_RESET
+        bool "Reset exhausted MG24 recovery state once"
+        default n
+        help
+            Engineering recovery option. Clear only the Dongle-M RCP update
+            state in NVS before probing the MG24, then continue normally.
+            Leave disabled in production builds.
+
 endmenu

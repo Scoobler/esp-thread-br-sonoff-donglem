@@ -101,12 +101,31 @@ ESP-IDF v5.5.4 exposes `CONFIG_OPENTHREAD_RX_ON_WHEN_IDLE`. This requirement is 
 
 This changes only the host's required capability mask; it does not modify or fake the RCP's reported capabilities.
 
-Automatic RCP update is deliberately disabled. The v3 partition layout reserves
-an `rcp_fw` SPIFFS partition for explicitly staged diagnostic/package work, but
-the normal merged release image contains **no MG24 firmware** and does not
-invoke an update.
+The v3 partition layout reserves an `rcp_fw` SPIFFS partition for DMPKG1
+packages. The normal merged ESP32 image still contains **no MG24 firmware**;
+the package builder embeds the GBL in the DMPKG1 payload and the browser stages
+it locally. On the Dongle-M profile, automatic recovery is enabled for a
+missing or incompatible RCP. A separate `+RCP` package authorization permits
+only the known older stock 2.4.4 identity to be upgraded to the bundled
+2.4.5/460800 target. Newer, target and unknown custom identities are retained.
 
-The stock Sonoff RCP therefore remains the known-good baseline until replacement RCP firmware and a safe recovery/update process have been independently validated.
+The recovery controller validates metadata and the GBL SHA-256 before UART1
+bootloader entry, records a board-scoped `dongle_m_rcp` NVS state before every
+attempt, and verifies exact post-install Spinel identity and baud. Attempts
+are bounded at three per package/recovery episode. Power loss leaves the
+attempt state durable; a one-shot engineering Kconfig reset clears only this
+namespace and does not erase unrelated NVS. A successful build is not hardware
+validation. Checkpoint 4 rev3 subsequently passed the recorded
+automatic-recovery and compatible-RCP-retention hardware stages, but controlled
+failure recovery and final release validation remain outstanding; it is
+unreleased.
+
+Checkpoint 4 rev3 corrects the rev2 recovery panic: the Xtensa main-task call
+chain had inlined 2049-byte metadata and 512-byte hash buffers, exhausting the
+configured 5120-byte stack. The candidate now heap-allocates those buffers,
+keeps the validators out of the startup/update frames, and reports stack
+high-water and heap-integrity checkpoints. The corrected rev3 image was used
+for the recorded recovery/retention hardware stages.
 
 ---
 
@@ -310,10 +329,13 @@ tests). An explicitly enabled diagnostic migration from the stock 115200-baud
 RCP to the staged 460800-baud image also passed 16/16 post-migration regression
 tests and did not repeat on reboot.
 
-This diagnostic migration is not an automatic-update policy. Production
-automatic RCP updates remain disabled. The known remaining validation includes
-the native protocol harness, interrupted-update recovery, Zigbee-to-Thread
-migration, new Matter commissioning and long-term stability.
+This diagnostic migration was not an automatic-update policy at Checkpoint 3B.
+Checkpoint 4 rev3 adds a separate, bounded recovery policy. Its recorded
+hardware acceptance passed automatic Zigbee-to-Thread recovery (13/13),
+already-upgraded handling (3/3), stock 115200 retention (6/6), and normal
+border-router operation (6/7). Controlled interrupted-installation recovery,
+persistent retry handling, native C and JavaScript regression execution, new
+Matter commissioning, and final soak/release validation remain outstanding.
 
 The baseline is release-blocked: when the MG24 runs Zigbee firmware and the
 ESP32 has entered its red RCP-fault indication, later ESP32 flashing can report
@@ -335,25 +357,32 @@ also needs invalid-flash-ID rejection before destructive erase operations.
 | Merged ESP32 release image | **Hardware validated** |
 | Stock Sonoff MG24 RCP | **Supported / hardware validated** |
 | Forced diagnostic MG24 migration | **Hardware validated; not a release policy** |
-| Replacement MG24 RCP release path | **Future work / not validated** |
-| Automatic MG24 update | **Disabled** |
+| Replacement MG24 RCP package path | **Checkpoint 4 rev3 hardware-validated baseline; unreleased** |
+| Automatic MG24 recovery | **Bounded; recovery stages hardware validated, controlled-failure stages deferred** |
+| Optional older-stock `+RCP` upgrade | **Hardware validated; unreleased** |
 | ESP32 flashing after RCP fault | **Release blocker / root cause unverified** |
 
 ---
 
 ## Future RCP work
 
-The main remaining hardware work is a reproducible EFR32MG24 OpenThread RCP build for the Dongle-M.
+The main remaining hardware work is physical validation of the bundled
+EFR32MG24 OpenThread RCP recovery and optional upgrade policy on the Dongle-M.
+The package currently uses the stock Sonoff-compatible 2.4.5/460800 GBL; it is
+not part of the merged ESP32 image.
 
-Before a replacement RCP can become part of the normal release process, the following must be established and hardware validated:
+Before this unreleased baseline can become part of the normal release process, the
+following must be established and hardware validated:
 
 - exact MG24 target and memory configuration;
 - correct radio configuration;
 - UART configuration;
 - bootloader layout;
-- safe bootloader-entry procedure;
+- safe bootloader-entry procedure and power-loss recovery;
 - SWD/recovery access;
-- compatibility with the ESP32 OTBR host.
+- compatibility with the ESP32 OTBR host;
+- recovery from absent, Zigbee and failed-transfer states without an ESP32
+  recovery lockout.
 
 The longer-term goal is a known-compatible and versioned pair:
 

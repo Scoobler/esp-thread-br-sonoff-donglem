@@ -50,11 +50,25 @@ esp_err_t dongle_m_xmodem_transfer(const dongle_m_xmodem_io_t *io, const dongle_
                                    size_t image_length);
 
 /**
- * Development-only MG24 update path. It validates the complete image staged
- * in /rcp_fw/dongle_rcp before entering the bootloader, then verifies Spinel
- * at the metadata's expected baud after the RCP is restarted.
+ * MG24 update backend. It validates the complete image staged in
+ * /rcp_fw/dongle_rcp before entering the bootloader, then verifies Spinel at
+ * the metadata's expected baud after the RCP is restarted. Production policy
+ * calls this only after its persistent recovery/upgrade state is committed.
  */
 esp_err_t dongle_m_rcp_update_from_storage(void);
+
+/** Mount the locally staged MG24 package storage used by Dongle-M recovery. */
+esp_err_t dongle_m_rcp_storage_mount(void);
+
+/**
+ * Apply the production Dongle-M RCP policy. A compatible RCP is retained
+ * unless the staged package authorizes an eligible upgrade; an unavailable or
+ * incompatible RCP is recovered from the staged package with bounded retries.
+ */
+esp_err_t dongle_m_rcp_startup(uint32_t *baud_rate);
+
+/** Clear only the Dongle-M RCP recovery state in NVS. */
+esp_err_t dongle_m_rcp_recovery_reset(void);
 
 #ifdef __cplusplus
 } /* extern "C" */

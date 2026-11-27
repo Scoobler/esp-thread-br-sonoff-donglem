@@ -3,8 +3,9 @@
 
 The DMPKG1 container is intentionally independent of the browser flasher. It
 contains canonical JSON metadata followed by embedded payloads. The MG24 image
-is an embedded package payload, not an ESP32 flash segment: this tool neither
-flashes the MG24 nor enables automatic RCP updates.
+is an embedded package payload, not an ESP32 flash segment. The Dongle-M host
+consumes it locally for bounded recovery; only +RCP packages authorize an
+eligible optional upgrade.
 """
 
 import argparse

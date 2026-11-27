@@ -9,16 +9,32 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Checkpoint 4 rev3: add an always-enabled, Dongle-M-specific MG24 RCP
+  recovery controller. It validates the staged DMPKG1 package and bundled GBL,
+  persists package identity and installation state in a board-scoped NVS
+  namespace, records the attempt before Gecko/XMODEM entry, verifies the exact
+  target Spinel identity at 460800 baud, and stops after three attempts per
+  package/recovery episode. Rev3 recovery and compatible-RCP retention were
+  hardware validated in the recorded acceptance stages; it remains unreleased.
+- Add optional `+RCP` authorization for eligible older stock
+  `SL-OPENTHREAD/2.4.4` firmware. Standard packages recover an unavailable or
+  incompatible RCP but retain a working compatible RCP; `+RCP` packages may
+  upgrade only the known older stock identity and never downgrade newer or
+  unknown custom firmware.
+- Keep the four DMPKG1 package variants, including both `+RCP` packages,
+  populated with the bundled MG24 payload. The payload is staged in `rcp_fw`;
+  it is not added to the merged ESP32 flash-at-0 image.
 - Add an uninvoked, Dongle-M-specific MG24 Gecko Bootloader XMODEM-CRC
   transfer backend. It streams and verifies staged SPIFFS metadata and GBL
   SHA-256 before taking UART1, and verifies Spinel at 460800 baud after a
-  transfer. The normal boot path remains unchanged and cannot initiate it.
+  transfer. The production controller now invokes this validated backend only
+  after its persistent recovery state is committed.
 - Add an inactive, Sonoff-specific MG24 Gecko Bootloader control interface.
   It owns UART1 only for an explicit session, sends the documented carriage
   return, verifies the complete `BL >` menu prompt, then releases UART1 and
   returns GPIO12 to a pulled-down input. It does not transfer firmware, alter
   normal Spinel startup, or run automatically.
-- Add the unvalidated DMPKG1 Web Flasher integration: schema and per-segment
+- Add DMPKG1 Web Flasher integration: schema and per-segment
   SHA-256 validation before any erase/write, explicit ESP32 flash offsets, and
   normal or `+RCP` package selection through one MG24 checkbox. The browser
   only stages bundled MG24 data in ESP32 `rcp_fw` storage; it never contacts or
@@ -30,8 +46,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 ### Validation
 
 - Added browser-package tests with synthetic MG24 storage fixtures, plus
-  DMPKG1 builder validation. No DMPKG1 firmware or MG24 update path has been
-  hardware validated.
+  DMPKG1 builder validation. Checkpoint 4 rev3 hardware testing passed 28 of
+  34 acceptance checks: automatic Zigbee-to-Thread recovery (13/13), already
+  upgraded RCP handling (3/3), stock 115200 RCP retention (6/6), and normal
+  border-router operation (6/7). Controlled interrupted-installation and
+  persistent-retry fault handling remain deferred and are not release-validated.
 - Checkpoint 3B engineering baseline: a production candidate using MG24
   OpenThread 2.4.5 at 460800 baud passed 22/22 acceptance tests; the original
   Sonoff MG24 OpenThread 2.4.4 at 115200 baud passed 16/16 regression tests.
@@ -39,10 +58,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
   to the embedded 460800-baud RCP passed 16/16 post-migration regression tests
   and did not repeat after reboot. This is hardware-validation evidence for a
   local engineering baseline, not a released automatic-update policy.
-- The diagnostic migration is deliberately forced and development-only.
-  Production automatic MG24 updates remain disabled. Native protocol-harness
-  execution, interrupted-update recovery, Zigbee-to-Thread migration, new
-  Matter commissioning and long-term stability remain outstanding.
+- The diagnostic migration remains deliberately forced and development-only;
+  Checkpoint 4's automatic recovery is a separate bounded policy. Native C
+  protocol-harness execution, JavaScript regression execution, new Matter
+  commissioning, controlled failure recovery, and soak/release regression
+  testing remain outstanding.
 - With Zigbee firmware on the MG24, the red RCP-fault indication can leave a
   running ESP32 temporarily unflashable until a full power cycle and immediate
   programming-mode entry. This is a release blocker; the root cause is not
@@ -65,6 +85,19 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Checkpoint 4 rev3: correct recovery-controller stack corruption exposed by
+  rev2 hardware testing. Move the metadata and GBL hash buffers to checked heap
+  allocations, keep their validators out of the startup/update stack frame, use
+  explicit heap-buffer capacities, and add engineering stack-high-water and
+  heap-integrity diagnostics. The corrected rev3 implementation was physically
+  exercised in the recorded recovery/retention stages, but is not released.
+- Checkpoint 4 rev2: fix automatic recovery's staged GBL integrity check to
+  hash and count the complete file, including the four-byte Gecko header. The
+  package producer already recorded the complete-file length and SHA-256; the
+  recovery consumer had consumed the header before hashing the remainder,
+  causing standard-package Zigbee recovery to stop with `ESP_ERR_INVALID_CRC`.
+  Add specific runtime diagnostics for metadata, package identity, GBL header,
+  length and SHA-256 failures, and avoid starting the RCP fault LED twice.
 - GitHub Pages deployment now uploads its website artifact in a separate job
   before invoking `deploy-pages`, avoiding an artifact-discovery race observed
   during the v2.3.0 tag deployment. A manual workflow-dispatch option can

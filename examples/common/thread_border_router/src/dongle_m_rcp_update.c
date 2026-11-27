@@ -5,6 +5,7 @@
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "sdkconfig.h"
@@ -31,6 +32,8 @@
 #define DONGLE_M_RCP_GBL_HEADER_TAG 0x03a617ebU
 #define DONGLE_M_RCP_EXPECTED_VERSION "2.4.5"
 #define DONGLE_M_RCP_EXPECTED_BAUD 460800
+
+static bool s_storage_mounted;
 
 typedef struct {
     size_t image_length;
@@ -70,9 +73,9 @@ static bool sha256_matches_hex(const uint8_t hash[32], const char expected[65])
     return mismatch == 0;
 }
 
-static esp_err_t read_metadata(dongle_m_rcp_metadata_t *metadata)
+static __attribute__((noinline)) esp_err_t read_metadata(dongle_m_rcp_metadata_t *metadata)
 {
-    char json[DONGLE_M_RCP_METADATA_MAX + 1];
+    char *json = NULL;
     cJSON *root = NULL;
     const cJSON *schema;
     const cJSON *version;
@@ -88,6 +91,12 @@ static esp_err_t read_metadata(dongle_m_rcp_metadata_t *metadata)
     if (file == NULL) {
         ESP_LOGE(TAG, "Missing staged RCP metadata: %s", DONGLE_M_RCP_METADATA_PATH);
         return ESP_ERR_NOT_FOUND;
+    }
+    json = malloc(DONGLE_M_RCP_METADATA_MAX + 1);
+    if (json == NULL) {
+        fclose(file);
+        ESP_LOGE(TAG, "RCP metadata buffer allocation failed");
+        return ESP_ERR_NO_MEM;
     }
     length = fread(json, 1, DONGLE_M_RCP_METADATA_MAX, file);
     if (ferror(file) || (!feof(file) && length == DONGLE_M_RCP_METADATA_MAX)) {
@@ -132,14 +141,15 @@ static esp_err_t read_metadata(dongle_m_rcp_metadata_t *metadata)
 
 cleanup:
     cJSON_Delete(root);
+    free(json);
     fclose(file);
     return error;
 }
 
-static esp_err_t validate_image(const dongle_m_rcp_metadata_t *metadata)
+static __attribute__((noinline)) esp_err_t validate_image(const dongle_m_rcp_metadata_t *metadata)
 {
     FILE *file;
-    uint8_t buffer[DONGLE_M_RCP_HASH_BUFFER_SIZE];
+    uint8_t *buffer = NULL;
     uint8_t actual_hash[32];
     uint8_t header[4];
     mbedtls_sha256_context sha;
@@ -152,6 +162,12 @@ static esp_err_t validate_image(const dongle_m_rcp_metadata_t *metadata)
         ESP_LOGE(TAG, "Missing staged MG24 GBL: %s", DONGLE_M_RCP_IMAGE_PATH);
         return ESP_ERR_NOT_FOUND;
     }
+    buffer = malloc(DONGLE_M_RCP_HASH_BUFFER_SIZE);
+    if (buffer == NULL) {
+        fclose(file);
+        ESP_LOGE(TAG, "RCP image hash buffer allocation failed");
+        return ESP_ERR_NO_MEM;
+    }
     if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
         ((uint32_t)header[0] | ((uint32_t)header[1] << 8) | ((uint32_t)header[2] << 16) | ((uint32_t)header[3] << 24)) !=
             DONGLE_M_RCP_GBL_HEADER_TAG) {
@@ -162,12 +178,12 @@ static esp_err_t validate_image(const dongle_m_rcp_metadata_t *metadata)
     mbedtls_sha256_init(&sha);
     hash_error = mbedtls_sha256_starts(&sha, 0);
     while (hash_error == 0) {
-        size_t read = fread(buffer, 1, sizeof(buffer), file);
+        size_t read = fread(buffer, 1, DONGLE_M_RCP_HASH_BUFFER_SIZE, file);
         if (read > 0) {
             total += read;
             hash_error = mbedtls_sha256_update(&sha, buffer, read);
         }
-        if (read < sizeof(buffer)) {
+        if (read < DONGLE_M_RCP_HASH_BUFFER_SIZE) {
             if (ferror(file)) {
                 hash_error = -1;
             }
@@ -188,6 +204,7 @@ static esp_err_t validate_image(const dongle_m_rcp_metadata_t *metadata)
     error = ESP_OK;
 
 cleanup_file:
+    free(buffer);
     fclose(file);
     return error;
 }
@@ -212,6 +229,30 @@ static bool uart_writer(void *context, const uint8_t *data, size_t length)
            uart_wait_tx_done(CONFIG_ESP_BR_RCP_UART_PORT, pdMS_TO_TICKS(1000)) == ESP_OK;
 }
 
+esp_err_t dongle_m_rcp_storage_mount(void)
+{
+    if (s_storage_mounted) {
+        return ESP_OK;
+    }
+    const esp_vfs_spiffs_conf_t storage = {
+        .base_path = "/rcp_fw",
+        .partition_label = "rcp_fw",
+        .max_files = 4,
+        .format_if_mount_failed = false,
+    };
+    esp_err_t error = esp_vfs_spiffs_register(&storage);
+    if (error == ESP_OK) {
+        s_storage_mounted = true;
+    } else if (error == ESP_ERR_INVALID_STATE || error == ESP_ERR_NOT_FOUND) {
+        /* A raw ESP32 host image deliberately leaves rcp_fw unformatted. It
+         * is a valid no-package state; DMPKG1 flashing formats/populates this
+         * partition before the controller starts. */
+        ESP_LOGW(TAG, "No staged rcp_fw package is mounted (%s)", esp_err_to_name(error));
+        return ESP_OK;
+    }
+    return error;
+}
+
 esp_err_t dongle_m_rcp_update_from_storage(void)
 {
     dongle_m_rcp_metadata_t metadata;
@@ -222,22 +263,11 @@ esp_err_t dongle_m_rcp_update_from_storage(void)
     uint32_t detected_baud = 0;
     char ncp_version[96] = {0};
     esp_err_t error;
-    bool storage_mounted = false;
-    esp_vfs_spiffs_conf_t storage = {
-        .base_path = "/rcp_fw",
-        .partition_label = "rcp_fw",
-        .max_files = 2,
-        .format_if_mount_failed = false,
-    };
-
-    /* This function is intentionally not called by app_main. Mounting occurs
-     * only within an explicitly invoked development/diagnostic operation. */
-    error = esp_vfs_spiffs_register(&storage);
+    error = dongle_m_rcp_storage_mount();
     if (error != ESP_OK) {
         ESP_LOGE(TAG, "Cannot mount staged RCP storage: %s", esp_err_to_name(error));
         return error;
     }
-    storage_mounted = true;
     error = read_metadata(&metadata);
     if (error == ESP_OK) {
         error = validate_image(&metadata);
@@ -297,16 +327,15 @@ esp_err_t dongle_m_rcp_update_from_storage(void)
     ESP_LOGI(TAG, "MG24 update verified: Spinel responded at %" PRIu32 " baud (NCP: %s)", detected_baud, ncp_version);
 
 cleanup_storage:
-    if (storage_mounted) {
-        esp_err_t unmount_error = esp_vfs_spiffs_unregister("rcp_fw");
-        if (unmount_error != ESP_OK && error == ESP_OK) {
-            error = unmount_error;
-        }
-    }
     return error;
 }
 
 #else
+
+esp_err_t dongle_m_rcp_storage_mount(void)
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
 
 esp_err_t dongle_m_rcp_update_from_storage(void)
 {

@@ -31,6 +31,7 @@
 
 #include "border_router_launch.h"
 #include "dongle_m_led.h"
+#include "dongle_m_rcp_update.h"
 #include "dongle_m_rcp_probe.h"
 #include "esp_br_board.h"
 #include "esp_br_web.h"
@@ -51,6 +52,8 @@ static esp_err_t init_spiffs(void)
                                          .max_files = 10,
                                          .format_if_mount_failed = false};
     ESP_RETURN_ON_ERROR(esp_vfs_spiffs_register(&rcp_fw_conf), TAG, "Failed to mount rcp firmware storage");
+#elif CONFIG_ESP_BR_DONGLE_M_RCP_RECOVERY
+    ESP_RETURN_ON_ERROR(dongle_m_rcp_storage_mount(), TAG, "Failed to mount Dongle-M RCP recovery storage");
 #endif
 #if CONFIG_OPENTHREAD_BR_START_WEB && !CONFIG_ESP_BR_DONGLE_M_WEB_GATE
     esp_vfs_spiffs_conf_t web_server_conf = {
@@ -116,10 +119,14 @@ void app_main(void)
 
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     uint32_t detected_baud_rate;
-    esp_err_t probe_error = dongle_m_rcp_probe(&detected_baud_rate);
+#if CONFIG_ESP_BR_DONGLE_M_BOOTLOADER_DIAGNOSTIC || CONFIG_ESP_BR_DONGLE_M_RCP_UPDATE_DIAGNOSTIC
+    /* Preserve the one-shot engineering diagnostics before the production
+     * recovery policy takes ownership of normal startup. */
+    (void)dongle_m_rcp_probe(&detected_baud_rate);
+#endif
+    esp_err_t probe_error = dongle_m_rcp_startup(&detected_baud_rate);
     if (probe_error != ESP_OK) {
         ESP_LOGE(TAG, "OpenThread will not start until a compatible MG24 RCP is connected");
-        dongle_m_led_start_rcp_fault();
         vTaskDelay(portMAX_DELAY);
         return;
     }

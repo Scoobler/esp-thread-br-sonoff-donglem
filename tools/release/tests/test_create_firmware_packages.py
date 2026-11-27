@@ -49,12 +49,12 @@ class FirmwarePackageTests(unittest.TestCase):
             "0x1000": "boot.bin", "0x8000": "partition-table.bin", "0x20000": "app.bin", "0x620000": "web.bin"
         }}), encoding="utf-8")
         self.rcp = self.root / "synthetic-test.gbl"
-        self.rcp.write_bytes(b"SYNTHETIC-MG24-RCP\x00" * 16)
+        self.rcp.write_bytes(bytes((0xEB, 0x17, 0xA6, 0x03)) + b"SYNTHETIC-MG24-RCP\x00" * 16)
         self.spiffsgen = spiffsgen_path()
 
     def create(self, directory):
         return PACKAGES.create_packages(self.build, directory, "v3.0.0-test", "82e0b18", "v3.0.0-test",
-                                        self.rcp, "mg24-test-1", 115200, self.spiffsgen)
+                                        self.rcp, "2.4.5", 460800, self.spiffsgen)
 
     @staticmethod
     def segment(manifest, payload, role):
@@ -118,11 +118,11 @@ class FirmwarePackageTests(unittest.TestCase):
         self.assertNotEqual(manifests["full"]["package_id"], manifests["full+rcp"]["package_id"])
         normal_metadata = PACKAGES._rcp_storage_metadata(
             manifests["full"]["package_id"], manifests["full"]["rcp"]["update_id"], False,
-            "mg24-test-1", 115200, self.rcp.read_bytes()
+            "2.4.5", 460800, self.rcp.read_bytes()
         )
         forced_metadata = PACKAGES._rcp_storage_metadata(
             manifests["full+rcp"]["package_id"], manifests["full+rcp"]["rcp"]["update_id"], True,
-            "mg24-test-1", 115200, self.rcp.read_bytes()
+            "2.4.5", 460800, self.rcp.read_bytes()
         )
         self.assertTrue(PACKAGES._contains_sampled_file_data(
             storage_images["full"], PACKAGES._canonical_json(normal_metadata) + b"\n"
@@ -132,6 +132,31 @@ class FirmwarePackageTests(unittest.TestCase):
         ))
         self.assertTrue(manifests["full"]["flash"]["destructive"])
         self.assertFalse(manifests["upgrade"]["flash"]["destructive"])
+
+    def test_generated_variants_satisfy_runtime_recovery_contract(self):
+        outputs = self.create(self.root / "runtime-contract")
+        source_image = self.rcp.read_bytes()
+        for variant, package_path in outputs.items():
+            manifest, payload = PACKAGES.read_package(package_path)
+            rcp = manifest["rcp"]
+            storage = self.segment(manifest, payload, "rcp_fw")
+            self.assertTrue(source_image.startswith(bytes((0xEB, 0x17, 0xA6, 0x03))))
+            self.assertEqual(rcp["image_path"], "/dongle_rcp/mg24.gbl")
+            self.assertEqual(rcp["image_length"], len(source_image))
+            self.assertEqual(rcp["image_sha256"], PACKAGES._sha256(source_image))
+            self.assertEqual(rcp["expected_uart_baud"], 460800)
+            self.assertEqual(rcp["firmware_version"], "2.4.5")
+            self.assertIn(PACKAGES.RCP_IMAGE_PATH.encode(), storage)
+            self.assertIn(PACKAGES.RCP_METADATA_PATH.encode(), storage)
+            self.assertTrue(PACKAGES._contains_sampled_file_data(storage, source_image))
+            metadata = PACKAGES._rcp_storage_metadata(
+                manifest["package_id"], rcp["update_id"], rcp["force_update_once"],
+                rcp["firmware_version"], rcp["expected_uart_baud"], source_image
+            )
+            self.assertTrue(PACKAGES._contains_sampled_file_data(
+                storage, PACKAGES._canonical_json(metadata) + b"\n"
+            ))
+            self.assertEqual(rcp["force_update_once"], variant.endswith("+rcp"))
 
     def test_missing_invalid_and_oversized_mg24_images_rejected(self):
         with self.assertRaisesRegex(PACKAGES.PackageFormatError, "missing MG24 image"):
