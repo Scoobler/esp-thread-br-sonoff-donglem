@@ -1,5 +1,6 @@
 import { ESPLoader, Transport } from "https://unpkg.com/esptool-js@0.7.1/bundle.js";
 import { isDmpkg1, parseDmpkg1, parseLegacyRaw, selectPublishedPackage, sha256 } from "./dmpkg.mjs";
+import { programAfterPreflight } from "./flash-preflight.mjs";
 
 const $ = (id) => document.getElementById(id);
 const modeInputs = [...document.querySelectorAll('input[name="mode"]')];
@@ -116,26 +117,22 @@ async function flash() {
     if (!chipMatch || chipMatch[1]) {
       throw Error(`Unsupported chip ${chip}. Dongle-M requires the original ESP32.`);
     }
-    if (mode.destructive) {
-      status("Erasing entire ESP32 flash…");
-      await loader.eraseFlash();
-      status("Full chip erase complete. Programming validated package segments…");
-    } else {
-      status("Programming partition table, both app slots, Web storage, then rcp_fw without full-chip erase…");
-    }
     const fileArray = firmware.segments.map(segment => ({ data: segment.data, address: segment.address }));
     const writtenBySegment = new Array(fileArray.length).fill(0);
     const totalBytes = fileArray.reduce((sum, segment) => sum + segment.data.length, 0);
-    await loader.writeFlash({
-      fileArray,
-      eraseAll: false,
-      compress: true,
-      flashMode: mode.destructive ? "dio" : "keep",
-      flashFreq: mode.destructive ? "40m" : "keep",
-      flashSize: mode.destructive ? "16MB" : "keep",
-      reportProgress(index, written) {
-        writtenBySegment[index] = written;
-        $("progress").value = Math.min(100, 100 * writtenBySegment.reduce((sum, value) => sum + value, 0) / totalBytes);
+    await programAfterPreflight({
+      loader, segments: fileArray, destructive: mode.destructive, status,
+      writeOptions: {
+        fileArray,
+        eraseAll: false,
+        compress: true,
+        flashMode: mode.destructive ? "dio" : "keep",
+        flashFreq: mode.destructive ? "40m" : "keep",
+        flashSize: mode.destructive ? "16MB" : "keep",
+        reportProgress(index, written) {
+          writtenBySegment[index] = written;
+          $("progress").value = Math.min(100, 100 * writtenBySegment.reduce((sum, value) => sum + value, 0) / totalBytes);
+        }
       }
     });
     // esptool-js v0.7.1 after("hard_reset") only deasserts RTS; it does
