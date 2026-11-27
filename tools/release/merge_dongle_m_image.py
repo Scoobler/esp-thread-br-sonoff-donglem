@@ -8,11 +8,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+RCP_FW_OFFSET = 0x6A0000
+RCP_FW_SIZE = 0xA0000
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build_dir", type=Path, help="ESP-IDF build directory containing flasher_args.json")
     parser.add_argument("--output", type=Path, help="merged output path (default: build_dir/sonoff-dongle-m-otbr.bin)")
+    parser.add_argument("--rcp-fw", type=Path,
+                        help="optional populated rcp_fw SPIFFS image for an explicit v3 Full installation")
     args = parser.parse_args()
 
     build_dir = args.build_dir.resolve()
@@ -33,6 +37,14 @@ def main() -> int:
         if "rcp" in image_path.name.lower():
             parser.error(f"refusing to package an RCP image: {image_path.name}")
         image_args.extend([address, str(image_path)])
+
+    if args.rcp_fw is not None:
+        rcp_fw = args.rcp_fw.resolve()
+        if not rcp_fw.is_file():
+            parser.error(f"missing rcp_fw image: {rcp_fw}")
+        if rcp_fw.stat().st_size != RCP_FW_SIZE:
+            parser.error(f"rcp_fw image must be exactly 0x{RCP_FW_SIZE:x} bytes: {rcp_fw}")
+        image_args.extend([hex(RCP_FW_OFFSET), str(rcp_fw)])
 
     settings = metadata.get("flash_settings", {})
     output = (args.output or build_dir / "sonoff-dongle-m-otbr.bin").resolve()
