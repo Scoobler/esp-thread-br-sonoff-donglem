@@ -53,7 +53,7 @@ static esp_err_t init_spiffs(void)
                                          .format_if_mount_failed = false};
     ESP_RETURN_ON_ERROR(esp_vfs_spiffs_register(&rcp_fw_conf), TAG, "Failed to mount rcp firmware storage");
 #endif
-#if CONFIG_OPENTHREAD_BR_START_WEB
+#if CONFIG_OPENTHREAD_BR_START_WEB && !CONFIG_ESP_BR_DONGLE_M_WEB_GATE
     esp_vfs_spiffs_conf_t web_server_conf = {
         .base_path = "/spiffs", .partition_label = "web_storage", .max_files = 10, .format_if_mount_failed = false};
     ESP_RETURN_ON_ERROR(esp_vfs_spiffs_register(&web_server_conf), TAG, "Failed to mount web storage");
@@ -111,7 +111,7 @@ void app_main(void)
     esp_set_ota_server_cert((char *)server_cert_pem_start);
 #endif
 
-#if CONFIG_OPENTHREAD_BR_START_WEB
+#if CONFIG_OPENTHREAD_BR_START_WEB && !CONFIG_ESP_BR_DONGLE_M_WEB_GATE
     esp_br_web_start("/spiffs");
 #endif
 
