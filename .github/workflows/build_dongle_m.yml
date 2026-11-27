@@ -90,6 +90,27 @@ jobs:
             -D SDKCONFIG_DEFAULTS=sdkconfig.defaults.sonoff_dongle_m \
             build
 
+      - name: Reject development diagnostics in production sdkconfig
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_sdkconfig="examples/basic_thread_border_router/sdkconfig.sonoff_dongle_m"
+          generated_sdkconfig="examples/basic_thread_border_router/build-sonoff-dongle-m/config/sdkconfig.json"
+          for option in \
+            CONFIG_ESP_BR_DONGLE_M_BOOTLOADER_DIAGNOSTIC \
+            CONFIG_ESP_BR_DONGLE_M_RCP_UPDATE_DIAGNOSTIC; do
+            if grep -qx "${option}=y" "${source_sdkconfig}"; then
+              echo "::error::Development diagnostic enabled in production sdkconfig: ${option}"
+              exit 1
+            fi
+            json_option="${option#CONFIG_}"
+            if grep -Eq "\"${json_option}\": true" "${generated_sdkconfig}"; then
+              echo "::error::Development diagnostic enabled in generated production sdkconfig: ${option}"
+              exit 1
+            fi
+          done
+          echo "Production source and generated sdkconfig diagnostics are disabled."
+
       - name: Create merged flash image
         shell: bash
         run: |
