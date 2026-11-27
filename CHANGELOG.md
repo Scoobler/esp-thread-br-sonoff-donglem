@@ -17,6 +17,15 @@ and this project uses [Semantic Versioning](https://semver.org/).
   [#27](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/27),
   implemented by Igor Sweet in
   [PR #28](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/pull/28).
+- `dongle netmode --default` removes only the saved network-mode override so
+  the compiled default applies on reboot. It preserves all other NVS state.
+- Ethernet-only mode fast-flashes blue while Ethernet link or IPv4 is absent,
+  and returns to the normal Ethernet indication when connectivity returns.
+
+### Fixed
+
+- Report an immediate mDNS hostname-application failure separately from
+  successful hostname storage on the serial console.
 
 ### Documentation
 

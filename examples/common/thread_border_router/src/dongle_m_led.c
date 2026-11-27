@@ -33,6 +33,7 @@ typedef struct { uint8_t red, green, blue; } rgb_t;
 static volatile dongle_m_led_interface_t s_interface = DONGLE_M_LED_INTERFACE_ETHERNET;
 static volatile bool s_thread_ready;
 static volatile bool s_rcp_fault;
+static volatile bool s_ethernet_fault;
 static bool s_ledc_initialized;
 static bool s_led_task_started;
 
@@ -81,6 +82,17 @@ static void led_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(DONGLE_M_RCP_FAULT_INTERVAL_MS));
             set_rgb((rgb_t){0, 0, 0});
             vTaskDelay(pdMS_TO_TICKS(DONGLE_M_RCP_FAULT_INTERVAL_MS));
+            continue;
+        }
+
+        /* An Ethernet-only device has no alternative backbone.  Make that
+         * condition visible before Thread activity, without masking an RCP
+         * fault above. */
+        if (s_ethernet_fault) {
+            set_rgb((rgb_t){0, 0, 255});
+            vTaskDelay(pdMS_TO_TICKS(CONFIG_ESP_BR_DONGLE_M_LED_ETHERNET_FAULT_FLASH_MS));
+            set_rgb((rgb_t){0, 0, 0});
+            vTaskDelay(pdMS_TO_TICKS(CONFIG_ESP_BR_DONGLE_M_LED_ETHERNET_FAULT_FLASH_MS));
             continue;
         }
 
@@ -176,6 +188,7 @@ void dongle_m_led_start_rcp_fault(void)
 }
 
 void dongle_m_led_set_interface(dongle_m_led_interface_t interface) { s_interface = interface; }
+void dongle_m_led_set_ethernet_fault(bool fault) { s_ethernet_fault = fault; }
 void dongle_m_led_set_thread_ready(bool ready) { s_thread_ready = ready; }
 
 #else
@@ -183,6 +196,7 @@ void dongle_m_led_set_thread_ready(bool ready) { s_thread_ready = ready; }
 void dongle_m_led_init(void) {}
 void dongle_m_led_start_rcp_fault(void) {}
 void dongle_m_led_set_interface(dongle_m_led_interface_t interface) { (void)interface; }
+void dongle_m_led_set_ethernet_fault(bool fault) { (void)fault; }
 void dongle_m_led_set_thread_ready(bool ready) { (void)ready; }
 
 #endif

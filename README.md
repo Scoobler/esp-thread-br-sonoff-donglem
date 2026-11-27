@@ -298,11 +298,12 @@ Two device settings can be changed on the USB serial console (115200 baud) with 
 | `dongle netmode auto` | Ethernet first, Wi-Fi fallback (default, as described above) |
 | `dongle netmode ethernet` | Ethernet only: Wi-Fi and the provisioning SoftAP are never started; without Ethernet the device keeps waiting and logs a reminder every 60 seconds |
 | `dongle netmode wifi` | Wi-Fi only: Ethernet is not started |
+| `dongle netmode --default` | Remove the saved mode and use the compiled default after reboot |
 | `dongle hostname <name>` | Set the mDNS hostname (default `esp-ot-br`); a hostname set this way is also sent to the DHCP server |
 | `dongle hostname --default` | Return to the default hostname |
 | `dongle reboot` | Restart the device |
 
-A new network mode applies after `dongle reboot`. A new hostname applies to mDNS immediately and to DHCP after the next reboot. Hostnames use 1–32 lowercase letters, digits or `-`.
+A new network mode applies after `dongle reboot`; resetting it leaves all other settings untouched. A new hostname applies to mDNS immediately and to DHCP after the next reboot. Hostnames use 1–32 lowercase letters, digits or `-`.
 
 The settings are stored in NVS, so the Upgrade image keeps them, while a fresh installation resets them to the defaults. The `dongle` command is available while the device waits for Ethernet, so an Ethernet-only device without a cable can be switched back with `dongle netmode auto`.
 
@@ -315,6 +316,8 @@ Builds from source can change the defaults with `ESP_BR_DONGLE_M_NETMODE_DEFAULT
 # LED status
 
 The onboard RGB LED is used to show the current operating state.
+
+In Ethernet-only mode, a missing Ethernet link or IPv4 address flashes blue rapidly (100 ms on, 100 ms off). It returns automatically to the normal Ethernet indication when connectivity is restored; RCP fault indication remains higher priority.
 
 ## Boot
 

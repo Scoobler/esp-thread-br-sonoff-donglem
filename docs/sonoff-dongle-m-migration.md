@@ -174,6 +174,8 @@ The selected infrastructure interface remains authoritative for that boot.
 
 The console command is registered before backbone selection, so the mode can be changed while an Ethernet-only device is waiting.
 
+`dongle netmode --default` removes only `br/net_mode`; the compiled Kconfig mode is selected on the next reboot. It is successful if no override is stored and does not affect hostname, Wi-Fi credentials, Thread data, or other NVS state. In Ethernet-only mode, missing link or IPv4 causes a 100 ms blue on/off fault flash; link and IPv4 restoration returns automatically to the normal Ethernet LED policy. RCP faults retain priority.
+
 `esp_ot_br.c` sets the upstream mDNS hostname `esp-ot-br`; the board code then applies the configured hostname, so no upstream file needs to change. A hostname that was set explicitly (or a non-default Kconfig hostname) is also applied with `esp_netif_set_hostname()` on `ETHERNET_EVENT_START` and before the Wi-Fi station connects, so it is sent as DHCP option 12. Without such a setting the DHCP hostname stays at the ESP-IDF default.
 
 All three modes, the hostname (including DHCP option 12, verified with a packet capture) and retention across the Upgrade image were tested on a Dongle-M.
