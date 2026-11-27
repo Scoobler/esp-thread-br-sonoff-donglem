@@ -32,6 +32,22 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - Added browser-package tests with synthetic MG24 storage fixtures, plus
   DMPKG1 builder validation. No DMPKG1 firmware or MG24 update path has been
   hardware validated.
+- Checkpoint 3B engineering baseline: a production candidate using MG24
+  OpenThread 2.4.5 at 460800 baud passed 22/22 acceptance tests; the original
+  Sonoff MG24 OpenThread 2.4.4 at 115200 baud passed 16/16 regression tests.
+  An explicitly enabled diagnostic migration from the stock 115200-baud RCP
+  to the embedded 460800-baud RCP passed 16/16 post-migration regression tests
+  and did not repeat after reboot. This is hardware-validation evidence for a
+  local engineering baseline, not a released automatic-update policy.
+- The diagnostic migration is deliberately forced and development-only.
+  Production automatic MG24 updates remain disabled. Native protocol-harness
+  execution, interrupted-update recovery, Zigbee-to-Thread migration, new
+  Matter commissioning and long-term stability remain outstanding.
+- With Zigbee firmware on the MG24, the red RCP-fault indication can leave a
+  running ESP32 temporarily unflashable until a full power cycle and immediate
+  programming-mode entry. This is a release blocker; the root cause is not
+  yet verified. The browser flasher must also reject an invalid flash ID before
+  any erase operation.
 
 ### Documentation
 
