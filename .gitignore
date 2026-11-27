@@ -32,6 +32,7 @@ examples/**/sdkconfig.old
 examples/**/build
 examples/**/sdkconfig.sonoff_dongle_m
 examples/**/build-sonoff-dongle-m
+examples/**/build-sonoff-dongle-m-*
 
 # gcov coverage reports
 *.gcda
