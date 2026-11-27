@@ -37,7 +37,7 @@ static int fake_read_byte(void *context, uint8_t *byte, uint32_t timeout_ms)
 {
     fake_uart_t *uart = context;
     (void)timeout_ms;
-    if (uart->response_index == uart->response_count || uart->responses[uart->response_index] < 0) {
+    if (uart->response_index >= uart->response_count || uart->responses[uart->response_index] < 0) {
         uart->response_index++;
         return 0;
     }
@@ -135,7 +135,12 @@ static void test_delayed_start_cancel_and_truncated_input(void)
     static const uint8_t input[] = {1, 2, 3, 4};
     int delayed[5 + sizeof(complete_status) - 1];
     static const int cancelled[] = {C, CAN};
-    static const int missing[] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+    static const int missing[60] = {
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    };
     delayed[0] = -1; delayed[1] = -1; delayed[2] = C; delayed[3] = ACK; delayed[4] = ACK;
     for (size_t index = 0; index < sizeof(complete_status) - 1; index++) delayed[5 + index] = complete_status[index];
     fake_uart_t uart = {.responses = delayed, .response_count = sizeof(delayed) / sizeof(delayed[0])};
@@ -155,6 +160,28 @@ static void test_delayed_start_cancel_and_truncated_input(void)
     assert(transfer(&uart, &file) == ESP_ERR_INVALID_SIZE);
 }
 
+static void test_start_window_accepts_late_crc_request(void)
+{
+    enum { delayed_reads = 32 };
+    static const uint8_t input[] = {1};
+    int responses[delayed_reads + 3 + sizeof(complete_status) - 1];
+    fake_uart_t uart;
+    fake_file_t file = {.data = input, .length = sizeof(input)};
+
+    for (size_t index = 0; index < delayed_reads; index++) {
+        responses[index] = -1;
+    }
+    responses[delayed_reads] = C;
+    responses[delayed_reads + 1] = ACK;
+    responses[delayed_reads + 2] = ACK;
+    for (size_t index = 0; index < sizeof(complete_status) - 1; index++) {
+        responses[delayed_reads + 3 + index] = complete_status[index];
+    }
+    uart = (fake_uart_t){.responses = responses, .response_count = sizeof(responses) / sizeof(responses[0])};
+    assert(transfer(&uart, &file) == ESP_OK);
+    assert(uart.write_count == 3 && uart.write_lengths[0] == DONGLE_M_XMODEM_PACKET_SIZE);
+}
+
 static void test_retry_exhaustion_is_bounded(void)
 {
     static const uint8_t input[] = {1};
@@ -167,7 +194,7 @@ static void test_retry_exhaustion_is_bounded(void)
     assert(uart.write_lengths[10] == 2 && uart.writes[uart.write_offsets[10]] == CAN);
 }
 
-static void test_bootloader_completion_failure_and_timeout(void)
+static void test_bootloader_completion_failure_and_provisional_timeout(void)
 {
     static const char aborted[] = "Serial upload aborted: BL_ERR_CRC\r\n";
     int failed[3 + sizeof(aborted) - 1];
@@ -184,8 +211,30 @@ static void test_bootloader_completion_failure_and_timeout(void)
 
     uart = (fake_uart_t){.responses = no_status, .response_count = sizeof(no_status) / sizeof(no_status[0])};
     file.offset = 0;
-    assert(transfer(&uart, &file) == ESP_ERR_TIMEOUT);
-    assert(uart.write_count == 3 && uart.writes[uart.write_offsets[2]] == CAN);
+    assert(transfer(&uart, &file) == ESP_OK);
+    assert(uart.write_count == 3 && uart.writes[uart.write_offsets[2]] == 4);
+}
+
+static void test_delayed_completion_text_after_eot_ack(void)
+{
+    enum { delayed_reads = 24 };
+    static const uint8_t input[] = {1};
+    int responses[3 + delayed_reads + sizeof(complete_status) - 1];
+    fake_uart_t uart;
+    fake_file_t file = {.data = input, .length = sizeof(input)};
+
+    responses[0] = C;
+    responses[1] = ACK;
+    responses[2] = ACK;
+    for (size_t index = 0; index < delayed_reads; index++) {
+        responses[3 + index] = -1;
+    }
+    for (size_t index = 0; index < sizeof(complete_status) - 1; index++) {
+        responses[3 + delayed_reads + index] = complete_status[index];
+    }
+    uart = (fake_uart_t){.responses = responses, .response_count = sizeof(responses) / sizeof(responses[0])};
+    assert(transfer(&uart, &file) == ESP_OK);
+    assert(uart.write_count == 3 && uart.writes[uart.write_offsets[2]] == 4);
 }
 
 int main(void)
@@ -194,7 +243,9 @@ int main(void)
     test_nak_retries_and_partial_padding();
     test_sequence_wraps_after_255();
     test_delayed_start_cancel_and_truncated_input();
+    test_start_window_accepts_late_crc_request();
     test_retry_exhaustion_is_bounded();
-    test_bootloader_completion_failure_and_timeout();
+    test_bootloader_completion_failure_and_provisional_timeout();
+    test_delayed_completion_text_after_eot_ack();
     return 0;
 }

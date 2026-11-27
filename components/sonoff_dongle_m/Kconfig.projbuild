@@ -1,0 +1,21 @@
+menu "Sonoff Dongle-M Development Diagnostics"
+
+    depends on ESP_BR_BOARD_SONOFF_DONGLE_M
+
+    config ESP_BR_DONGLE_M_BOOTLOADER_DIAGNOSTIC
+        bool "Enable temporary MG24 bootloader diagnostic"
+        default n
+        help
+            Development-only diagnostic for entering and exiting the MG24
+            Gecko Bootloader without selecting an upload. Keep disabled for
+            normal builds.
+
+    config ESP_BR_DONGLE_M_RCP_UPDATE_DIAGNOSTIC
+        bool "Enable temporary MG24 updater diagnostic"
+        default n
+        help
+            Development-only diagnostic that explicitly invokes the staged
+            MG24 updater once during startup. Keep disabled for normal builds;
+            this is not automatic RCP updating.
+
+endmenu

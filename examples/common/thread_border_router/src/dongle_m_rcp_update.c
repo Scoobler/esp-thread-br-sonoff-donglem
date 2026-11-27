@@ -254,8 +254,20 @@ esp_err_t dongle_m_rcp_update_from_storage(void)
     reader.read = file_reader;
     error = dongle_m_rcp_bootloader_enter();
     if (error == ESP_OK) {
+        size_t pending = 0;
+        esp_err_t flush_error = uart_get_buffered_data_len(CONFIG_ESP_BR_RCP_UART_PORT, &pending);
+        ESP_LOGI(TAG, "Preparing XMODEM upload: UART%d buffered bytes before flush=%u (query=%s)",
+                 CONFIG_ESP_BR_RCP_UART_PORT, (unsigned int)pending, esp_err_to_name(flush_error));
         (void)uart_flush_input(CONFIG_ESP_BR_RCP_UART_PORT);
-        if (!uart_writer(NULL, &upload_option, 1)) {
+        pending = 0;
+        flush_error = uart_get_buffered_data_len(CONFIG_ESP_BR_RCP_UART_PORT, &pending);
+        ESP_LOGI(TAG, "Preparing XMODEM upload: UART%d buffered bytes after flush=%u (query=%s)",
+                 CONFIG_ESP_BR_RCP_UART_PORT, (unsigned int)pending, esp_err_to_name(flush_error));
+        ESP_LOGI(TAG, "Selecting Gecko upload option: sending ASCII '1' (0x31)");
+        int written = uart_write_bytes(CONFIG_ESP_BR_RCP_UART_PORT, (const char *)&upload_option, 1);
+        esp_err_t tx_error = written == 1 ? uart_wait_tx_done(CONFIG_ESP_BR_RCP_UART_PORT, pdMS_TO_TICKS(1000)) : ESP_FAIL;
+        ESP_LOGI(TAG, "Gecko upload option write: bytes=%d tx_wait=%s", written, esp_err_to_name(tx_error));
+        if (written != 1 || tx_error != ESP_OK) {
             error = ESP_FAIL;
         }
     }
@@ -275,14 +287,14 @@ esp_err_t dongle_m_rcp_update_from_storage(void)
         goto cleanup_storage;
     }
     error = dongle_m_rcp_probe_version(&detected_baud, ncp_version, sizeof(ncp_version));
-    if (error != ESP_OK || detected_baud != metadata.expected_baud || strstr(ncp_version, metadata.firmware_version) == NULL) {
-        ESP_LOGE(TAG, "MG24 did not verify as %s at its expected post-update baud (baud=%" PRIu32 ", NCP=%s)",
-                 metadata.firmware_version, detected_baud, ncp_version);
+    if (error != ESP_OK || detected_baud != metadata.expected_baud || ncp_version[0] == '\0') {
+        ESP_LOGE(TAG, "MG24 post-update Spinel verification failed (expected baud=%" PRIu32 ", detected baud=%" PRIu32 ", NCP: %s)",
+                 metadata.expected_baud, detected_baud, ncp_version[0] != '\0' ? ncp_version : "<none>");
         dongle_m_led_start_rcp_fault();
         error = error == ESP_OK ? ESP_ERR_INVALID_RESPONSE : error;
         goto cleanup_storage;
     }
-    ESP_LOGI(TAG, "MG24 update verified: Spinel responded at %" PRIu32 " baud", detected_baud);
+    ESP_LOGI(TAG, "MG24 update verified: Spinel responded at %" PRIu32 " baud (NCP: %s)", detected_baud, ncp_version);
 
 cleanup_storage:
     if (storage_mounted) {

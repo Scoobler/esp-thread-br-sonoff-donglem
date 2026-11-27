@@ -102,13 +102,6 @@ menu "ESP Thread Border Router Example"
             depends on OPENTHREAD_RADIO_SPINEL_UART
 
         if ESP_BR_BOARD_SONOFF_DONGLE_M
-            config ESP_BR_DONGLE_M_BOOTLOADER_DIAGNOSTIC
-                bool "Enable temporary MG24 bootloader diagnostic"
-                default n
-                help
-                    Development-only diagnostic for entering and exiting the
-                    MG24 Gecko Bootloader without selecting an upload or
-                    transferring firmware. Keep disabled for normal builds.
             config ESP_BR_DONGLE_M_WEB_GATE
                 bool "Start Dongle-M Web UI after OpenThread initialization"
                 default y

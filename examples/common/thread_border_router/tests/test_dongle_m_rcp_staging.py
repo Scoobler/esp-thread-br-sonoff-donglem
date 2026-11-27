@@ -10,6 +10,33 @@ EXPECTED_BAUD = 460800
 GBL_TAG = bytes((0xEB, 0x17, 0xA6, 0x03))
 
 
+def post_update_verified(transfer_result, detected_baud, expected_baud, ncp_version):
+    """Model the final gate: EOT-complete/provisional plus verified Spinel evidence."""
+    return (transfer_result in {"complete", "provisional"} and
+            detected_baud == expected_baud and bool(ncp_version))
+
+
+def observe_completion(reads, window_ms=10000, read_timeout_ms=250):
+    """Model the tick-deadline loop; None represents a timed-out UART read."""
+    elapsed_ms = 0
+    status = ""
+    for value in reads:
+        if elapsed_ms >= window_ms:
+            break
+        if value is None:
+            elapsed_ms += min(read_timeout_ms, window_ms - elapsed_ms)
+            continue
+        status += chr(value)
+        status = status[-127:]
+        lowered = status.lower()
+        if "serial upload complete" in lowered:
+            return "complete"
+        if ("serial upload aborted" in lowered or "bl_err_" in lowered or
+                "upload error" in lowered or "upload failed" in lowered):
+            return "error"
+    return "timeout"
+
+
 def validate(metadata_bytes, image):
     metadata = json.loads(metadata_bytes)
     required = {"schema_version", "firmware_version", "expected_uart_baud", "image_path", "image_length", "image_sha256"}
@@ -73,6 +100,36 @@ class StagingValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate(self.encoded(), b"bad" + self.image[3:])
 
+    def test_embedded_ncp_version_is_logged_but_not_matched_to_package_label(self):
+        self.assertTrue(post_update_verified("complete", EXPECTED_BAUD, EXPECTED_BAUD,
+                                              "SL-OPENTHREAD/2.4.5.0 build 2026-11-01"))
+        self.assertTrue(post_update_verified("complete", EXPECTED_BAUD, EXPECTED_BAUD,
+                                              "SL-OPENTHREAD/2.4.4.0 build 2026-09-15"))
+        self.assertFalse(post_update_verified("complete", 115200, EXPECTED_BAUD,
+                                               "SL-OPENTHREAD/2.4.4.0 build 2026-09-15"))
+        self.assertFalse(post_update_verified("complete", EXPECTED_BAUD, EXPECTED_BAUD, ""))
+
+    def test_provisional_eot_requires_successful_spinel_verification(self):
+        self.assertTrue(post_update_verified("provisional", EXPECTED_BAUD, EXPECTED_BAUD,
+                                             "SL-OPENTHREAD/2.4.5.0_GitHub-797150858; EFR32; Aug 3 2026 18:24:07"))
+        self.assertFalse(post_update_verified("provisional", 115200, EXPECTED_BAUD,
+                                              "SL-OPENTHREAD/2.4.5.0"))
+        self.assertFalse(post_update_verified("provisional", EXPECTED_BAUD, EXPECTED_BAUD, ""))
+        self.assertFalse(post_update_verified("error", EXPECTED_BAUD, EXPECTED_BAUD,
+                                              "SL-OPENTHREAD/2.4.5.0"))
+
+    def test_completion_deadline_survives_immediately_buffered_bytes(self):
+        prefix = b"bootloader status: " * 4
+        reads = list(prefix + b"Serial upload ") + list(b"complete\r\n")
+        self.assertEqual(observe_completion(reads), "complete")
+
+    def test_completion_deadline_expires_after_actual_wait_window(self):
+        reads = [ord("x")] * 200 + [None] * 40
+        self.assertEqual(observe_completion(reads), "timeout")
+
+    def test_completion_error_is_detected_across_fragments(self):
+        self.assertEqual(observe_completion(list(b"Serial upload aborted: ") +
+                                            list(b"BL_ERR_CRC\r\n")), "error")
 
 if __name__ == "__main__":
     unittest.main()
