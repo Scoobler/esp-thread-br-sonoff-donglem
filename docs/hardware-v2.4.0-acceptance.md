@@ -6,12 +6,12 @@ explicitly reports `HARDWARE PASS`.
 
 ## Candidate
 
-- Project source: `09777c2` (`fix: honor omitted backup sections during restore`)
+- Project source: `34723a6` (`fix: declare json dependency for device backup callbacks`)
 - Upstream baseline: `847d04f9211d37f082d660fa1f54944d496fca16`
 - ESP-IDF: v5.5.6
 - Image: `sonoff-dongle-m-otbr-v2.4.0-rc1.bin`
 - Flash offset: `0x0`
-- Image SHA-256: `8fca4ec22c7477a3c71670b0f70799e2d0d35841e4c57895b6af31dfc0296d2d`
+- Image SHA-256: `c8d4c6d775ebb8f71fa59de09b8eed0dc6e72aec316e3b155e9548c9992f6d3f`
 
 ## Matrix
 
