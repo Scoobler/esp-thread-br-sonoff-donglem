@@ -52,7 +52,7 @@ function restoreHarness(backup, decrypt = async () => ({})) {
   const controls = Object.fromEntries([
     'restoreDevice', 'restoreDataset', 'restoreWifi', 'restoreSettings', 'restoreStatus', 'restoreFile',
     'restoreChoices', 'restoreDatasetChoice', 'restoreWifiChoice', 'restoreSettingsChoice',
-    'restoreSettingList', 'restoreBtn', 'modal', 'modalTitle', 'modalBody', 'modalConfirm', 'modalCancel',
+    'restoreBtn', 'modal', 'modalTitle', 'modalBody', 'modalConfirm', 'modalCancel',
     'restorePassword',
   ].map((id) => [id, {
     disabled: false, checked: false, textContent: '', value: '', innerHTML: '', files: [],
@@ -166,6 +166,7 @@ test('production Settings-page parser rejects unsupported backup versions and me
     format: 'dongle-m-backup', version: 1, sections: {}, encrypted_credentials: { any: 'envelope' },
   }, async () => ({ dataset: '010203', wifi: { ssid: 'restored', password: 'secret' } }));
   const inspect = encrypted.context.inspectBackup();
+  await new Promise((resolve) => setImmediate(resolve));
   encrypted.controls.modalConfirm.onclick();
   await inspect;
   assert.equal(encrypted.controls.restoreDataset.disabled, false);
@@ -174,12 +175,15 @@ test('production Settings-page parser rejects unsupported backup versions and me
 
 test('production Settings page keeps unavailable sections disabled and has no native dialogs', () => {
   const html = readFileSync(new URL('./bundle/settings.html', import.meta.url), 'utf8');
-  assert.match(html, /id="restoreBtn"[^>]*hidden/);
+  assert.match(html, /class="[^"]*\bhidden\b[^"]*"[^>]*id="restoreBtn"/);
   assert.match(html, /Not included/);
   assert.doesNotMatch(html, /\b(?:alert|confirm|prompt)\s*\(/);
   assert.match(html, /fetchBackup\(selection, encrypt, password\)/);
   assert.match(html, /encrypted_credentials = await window\.DongleBackupCrypto\.encryptCredentials/);
   assert.match(html, /cache: 'no-store'/);
+  assert.doesNotMatch(html, /data-restore-key|restoreSettingList/);
+  assert.match(html, /modalResolver/);
+  assert.match(html, /fetch\('\/br\/dataset\?include=tlvs'/);
 });
 
 test('reports encryption and decryption duration', async (t) => {

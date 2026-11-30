@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include "esp_netif.h"
 
 typedef struct cJSON cJSON;
@@ -23,4 +24,4 @@ void dongle_m_settings_apply_dhcp_hostname(esp_netif_t *netif);
 
 /* Callbacks used by the portable v1 backup format; values remain in the `br` namespace. */
 esp_err_t dongle_m_settings_backup(cJSON *section);
-esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings);
+esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings, bool apply);

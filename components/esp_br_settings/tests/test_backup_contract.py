@@ -72,6 +72,14 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn("active_thread_dataset", complete["sections"])
         self.assertNotIn("active_thread_dataset", settings_only["sections"])
 
+    def test_defaults_only_settings_section_is_still_included(self):
+        value = validate_backup({
+            "format": "dongle-m-backup", "version": 1,
+            "sections": {"advanced_thread": {"included": True}},
+        })
+        self.assertIn("advanced_thread", value["sections"])
+        self.assertEqual(value["sections"]["advanced_thread"], {"included": True})
+
     def test_legacy_import_is_accepted(self):
         self.assertEqual(validate_backup({
             "format": "esp-br-backup", "version": 1,
@@ -118,16 +126,35 @@ class BackupContractTests(unittest.TestCase):
     def test_restore_validates_before_production_writes(self):
         source = SOURCE.read_text()
         validation = source.index('update_settings(ins, filtered, true, errors, changes, false)')
-        device_validation = source.index('s_device_update(device_changes, changes, errors, false)')
+        device_validation = source.index('s_device_restore(device_changes, warnings, false)')
         advanced_apply = source.index('update_settings(ins, filtered, true, errors, changes, true)')
-        wifi_write = source.index('esp_ot_wifi_config_set_ssid(wifi_ssid)')
-        dataset_write = source.index('restore_dataset(ins, &tlvs, &dataset_result)')
+        restore_start = source.index('static esp_err_t restore_post_handler')
+        wifi_write = source.index('esp_ot_wifi_config_set_ssid(wifi_ssid)', restore_start)
+        dataset_write = source.index('restore_dataset(ins, &tlvs, &dataset_result)', restore_start)
         self.assertLess(validation, advanced_apply)
         self.assertLess(device_validation, advanced_apply)
         self.assertLess(advanced_apply, wifi_write)
         self.assertLess(wifi_write, dataset_write)
         self.assertIn('persistence_failed_rollback_attempted', source)
         self.assertIn('failed_rollback_succeeded', source)
+
+    def test_saved_device_values_and_section_defaults_are_explicit(self):
+        source = SOURCE.read_text()
+        dongle = (ROOT.parents[1] / 'examples' / 'common' / 'thread_border_router' / 'src' /
+                  'dongle_m_settings.c').read_text()
+        self.assertIn('stored_netmode()', dongle[dongle.index('esp_err_t dongle_m_settings_backup'):])
+        self.assertIn('cJSON_AddBoolToObject(settings, "included", true)', source)
+        self.assertIn('cJSON_AddBoolToObject(device, "included", true)', source)
+        self.assertIn('unknown or obsolete device setting ignored', dongle)
+
+    def test_serial_parser_uses_authoritative_setting_type(self):
+        source = SOURCE.read_text()
+        start = source.index('esp_err_t esp_br_settings_console_set')
+        end = source.index('esp_err_t esp_br_settings_console_reset', start)
+        parser = source[start:end]
+        self.assertIn('const setting_def_t *def = &s_settings[index]', parser)
+        self.assertIn('strtol(value, &end, 10)', parser)
+        self.assertNotIn('value[0] == \'-\'', parser)
 
     def test_device_and_sensitive_console_contract_is_registered(self):
         source = SOURCE.read_text()
@@ -139,6 +166,15 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn('device.netmode', dongle)
         self.assertIn('dongle wifi show', dongle)
         self.assertIn('dataset show|show-sensitive', dongle)
+
+    def test_dataset_ui_and_restore_are_section_only(self):
+        html = (ROOT / 'web' / 'settings.html').read_text()
+        self.assertIn("fetch('/br/dataset?include=tlvs'", html)
+        self.assertIn('id="restoreDataset"', html)
+        self.assertNotIn('data-restore-key', html)
+        self.assertNotIn('restoreSettingList', html)
+        self.assertIn('modalResolver', html)
+        self.assertNotRegex(html, r'\b(?:alert|confirm|prompt)\s*\(')
 
     def test_bundled_licenses_are_complete_mit_notices(self):
         web = ROOT / 'web' / 'crypto'

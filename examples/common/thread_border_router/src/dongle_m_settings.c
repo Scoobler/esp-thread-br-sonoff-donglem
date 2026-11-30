@@ -138,7 +138,7 @@ static esp_err_t describe_device_settings(cJSON *array)
         cJSON_AddItemToArray(options, cJSON_CreateString(k_netmode_names[i]));
     }
     add_device_setting(array, "device.netmode", "Backbone", "Backbone interface selected after reboot.", "enum",
-                       cJSON_CreateString(k_netmode_names[mode]), cJSON_CreateString(k_netmode_names[mode]),
+                       cJSON_CreateString(k_netmode_names[s_netmode]), cJSON_CreateString(k_netmode_names[mode]),
                        cJSON_CreateString(k_netmode_names[default_netmode()]), true, options);
     cJSON *hostname_value = cJSON_CreateString(s_hostname);
     cJSON *hostname_configured = custom ? cJSON_CreateString(s_hostname) : cJSON_CreateNull();
@@ -445,8 +445,11 @@ esp_err_t dongle_m_settings_backup(cJSON *section)
     if (!section) {
         return ESP_ERR_INVALID_ARG;
     }
-    cJSON_AddStringToObject(section, "netmode", k_netmode_names[s_netmode]);
-    cJSON_AddStringToObject(section, "hostname", s_hostname);
+    char saved_hostname[HOSTNAME_MAX_LEN + 1] = {0};
+    bool custom_hostname = stored_hostname(saved_hostname, sizeof(saved_hostname));
+    cJSON_AddStringToObject(section, "netmode", k_netmode_names[stored_netmode()]);
+    cJSON_AddStringToObject(section, "hostname",
+                            custom_hostname ? saved_hostname : CONFIG_ESP_BR_DONGLE_M_HOSTNAME);
     return ESP_OK;
 #else
     (void)section;
@@ -454,7 +457,7 @@ esp_err_t dongle_m_settings_backup(cJSON *section)
 #endif
 }
 
-esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings)
+esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings, bool apply)
 {
 #if CONFIG_ESP_BR_SETTINGS
     if (!cJSON_IsObject(section)) {
@@ -462,45 +465,62 @@ esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings)
     }
     const cJSON *netmode = cJSON_GetObjectItemCaseSensitive(section, "netmode");
     const cJSON *hostname = cJSON_GetObjectItemCaseSensitive(section, "hostname");
-    dongle_m_netmode_t new_mode = s_netmode;
-    const char *new_hostname = s_hostname;
+    dongle_m_netmode_t old_mode = stored_netmode();
+    dongle_m_netmode_t new_mode = default_netmode();
+    char old_hostname[HOSTNAME_MAX_LEN + 1] = {0};
+    bool old_custom_hostname = stored_hostname(old_hostname, sizeof(old_hostname));
+    char new_hostname[HOSTNAME_MAX_LEN + 1] = {0};
+    bool valid = true;
     if (netmode) {
-        if (!cJSON_IsString(netmode)) {
-            return ESP_ERR_INVALID_ARG;
-        }
-        bool found = false;
-        for (dongle_m_netmode_t mode = DONGLE_M_NETMODE_AUTO; mode <= DONGLE_M_NETMODE_WIFI; mode++) {
-            if (strcmp(netmode->valuestring, k_netmode_names[mode]) == 0) {
-                new_mode = mode;
-                found = true;
-                break;
+        if (cJSON_IsString(netmode)) {
+            bool found = false;
+            for (dongle_m_netmode_t mode = DONGLE_M_NETMODE_AUTO; mode <= DONGLE_M_NETMODE_WIFI; mode++) {
+                if (strcmp(netmode->valuestring, k_netmode_names[mode]) == 0) {
+                    new_mode = mode;
+                    found = true;
+                    break;
+                }
             }
-        }
-        if (!found) {
-            return ESP_ERR_INVALID_ARG;
+            valid = found;
+        } else if (!cJSON_IsNull(netmode)) {
+            valid = false;
         }
     }
     if (hostname) {
-        if (!cJSON_IsString(hostname) || !hostname_valid(hostname->valuestring)) {
-            return ESP_ERR_INVALID_ARG;
+        if (cJSON_IsString(hostname) && hostname_valid(hostname->valuestring)) {
+            snprintf(new_hostname, sizeof(new_hostname), "%s", hostname->valuestring);
+        } else if (!cJSON_IsNull(hostname)) {
+            valid = false;
         }
-        new_hostname = hostname->valuestring;
     }
     for (const cJSON *item = section->child; item; item = item->next) {
-        if (strcmp(item->string, "netmode") != 0 && strcmp(item->string, "hostname") != 0) {
+        if (strcmp(item->string, "netmode") != 0 && strcmp(item->string, "hostname") != 0 &&
+            strcmp(item->string, "included") != 0 && strcmp(item->string, "sensitive") != 0 &&
+            strcmp(item->string, "available") != 0 && strcmp(item->string, "warning") != 0) {
             cJSON_AddStringToObject(warnings, item->string, "unknown or obsolete device setting ignored");
         }
     }
-    esp_err_t err = store_netmode(new_mode);
-    if (err == ESP_OK && hostname) {
-        err = store_hostname(new_hostname);
+    if (!valid) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!apply) {
+        return ESP_OK;
+    }
+    /* A missing supported key means reset to the current firmware default. */
+    esp_err_t err = netmode && !cJSON_IsNull(netmode) ? store_netmode(new_mode) : reset_netmode();
+    if (err == ESP_OK) {
+        err = hostname && !cJSON_IsNull(hostname) ? store_hostname(new_hostname) : store_hostname(NULL);
     }
     if (err != ESP_OK) {
+        if (old_mode == default_netmode()) reset_netmode();
+        else store_netmode(old_mode);
+        store_hostname(old_custom_hostname ? old_hostname : NULL);
         return err;
     }
-    if (hostname) {
-        snprintf(s_hostname, sizeof(s_hostname), "%s", new_hostname);
-        s_custom_hostname = strcmp(s_hostname, CONFIG_ESP_BR_DONGLE_M_HOSTNAME) != 0;
+    snprintf(s_hostname, sizeof(s_hostname), "%s",
+             hostname && !cJSON_IsNull(hostname) ? new_hostname : CONFIG_ESP_BR_DONGLE_M_HOSTNAME);
+    s_custom_hostname = hostname && !cJSON_IsNull(hostname);
+    if (hostname || !old_custom_hostname) {
         apply_mdns_hostname(s_hostname);
     }
     return ESP_OK;

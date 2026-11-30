@@ -25,7 +25,8 @@
         .modal-card h2 { margin-top: 0; }
         .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
         .backup-option { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; }
-        .restore-settings { max-height: 180px; overflow: auto; padding: 8px; border: 1px solid var(--border); }
+        .restore-choice.unavailable { opacity: .55; }
+        .dataset-value { font-family: monospace; word-break: break-all; }
         @media (max-width: 700px) { .setting-row { grid-template-columns: 1fr; } }
     </style>
 </head>
@@ -38,6 +39,28 @@
         firmware default.</p>
 
     <div id="groups"><div class="text-center"><div class="spinner" style="width:24px;height:24px;margin:8px auto"></div></div></div>
+
+    <div class="card section">
+        <div class="card-header">Active Thread dataset</div>
+        <p class="form-hint">Network name and radio identifiers are shown without retrieving the complete sensitive
+            dataset. Reveal, copy or replace the dataset only when needed.</p>
+        <div id="datasetSummary" class="form-hint">Loading dataset information…</div>
+        <div class="form-group">
+            <label class="form-label" for="datasetValue">Complete Active Dataset</label>
+            <input class="form-input dataset-value" id="datasetValue" type="password" readonly autocomplete="off"
+                   placeholder="Hidden until requested">
+            <button type="button" class="btn btn-secondary btn-sm" id="datasetRevealBtn" onclick="revealDataset()">Reveal</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="copyDataset()">Copy</button>
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="datasetReplacement">Replacement dataset (TLV hex)</label>
+            <input class="form-input dataset-value" id="datasetReplacement" type="password" autocomplete="off"
+                   placeholder="Enter a complete operational dataset">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="revealPassword('datasetReplacement', this)">Reveal</button>
+        </div>
+        <button type="button" class="btn btn-danger" onclick="replaceDataset()">Replace Active Dataset</button>
+        <span class="form-hint" id="datasetStatus"></span>
+    </div>
 
     <div class="card section">
         <div class="card-header">Wi-Fi configuration</div>
@@ -80,23 +103,25 @@
             <div class="form-group">
                 <input class="form-input" type="file" id="restoreFile" accept="application/json,.json" onchange="inspectBackup()">
             </div>
-            <div class="form-group form-check hidden" id="restoreChoices">
+            <div class="form-group form-check hidden restore-choice" id="restoreChoices">
                 <input type="checkbox" id="restoreDevice" disabled>
                 <label for="restoreDevice">Device settings (backbone and hostname)</label>
             </div>
-            <div class="form-group form-check hidden" id="restoreDatasetChoice">
+            <div class="form-group form-check hidden restore-choice" id="restoreDatasetChoice">
                 <input type="checkbox" id="restoreDataset" disabled>
                 <label for="restoreDataset">Thread network (Active Dataset)</label>
             </div>
-            <div class="form-group form-check hidden" id="restoreWifiChoice">
+            <div class="form-group form-check hidden restore-choice" id="restoreWifiChoice">
                 <input type="checkbox" id="restoreWifi" disabled>
                 <label for="restoreWifi">Wi-Fi configuration</label>
             </div>
-            <div class="form-group form-check hidden" id="restoreSettingsChoice">
+            <div class="form-group form-check hidden restore-choice" id="restoreSettingsChoice">
                 <input type="checkbox" id="restoreSettings" disabled>
-                <label for="restoreSettings">Settings (replaces all saved settings)</label>
+                <label for="restoreSettings">Advanced Thread settings</label>
             </div>
-            <div id="restoreSettingList" class="restore-settings hidden"></div>
+            <div class="form-hint">Unselected sections will remain unchanged. Missing settings within restored
+                settings sections use firmware defaults.</div>
+            <div class="form-hint" id="restoreCompatibility"></div>
             <button type="button" class="btn btn-danger hidden" id="restoreBtn" onclick="restoreBackup()">Restore</button>
             <div class="form-hint" id="restoreStatus"></div>
         </div>
@@ -229,14 +254,14 @@ function resetOne(i) {
 }
 
 function resetAll() {
-    askModal('Reset settings', '<p>Reset all saved advanced settings to their firmware defaults?</p>', false).then(function(ok) {
+    askModal('Reset settings', '<p>Reset all advanced Thread settings, backbone selection and hostname to their firmware defaults. Wi-Fi and the Active Dataset are not changed.</p>', false).then(function(ok) {
         if (!ok) return;
         apiPost('/br/settings/reset', {}).then(function(d) { handleResult(d, 'All settings reset'); })
             .catch(function() { showToast('Connection error', 'error'); });
     });
 }
 
-var inspectedBackup = null, restoreInspectionToken = 0, modalPreviousFocus = null;
+var inspectedBackup = null, restoreInspectionToken = 0, modalPreviousFocus = null, modalResolver = null;
 
 function openModal(title, body, confirmLabel) {
     var modal = document.getElementById('modal');
@@ -254,20 +279,27 @@ function closeModal() {
     if (modalPreviousFocus && modalPreviousFocus.focus) modalPreviousFocus.focus();
 }
 
+function resolveModal(value) {
+    var resolver = modalResolver;
+    modalResolver = null;
+    closeModal();
+    if (resolver) resolver(value);
+}
+
 function askModal(title, body, readValue) {
     return new Promise(function(resolve) {
+        modalResolver = resolve;
         openModal(title, body, readValue ? 'Continue' : 'Confirm');
-        var done = function(value) { closeModal(); resolve(value); };
-        document.getElementById('modalCancel').onclick = function() { done(false); };
+        document.getElementById('modalCancel').onclick = function() { resolveModal(false); };
         document.getElementById('modalConfirm').onclick = function() {
-            done(readValue ? readValue() : true);
+            resolveModal(readValue ? readValue() : true);
         };
     });
 }
 
-document.getElementById('modalCancel').addEventListener('click', closeModal);
+document.getElementById('modalCancel').addEventListener('click', function() { resolveModal(false); });
 document.getElementById('modal').addEventListener('keydown', function(e) {
-    if (e.key === 'Escape') { e.preventDefault(); closeModal(); }
+    if (e.key === 'Escape') { e.preventDefault(); resolveModal(false); }
 });
 
 function downloadBlob(backup, name) {
@@ -285,29 +317,36 @@ function revealPassword(id, button) {
 
 async function fetchBackup(selection, encrypt, password) {
     var names = Object.keys(selection).filter(function(k) { return selection[k]; });
+    if (!names.length) throw new Error('Select at least one backup section');
     var query = names.map(function(k) { return 'include=' + encodeURIComponent(k); }).join('&');
     var response = await fetch('/br/backup' + (query ? '?' + query : ''), {cache: 'no-store'});
     var backup = await response.json();
     if (!response.ok || backup.error) throw new Error(backup.message || 'Backup failed');
     var sections = backup.sections || {}, sensitive = {}, hasSensitive = false;
-    if (selection.dataset) {
-        if (!sections.active_thread_dataset || !sections.active_thread_dataset.tlvs) throw new Error('Active dataset unavailable');
-        sensitive.dataset = sections.active_thread_dataset.tlvs; hasSensitive = true;
+    try {
+        if (selection.dataset) {
+            if (!sections.active_thread_dataset || !sections.active_thread_dataset.tlvs) throw new Error('Active dataset unavailable');
+            sensitive.dataset = sections.active_thread_dataset.tlvs; hasSensitive = true;
+        }
+        if (selection.wifi) {
+            var wifi = sections.wifi;
+            if (!wifi || wifi.ssid === undefined || wifi.password === undefined) throw new Error('Wi-Fi configuration unavailable');
+            sensitive.wifi = {ssid: wifi.ssid, password: wifi.password}; hasSensitive = true;
+        }
+        if (hasSensitive && encrypt) {
+            if (!window.DongleBackupCrypto) throw new Error('Encryption module is not ready; retry');
+            backup.encrypted_credentials = await window.DongleBackupCrypto.encryptCredentials(sensitive, password);
+            if (sections.active_thread_dataset) delete sections.active_thread_dataset.tlvs;
+            if (sections.wifi) { delete sections.wifi.ssid; delete sections.wifi.password; }
+        }
+        return backup;
+    } finally {
+        sensitive = null;
+        password = '';
     }
-    if (selection.wifi) {
-        var wifi = sections.wifi;
-        if (!wifi || wifi.ssid === undefined || wifi.password === undefined) throw new Error('Wi-Fi configuration unavailable');
-        sensitive.wifi = {ssid: wifi.ssid, password: wifi.password}; hasSensitive = true;
-    }
-    if (hasSensitive && encrypt) {
-        if (!window.DongleBackupCrypto) throw new Error('Encryption module is not ready; retry');
-        backup.encrypted_credentials = await window.DongleBackupCrypto.encryptCredentials(sensitive, password);
-        if (sections.active_thread_dataset) delete sections.active_thread_dataset.tlvs;
-        if (sections.wifi) { delete sections.wifi.ssid; delete sections.wifi.password; }
-    }
-    sensitive = null;
-    return backup;
 }
+
+var backupBusy = false;
 
 function openExportDialog() {
     var body = '<p>Select the sections to include. Sensitive sections are fetched only when selected.</p>' +
@@ -324,54 +363,66 @@ function openExportDialog() {
         '<label class="backup-option hidden" id="exportPlainAck"><input type="checkbox" id="exportAcknowledge"> I understand this file contains unencrypted credentials.</label>';
     openModal('Create backup', body, 'Create');
     document.getElementById('modalCancel').onclick = closeModal;
-    document.getElementById('exportEncrypt').onchange = function() {
+    function updateEncryptionControls() {
+        var encrypt = document.getElementById('exportEncrypt').checked;
         var sensitive = document.getElementById('exportWifi').checked || document.getElementById('exportDataset').checked;
-        document.getElementById('exportPasswordFields').classList.toggle('hidden', !this.checked || !sensitive);
-        document.getElementById('exportPlainAck').classList.toggle('hidden', this.checked || !sensitive);
-    };
-    ['exportWifi', 'exportDataset'].forEach(function(id) { document.getElementById(id).onchange = document.getElementById('exportEncrypt').onchange; });
+        document.getElementById('exportPasswordFields').classList.toggle('hidden', !encrypt || !sensitive);
+        document.getElementById('exportPlainAck').classList.toggle('hidden', encrypt || !sensitive);
+    }
+    document.getElementById('exportEncrypt').onchange = updateEncryptionControls;
+    ['exportWifi', 'exportDataset'].forEach(function(id) { document.getElementById(id).onchange = updateEncryptionControls; });
+    updateEncryptionControls();
     document.getElementById('modalConfirm').onclick = async function() {
+        if (backupBusy) return;
         var value = document.getElementById('exportEncrypt').checked;
         var sensitive = document.getElementById('exportWifi').checked || document.getElementById('exportDataset').checked;
         if (sensitive && value && (!document.getElementById('exportPassword').value || document.getElementById('exportPassword').value !== document.getElementById('exportPasswordConfirm').value)) { showToast('Matching backup passwords are required', 'error'); return; }
         if (sensitive && !value && !document.getElementById('exportAcknowledge').checked) { showToast('Acknowledge the plaintext credential warning first', 'error'); return; }
         var selection = {device: document.getElementById('exportDevice').checked, settings: document.getElementById('exportSettings').checked, wifi: document.getElementById('exportWifi').checked, dataset: document.getElementById('exportDataset').checked};
+        if (!Object.keys(selection).some(function(k) { return selection[k]; })) { showToast('Select at least one backup section', 'error'); return; }
         var password = value && sensitive ? document.getElementById('exportPassword').value : '';
+        backupBusy = true; document.getElementById('modalConfirm').disabled = true;
         closeModal();
         try {
             document.getElementById('restoreStatus').textContent = 'Creating backup…';
             var backup = await fetchBackup(selection, value && sensitive, password);
             downloadBlob(backup, value && sensitive ? 'dongle-m-backup-encrypted.json' : (sensitive ? 'dongle-m-backup-plaintext.json' : 'dongle-m-backup.json'));
-            password = ''; document.getElementById('restoreStatus').textContent = 'Backup created.';
+            document.getElementById('restoreStatus').textContent = 'Backup created.';
         } catch (e) { showToast(e.message || 'Backup failed', 'error'); }
+        finally { password = ''; backupBusy = false; }
     };
 }
 
 function clearRestoreState() {
     inspectedBackup = null;
-    ['restoreChoices', 'restoreDatasetChoice', 'restoreWifiChoice', 'restoreSettingsChoice', 'restoreSettingList', 'restoreBtn'].forEach(function(id) { document.getElementById(id).classList.add('hidden'); });
+    ['restoreChoices', 'restoreDatasetChoice', 'restoreWifiChoice', 'restoreSettingsChoice', 'restoreBtn'].forEach(function(id) { document.getElementById(id).classList.add('hidden'); });
     ['restoreDevice', 'restoreDataset', 'restoreWifi', 'restoreSettings'].forEach(function(id) { var box = document.getElementById(id); box.checked = false; box.disabled = true; });
+    var compatibility = document.getElementById('restoreCompatibility');
+    if (compatibility) compatibility.textContent = '';
 }
 
 function setRestoreAvailability(backup) {
     var sections = backup.sections || {}, settingsSection = sections.advanced_thread || backup.settings;
     var device = sections.device || backup.device, wifi = sections.wifi || backup.wifi, dataset = sections.active_thread_dataset || backup.dataset;
-    var available = {device: !!(device && (device.netmode !== undefined || device.hostname !== undefined)),
-        dataset: !!(dataset && (dataset.tlvs || dataset.active)), wifi: !!(wifi && wifi.included !== false && wifi.ssid !== undefined && wifi.password !== undefined),
-        settings: !!(settingsSection && settingsSection.included !== false)};
+    var available = {device: !!(device && device.included !== false && device.available !== false),
+        dataset: !!(dataset && dataset.included !== false && dataset.available !== false && (dataset.tlvs || dataset.active)),
+        wifi: !!(wifi && wifi.included !== false && wifi.available !== false && wifi.ssid !== undefined && wifi.password !== undefined),
+        settings: !!(settingsSection && settingsSection.included !== false && settingsSection.available !== false)};
     var map = {device: 'restoreDevice', dataset: 'restoreDataset', wifi: 'restoreWifi', settings: 'restoreSettings'};
-    Object.keys(map).forEach(function(key) { var box = document.getElementById(map[key]); box.disabled = !available[key]; box.checked = available[key]; });
+    var wrappers = {device: 'restoreChoices', dataset: 'restoreDatasetChoice', wifi: 'restoreWifiChoice', settings: 'restoreSettingsChoice'};
+    Object.keys(map).forEach(function(key) {
+        var box = document.getElementById(map[key]), wrapper = document.getElementById(wrappers[key]);
+        box.disabled = !available[key]; box.checked = available[key]; wrapper.classList.toggle('unavailable', !available[key]);
+    });
     ['restoreChoices', 'restoreDatasetChoice', 'restoreWifiChoice', 'restoreSettingsChoice', 'restoreBtn'].forEach(function(id) { document.getElementById(id).classList.remove('hidden'); });
-    var list = document.getElementById('restoreSettingList'); list.innerHTML = '';
-    var keys = settingsSection ? Object.keys(settingsSection).filter(function(k) { return k !== 'included' && k !== 'sensitive'; }) : [];
-    if (keys.length) {
-        list.classList.remove('hidden'); list.innerHTML = '<strong>Individual advanced settings</strong>' + keys.map(function(k) { return '<label class="backup-option"><input type="checkbox" data-restore-key="' + escapeHtml(k) + '" checked> ' + escapeHtml(k) + '</label>'; }).join('');
-    }
-    document.getElementById('restoreSettings').onchange = function() { list.querySelectorAll('input').forEach(function(i) { i.disabled = !document.getElementById('restoreSettings').checked; }); };
     var labels = {device: 'Device settings', dataset: 'Active Thread dataset', wifi: 'Wi-Fi configuration', settings: 'Advanced settings'};
     document.getElementById('restoreStatus').textContent = Object.keys(available).map(function(k) {
         return available[k] ? labels[k] + ' available.' : labels[k] + ': Not included in this backup — existing configuration retained.';
     }).join(' ');
+    var firmware = backup.firmware || {};
+    var old = backup.format === 'esp-br-backup' || !firmware.version || /rc[12]\b/i.test(firmware.version);
+    var compatibility = document.getElementById('restoreCompatibility');
+    if (compatibility) compatibility.textContent = old ? 'Compatibility warning: This backup was created using an earlier firmware version or its setting coverage cannot be fully established. Missing settings within restored sections will use their defaults. Please review your configuration and create a fresh backup after restoration.' : '';
 }
 
 async function inspectBackup() {
@@ -382,11 +433,14 @@ async function inspectBackup() {
         var parsed = JSON.parse(await file.text());
         if (token !== restoreInspectionToken) return;
         if ((parsed.format !== 'dongle-m-backup' && parsed.format !== 'esp-br-backup') || parsed.version !== 1) throw new Error('Unsupported backup version or format');
+        if (parsed.format === 'dongle-m-backup' && (!parsed.sections || typeof parsed.sections !== 'object')) throw new Error('Backup sections are missing');
         if (parsed.encrypted_credentials) {
             var password = await askModal('Unlock backup', '<p>This backup contains encrypted sensitive sections.</p><label class="form-label" for="restorePassword">Password</label><input class="form-input" id="restorePassword" type="password" autocomplete="off">', function() { return document.getElementById('restorePassword').value; });
             if (!password) throw new Error('Restore cancelled');
+            if (token !== restoreInspectionToken) return;
             if (!window.DongleBackupCrypto) throw new Error('Decryption module is not ready; retry');
             var sensitive = await window.DongleBackupCrypto.decryptCredentials(parsed.encrypted_credentials, password); password = '';
+            if (token !== restoreInspectionToken) return;
             parsed.sections = parsed.sections || {};
             if (sensitive.dataset) parsed.sections.active_thread_dataset = {included: true, sensitive: true, tlvs: sensitive.dataset};
             if (sensitive.wifi) parsed.sections.wifi = {included: true, sensitive: true, ssid: sensitive.wifi.ssid, password: sensitive.wifi.password};
@@ -397,16 +451,9 @@ async function inspectBackup() {
 }
 
 function buildRestorePayload() {
-    var backup = JSON.parse(JSON.stringify(inspectedBackup)), sections = backup.sections || {};
-    var wholeSettings = document.getElementById('restoreSettings').checked, selected = {};
-    document.querySelectorAll('[data-restore-key]').forEach(function(box) { if (box.checked) selected[box.getAttribute('data-restore-key')] = (sections.advanced_thread || backup.settings)[box.getAttribute('data-restore-key')]; });
-    if (backup.format === 'dongle-m-backup' && sections.advanced_thread && wholeSettings) sections.advanced_thread = sections.advanced_thread;
-    else if (backup.format === 'dongle-m-backup' && wholeSettings) sections.advanced_thread = {included: true};
-    else if (backup.format === 'dongle-m-backup') sections.advanced_thread = Object.assign({included: true}, selected);
-    if (backup.format === 'esp-br-backup' && !wholeSettings) backup.settings = selected;
-    backup.sections = sections;
+    var backup = JSON.parse(JSON.stringify(inspectedBackup));
     backup.restore = {device: document.getElementById('restoreDevice').checked, dataset: document.getElementById('restoreDataset').checked,
-        wifi: document.getElementById('restoreWifi').checked, settings: wholeSettings};
+        wifi: document.getElementById('restoreWifi').checked, settings: document.getElementById('restoreSettings').checked};
     return backup;
 }
 
@@ -416,15 +463,66 @@ function restoreBackup() {
     if (payload.restore.device) selected.push('device settings'); if (payload.restore.dataset) selected.push('the Active Dataset');
     if (payload.restore.wifi) selected.push('Wi-Fi'); if (payload.restore.settings) selected.push('advanced settings');
     if (!selected.length) { showToast('Nothing selected to restore', 'error'); return; }
-    var detail = '<p>Restore ' + escapeHtml(selected.join(', ')) + '?</p><p>Thread dataset changes can disconnect commissioned devices. Missing advanced settings receive current firmware defaults; unselected sections and settings are preserved.</p>';
+    var detail = '<p>Restore ' + escapeHtml(selected.join(', ')) + '?</p><p>Thread dataset changes can disconnect commissioned devices. Missing settings within selected sections receive firmware defaults; unselected sections remain unchanged.</p>';
     askModal('Confirm restore', detail, false).then(function(ok) {
         if (!ok) return;
         document.getElementById('restoreStatus').textContent = 'Restoring…';
         apiPost('/br/restore', payload).then(function(d) {
             if (d.error !== 0) { document.getElementById('restoreStatus').textContent = d.message || 'Restore failed'; showToast(d.message || 'Restore failed', 'error'); return; }
-            document.getElementById('restoreStatus').textContent = 'Device: ' + d.result.device + ', Dataset: ' + d.result.dataset + ', Wi-Fi: ' + d.result.wifi;
+            var r = d.result || {}, warnings = r.warnings ? ' Warnings: ' + Object.keys(r.warnings).join(', ') + '.' : '';
+            document.getElementById('restoreStatus').textContent = 'Device: ' + (r.device || 'skipped') + ', Wi-Fi: ' + (r.wifi || 'skipped') + ', Active Dataset: ' + (r.dataset || 'skipped') + ', Advanced settings: ' + (payload.restore.settings ? 'processed' : 'skipped') + '.' + warnings;
             showToast('Restore complete; review any warnings', 'success'); clearRestoreState(); document.getElementById('restoreFile').value = ''; load();
         }).catch(function() { document.getElementById('restoreStatus').textContent = 'Connection error'; showToast('Connection error', 'error'); });
+    });
+}
+
+function loadDatasetSummary() {
+    fetch('/br/dataset', {cache: 'no-store'}).then(function(r) { return r.json(); }).then(function(d) {
+        if (d.error !== 0 || !d.result) throw new Error(d.message || 'Active dataset unavailable');
+        var v = d.result;
+        document.getElementById('datasetSummary').textContent = 'Network: ' + (v.network_name || '-') +
+            ' · Channel: ' + (v.channel === undefined ? '-' : v.channel) + ' · PAN ID: ' +
+            (v.pan_id === undefined ? '-' : '0x' + Number(v.pan_id).toString(16).padStart(4, '0')) +
+            ' · Extended PAN ID: ' + (v.extended_pan_id || '-');
+    }).catch(function(e) { document.getElementById('datasetSummary').textContent = e.message || 'Active dataset unavailable'; });
+}
+
+async function requestDataset() {
+    var response = await fetch('/br/dataset?include=tlvs', {cache: 'no-store'}), data = await response.json();
+    if (!response.ok || data.error !== 0 || !data.result || !data.result.tlvs) throw new Error(data.message || 'Active dataset unavailable');
+    return data.result.tlvs;
+}
+
+async function revealDataset() {
+    var input = document.getElementById('datasetValue'), button = document.getElementById('datasetRevealBtn');
+    if (input.value) { input.value = ''; button.textContent = 'Reveal'; return; }
+    try { input.value = await requestDataset(); button.textContent = 'Hide'; }
+    catch (e) { showToast(e.message || 'Active dataset unavailable', 'error'); }
+}
+
+async function copyDataset() {
+    try {
+        var value = document.getElementById('datasetValue').value || await requestDataset();
+        await navigator.clipboard.writeText(value);
+        document.getElementById('datasetValue').value = value;
+        document.getElementById('datasetRevealBtn').textContent = 'Hide';
+        showToast('Active dataset copied', 'success');
+    } catch (e) { showToast(e.message || 'Could not copy the Active Dataset', 'error'); }
+}
+
+function replaceDataset() {
+    var value = document.getElementById('datasetReplacement').value.trim();
+    if (!value || !/^[0-9a-f]+$/i.test(value) || value.length % 2) { showToast('Enter a valid complete dataset in hexadecimal', 'error'); return; }
+    askModal('Replace Active Dataset', '<p>This may disconnect existing Thread devices. Continue only if you have the complete operational dataset you intend to use.</p>', false).then(function(ok) {
+        if (!ok) { value = ''; document.getElementById('datasetReplacement').value = ''; return; }
+        document.getElementById('datasetStatus').textContent = 'Replacing…';
+        apiPost('/br/dataset', {tlvs: value}).then(function(d) {
+            document.getElementById('datasetReplacement').value = ''; value = '';
+            if (d.error !== 0) { document.getElementById('datasetStatus').textContent = d.message || 'Replacement failed'; showToast(d.message || 'Dataset replacement failed', 'error'); return; }
+            document.getElementById('datasetStatus').textContent = 'Saved: ' + (d.result && d.result.status || 'applied');
+            document.getElementById('datasetValue').value = ''; document.getElementById('datasetRevealBtn').textContent = 'Reveal';
+            loadDatasetSummary(); showToast('Active Dataset replaced', 'success');
+        }).catch(function() { value = ''; document.getElementById('datasetReplacement').value = ''; document.getElementById('datasetStatus').textContent = 'Connection error'; showToast('Connection error', 'error'); });
     });
 }
 
@@ -439,6 +537,7 @@ function saveWifi() {
 }
 
 load();
+loadDatasetSummary();
 apiGet('/br/wifi').then(function(data) { if (data.error === 0 && data.result) { document.getElementById('wifiSsid').value = data.result.ssid || ''; document.getElementById('wifiStatus').textContent = data.result.password_set ? 'Password is saved.' : 'No password is saved.'; } }).catch(function() { showToast('Connection error', 'error'); });
 </script>
 </body>

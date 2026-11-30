@@ -6,7 +6,7 @@ to the border router web server. It registers its routes through
 `esp_br_web_register_extension()`, ahead of the static-file catch-all, and serves two
 embedded pages: `/settings.html` and `/radio.html`.
 
-Status: v2.4.0 RC2 candidate. PR #31 was integrated without squashing its contributor commits;
+Status: v2.4.0 RC3 local candidate. PR #31 was integrated without squashing its contributor commits;
 the correction candidate still requires maintainer hardware acceptance.
 
 Like the rest of the Web UI, these endpoints have no authentication. Sensitive dataset export is
@@ -129,7 +129,9 @@ Downloads a non-sensitive `dongle-m-backup` JSON document. The ordinary request 
    "advanced_thread": {"trel.enabled": true}}}
 ```
 
-The ordinary endpoint is configuration-only and includes the device and advanced sections.
+The ordinary endpoint is configuration-only and includes the device and advanced sections, including
+an explicit empty `advanced_thread` object when all advanced settings are at firmware defaults. A
+selected defaults-only section is therefore distinguishable from an unselected section.
 Sensitive sections are absent unless explicitly requested with repeated query parameters, for
 example GET /br/backup?include=wifi&include=dataset. That request includes the saved Wi-Fi
 SSID/password and sections.active_thread_dataset.tlvs, the same value as ot dataset active -x.
@@ -146,13 +148,17 @@ never sent to the device, and the format does not claim to secure the HTTP manag
 ### `POST /br/restore`
 
 Body: a backup file, optionally with `"restore": {"device": true, "wifi": true, "dataset": true,
-"settings": true}`. Only sections actually present and marked `included` in the selected file
-are offered by the Web UI; absent or excluded sections are retained.
+"settings": true}`. These four flags are the only restore selection units: Device settings, Wi-Fi,
+the Active Dataset and Advanced Thread settings. Individual-setting restore selection is not part of
+the format. Only sections actually present and marked `included` in the selected file are offered by
+the Web UI; absent or excluded sections are retained.
 
 - **Settings** restore the selected `advanced_thread` section. Recognised missing settings use current
   defaults; unknown, obsolete, TX-power and CCA fields are ignored with warnings.
-- **Device** restores the selected `device` section. Unknown device keys and invalid values are
-  rejected before mutation; persistence failures attempt rollback.
+- **Device** restores the selected `device` section. Saved backbone mode is exported rather than the
+  currently active mode, so pending changes survive backup. Unknown device keys are ignored with a
+  warning; invalid known values are rejected before mutation. Missing supported keys reset to current
+  firmware defaults and persistence failures attempt rollback.
 - **Dataset**: must contain at least the network key, channel, PAN ID, extended PAN ID
   and active timestamp. If it differs from the current Active Dataset, Thread is
   stopped, the dataset is written and Thread is restarted if it was running. No reboot
@@ -170,6 +176,14 @@ configuration mutation. Dataset replacement captures the prior active dataset an
 on failure it attempts to restore the dataset, IPv6 state and running state. Wi-Fi and advanced
 settings persistence likewise attempt rollback and report partial failures. The legacy
 `esp-br-backup` version 1 shape is accepted for dataset and supported settings import.
+
+### Active Dataset controls
+
+The Settings page uses `/br/dataset` for non-sensitive network metadata and only retrieves the complete
+TLV value for an explicit reveal, copy or backup action. `POST /br/dataset` uses the same complete-TLV
+validation and stop/write/restart recovery helper as serial dataset replacement. New sensitive responses
+use `Cache-Control: no-store`; the existing upstream `/node/dataset/active` endpoint and Home Assistant
+REST contract are unchanged.
 
 ## Serial console
 

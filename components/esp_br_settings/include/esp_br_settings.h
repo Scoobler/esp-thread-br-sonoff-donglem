@@ -24,7 +24,7 @@ extern "C" {
 esp_err_t esp_br_settings_init(void);
 
 typedef esp_err_t (*esp_br_settings_device_backup_fn)(cJSON *section);
-typedef esp_err_t (*esp_br_settings_device_restore_fn)(const cJSON *section, cJSON *warnings);
+typedef esp_err_t (*esp_br_settings_device_restore_fn)(const cJSON *section, cJSON *warnings, bool apply);
 typedef esp_err_t (*esp_br_settings_device_describe_fn)(cJSON *settings);
 typedef esp_err_t (*esp_br_settings_device_update_fn)(const cJSON *changes, cJSON *results,
                                                      cJSON *errors, bool apply);

@@ -41,11 +41,11 @@ Both files include matching SHA-256 checksums. Neither image updates the MG24 Op
 
 Previous versions, including v2.2.0, remain available under [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases).
 
-### v2.4.0 RC2 status
+### v2.4.0 RC3 status
 
-The v2.4.0 RC2 correction candidate adds portable device-setting metadata, selective backup
-sections, browser-local encrypted sensitive backup handling, restore validation/rollback, and
-explicit serial Wi-Fi and dataset commands. It is not a published release and remains subject
+The local v2.4.0 RC3 candidate simplifies backup and restore to four complete sections, corrects
+defaults-only and persistent-device exports, tightens validation/rollback and serial typing, and
+adds dedicated masked Active Dataset controls. It is not a published release and remains subject
 to physical Dongle-M validation. Do not treat a successful build as a hardware pass.
 
 ---
@@ -325,11 +325,13 @@ partial updates and selective resets. The **Radio** page is diagnostic-only: TX 
 read-only measurements and are not configurable or included in backups. TREL is enabled by default in the
 Dongle-M profile and can be changed from Settings.
 
-The Settings page supports selective, versioned JSON backup and restore for advanced settings, Wi-Fi configuration
-and the Active Thread Dataset. Encryption is recommended for exports containing sensitive values; password-based
-AES-256-GCM encryption happens locally in the browser.
-Older supported backups are accepted, missing settings within a restored section receive current defaults, and
-absent sections are retained. Review the configuration and create a fresh backup after restoring an older file.
+The Settings page supports selective, versioned JSON backup and restore using exactly four complete sections:
+Device settings (saved backbone selection and hostname), Wi-Fi configuration, the Active Thread Dataset, and
+Advanced Thread settings. Individual settings remain independently configurable and resettable through the normal
+settings service, but individual-setting backup restoration is not supported. Encryption is recommended for exports
+containing sensitive values; password-based AES-256-GCM encryption happens locally in the browser. Older supported
+backups are accepted, missing settings within a selected section receive current defaults, and absent, excluded or
+unselected sections are retained. Review the configuration and create a fresh backup after restoring an older file.
 If network access is lost, use the serial console to inspect or reset settings.
 
 The Dongle-M management interface is intended for use on trusted networks. Optional backup encryption protects
@@ -417,7 +419,8 @@ Builds from the current source add three things to the Web UI and a REST API bel
 
 - **Management → Settings:** persistent overrides, stored in NVS, for MAC frame retries, TREL, Thread router/leader tuning, border routing (RIO and route preference, DHCPv6-PD, NAT64), the Backbone Router and log levels, plus Wi-Fi SSID/password configuration using the existing Wi-Fi namespace. Changes are applied immediately unless marked as needing a restart; Wi-Fi changes apply after reboot. Settings survive reboots and settings-preserving upgrades; a fresh installation resets them.
 - **Radio:** link quality per neighbor (RSSI, link quality, frame and message error rates), router and child tables, MAC and MLE counters, CCA failure rate, TREL peers and border-routing prefixes.
-- **Backup & Restore** (on the Settings page): selectively export and restore settings, Wi-Fi configuration and the Active Operational Dataset as portable JSON. Encrypted sensitive exports are recommended; unencrypted export requires an explicit acknowledgement.
+- **Backup & Restore** (on the Settings page): select any combination of the four complete sections—Device settings, Wi-Fi configuration, Active Thread Dataset, and Advanced Thread settings. Missing settings inside selected Device or Advanced sections reset to current firmware defaults; absent and unselected sections remain unchanged. Individual settings are still editable/resettable through Settings and serial, but are not backup-restore selection units. Encrypted sensitive exports are recommended; unencrypted export requires an explicit acknowledgement.
+- **Active Thread Dataset**: network identifiers are visible without retrieving the complete dataset. Reveal/copy and replacement actions retrieve or submit the complete TLV value only after an explicit user action, using masked controls and a custom confirmation.
 
 **TREL** (Thread Radio Encapsulation Link) is built in and enabled by default. Border routers on the same LAN then also exchange Thread frames over Ethernet/Wi-Fi, so the mesh stays connected even when they cannot hear each other over the radio. Other border routers need TREL as well for this to help.
 
