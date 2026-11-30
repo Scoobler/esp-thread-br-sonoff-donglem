@@ -74,6 +74,10 @@
                 <input class="form-input" type="file" id="restoreFile" accept="application/json,.json" onchange="inspectBackup()">
             </div>
             <div class="form-group form-check">
+                <input type="checkbox" id="restoreDevice" disabled>
+                <label for="restoreDevice">Device settings (backbone and hostname)</label>
+            </div>
+            <div class="form-group form-check">
                 <input type="checkbox" id="restoreDataset" disabled>
                 <label for="restoreDataset">Thread network (Active Dataset)</label>
             </div>
@@ -266,13 +270,17 @@ function setRestoreAvailability(backup) {
     var hasDataset = !!(sections.active_thread_dataset && sections.active_thread_dataset.tlvs) ||
         !!(backup.dataset && backup.dataset.active);
     var hasSettings = !!((sections.advanced_thread && sections.advanced_thread.included !== false) || backup.settings);
+    var device = sections.device || backup.device;
+    var hasDevice = !!(device && (device.netmode !== undefined || device.hostname !== undefined));
     var wifi = sections.wifi || backup.wifi;
     var hasWifi = !!(wifi && wifi.included !== false && wifi.ssid !== undefined && wifi.password !== undefined);
-    var datasetBox = document.getElementById('restoreDataset'), wifiBox = document.getElementById('restoreWifi'), settingsBox = document.getElementById('restoreSettings');
+    var deviceBox = document.getElementById('restoreDevice'), datasetBox = document.getElementById('restoreDataset'), wifiBox = document.getElementById('restoreWifi'), settingsBox = document.getElementById('restoreSettings');
+    deviceBox.disabled = !hasDevice; deviceBox.checked = hasDevice;
     datasetBox.disabled = !hasDataset; datasetBox.checked = hasDataset;
     wifiBox.disabled = !hasWifi; wifiBox.checked = hasWifi;
     settingsBox.disabled = !hasSettings; settingsBox.checked = hasSettings;
     document.getElementById('restoreStatus').textContent =
+        (hasDevice ? 'Device settings available. ' : 'Device settings not included — existing configuration retained. ') +
         (hasDataset ? 'Active dataset available. ' : 'Active dataset not included — existing configuration retained. ') +
         (hasWifi ? 'Wi-Fi configuration available. ' : 'Wi-Fi configuration not included — existing configuration retained. ') +
         (hasSettings ? 'Settings available.' : 'Settings not included — existing configuration retained.');
@@ -282,6 +290,7 @@ async function inspectBackup() {
     inspectedBackup = null;
     var file = document.getElementById('restoreFile').files[0];
     var status = document.getElementById('restoreStatus');
+    document.getElementById('restoreDevice').disabled = true;
     document.getElementById('restoreDataset').disabled = true;
     document.getElementById('restoreWifi').disabled = true;
     document.getElementById('restoreSettings').disabled = true;
@@ -315,17 +324,21 @@ async function inspectBackup() {
 function restoreBackup() {
     var status = document.getElementById('restoreStatus');
     if (!inspectedBackup) { showToast('Choose and inspect a valid backup file first', 'error'); return; }
+    var wantDevice = document.getElementById('restoreDevice').checked;
     var wantDataset = document.getElementById('restoreDataset').checked;
     var wantWifi = document.getElementById('restoreWifi').checked;
     var wantSettings = document.getElementById('restoreSettings').checked;
-    if (!wantDataset && !wantWifi && !wantSettings) { showToast('Nothing selected to restore', 'error'); return; }
-    var msg = 'Restore ' + (wantDataset ? 'the Thread network' : '') + (wantDataset && wantSettings ? ' and ' : '') +
-        (wantWifi ? 'the Wi-Fi configuration' : '') + ((wantWifi && wantSettings) ? ' and ' : '') +
-        (wantSettings ? 'the selected settings' : '') + '?' +
+    if (!wantDevice && !wantDataset && !wantWifi && !wantSettings) { showToast('Nothing selected to restore', 'error'); return; }
+    var selected = [];
+    if (wantDevice) selected.push('the device settings');
+    if (wantDataset) selected.push('the Thread network');
+    if (wantWifi) selected.push('the Wi-Fi configuration');
+    if (wantSettings) selected.push('the selected settings');
+    var msg = 'Restore ' + selected.join(', ') + '?' +
         (wantDataset ? '\n\nIf the dataset differs, Thread restarts and this border router joins the restored network.' : '');
     if (!confirm(msg)) return;
     var backup = inspectedBackup;
-    backup.restore = {dataset: wantDataset, wifi: wantWifi, settings: wantSettings};
+    backup.restore = {device: wantDevice, dataset: wantDataset, wifi: wantWifi, settings: wantSettings};
     status.textContent = 'Restoring...';
     apiPost('/br/restore', backup).then(function(d) {
             if (d.error !== 0) {
@@ -333,7 +346,7 @@ function restoreBackup() {
                 showToast(d.message || 'Restore failed', 'error');
                 return;
             }
-            status.textContent = 'Dataset: ' + d.result.dataset + ', Wi-Fi: ' + d.result.wifi + ', settings changed: ' + Object.keys(d.result.settings || {}).length;
+            status.textContent = 'Device: ' + d.result.device + ', Dataset: ' + d.result.dataset + ', Wi-Fi: ' + d.result.wifi + ', settings changed: ' + Object.keys(d.result.settings || {}).length;
             if (d.result.warnings && Object.keys(d.result.warnings).length) status.textContent += ' Warnings: ' + Object.keys(d.result.warnings).join(', ');
             showToast('Restore complete', 'success');
             load();

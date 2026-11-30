@@ -9,6 +9,8 @@
 #include "esp_err.h"
 #include <stdbool.h>
 
+typedef struct cJSON cJSON;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -20,6 +22,13 @@ extern "C" {
  * Must be called after nvs_flash_init() and before the web server starts.
  */
 esp_err_t esp_br_settings_init(void);
+
+typedef esp_err_t (*esp_br_settings_device_backup_fn)(cJSON *section);
+typedef esp_err_t (*esp_br_settings_device_restore_fn)(const cJSON *section, cJSON *warnings);
+
+/** Register the board-owned device settings used by the portable backup format. */
+esp_err_t esp_br_settings_register_device_handlers(esp_br_settings_device_backup_fn backup,
+                                                    esp_br_settings_device_restore_fn restore);
 
 /**
  * @brief Record the stack defaults and apply persisted settings.

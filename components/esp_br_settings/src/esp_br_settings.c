@@ -407,6 +407,8 @@ static int32_t s_default[NUM_SETTINGS];
 static bool s_has_default[NUM_SETTINGS];
 static otError s_apply_error[NUM_SETTINGS];
 static bool s_booted;
+static esp_br_settings_device_backup_fn s_device_backup;
+static esp_br_settings_device_restore_fn s_device_restore;
 
 /*-----------------------------------------------------------------------------------------------
  Settings core
@@ -1192,8 +1194,11 @@ static cJSON *create_backup(otInstance *ins, bool include_dataset, bool include_
     cJSON_AddStringToObject(firmware, "version", app->version);
     cJSON_AddStringToObject(firmware, "idf", app->idf_ver);
     cJSON *sections = cJSON_AddObjectToObject(backup, "sections");
-    /* Board-owned backbone and hostname settings remain in the existing `br` namespace. */
-    cJSON_AddObjectToObject(sections, "device");
+    /* Board-owned settings remain in their existing namespace, but participate through callbacks. */
+    cJSON *device = cJSON_AddObjectToObject(sections, "device");
+    if (s_device_backup && s_device_backup(device) != ESP_OK) {
+        cJSON_AddStringToObject(device, "warning", "device settings unavailable");
+    }
     cJSON *settings = cJSON_AddObjectToObject(sections, "advanced_thread");
     for (size_t i = 0; i < NUM_SETTINGS; i++) {
         if (s_has_override[i]) {
@@ -1468,6 +1473,7 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
     const cJSON *dataset = cJSON_GetObjectItemCaseSensitive(request, "dataset");
     const cJSON *settings = cJSON_GetObjectItemCaseSensitive(request, "settings");
     const cJSON *wifi = cJSON_GetObjectItemCaseSensitive(request, "wifi");
+    const cJSON *device = cJSON_GetObjectItemCaseSensitive(request, "device");
     const cJSON *sections = cJSON_GetObjectItemCaseSensitive(request, "sections");
     const cJSON *options = cJSON_GetObjectItemCaseSensitive(request, "restore");
     bool legacy = cJSON_IsString(format) && strcmp(format->valuestring, "esp-br-backup") == 0;
@@ -1477,12 +1483,9 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
         const cJSON *advanced = cJSON_GetObjectItemCaseSensitive(sections, "advanced_thread");
         const cJSON *active = cJSON_GetObjectItemCaseSensitive(sections, "active_thread_dataset");
         wifi = cJSON_GetObjectItemCaseSensitive(sections, "wifi");
+        device = cJSON_GetObjectItemCaseSensitive(sections, "device");
         settings = cJSON_IsObject(advanced) ? advanced : NULL;
         dataset = cJSON_IsObject(active) ? active : NULL;
-        /* Device settings remain owned by the board-specific service. */
-        if (cJSON_GetObjectItemCaseSensitive(sections, "device") != NULL) {
-            cJSON_AddStringToObject(warnings, "device", "device section is retained by the existing board settings service");
-        }
     }
     bool want_dataset = dataset != NULL && (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "dataset")));
     bool settings_included = settings != NULL &&
@@ -1492,6 +1495,8 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
     bool want_wifi = wifi != NULL && cJSON_IsObject(wifi) &&
                      cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(wifi, "included")) &&
                      (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "wifi")));
+    bool want_device = device != NULL && cJSON_IsObject(device) && s_device_restore &&
+                       (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "device")));
     otOperationalDatasetTlvs tlvs;
     otOperationalDataset parsed;
     const char *active = NULL;
@@ -1539,11 +1544,22 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
     cJSON *changes = cJSON_CreateObject();
     const char *dataset_result = "skipped";
     const char *wifi_result = "skipped";
+    const char *device_result = "skipped";
     bool settings_valid = true;
     bool ok = true;
     bool lock_held = false;
 
-    if (want_wifi) {
+    if (want_device) {
+        if (s_device_restore(device, warnings) == ESP_OK) {
+            device_result = "applied_after_reboot";
+        } else {
+            cJSON_AddStringToObject(warnings, "device", "device settings were not changed");
+            ok = false;
+            device_result = "failed";
+        }
+    }
+
+    if (ok && want_wifi) {
         char old_ssid[WIFI_SSID_MAX_LEN + 1] = {0};
         char old_password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
         bool initialized = esp_ot_wifi_config_init() == ESP_OK;
@@ -1600,6 +1616,7 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
 
     cJSON_AddStringToObject(result, "dataset", dataset_result);
     cJSON_AddStringToObject(result, "wifi", wifi_result);
+    cJSON_AddStringToObject(result, "device", device_result);
     cJSON_AddItemToObject(result, "settings", changes);
     cJSON_AddItemToObject(result, "warnings", warnings);
     if (!ok) {
@@ -1743,6 +1760,17 @@ esp_err_t esp_br_settings_init(void)
                         "Failed to register WebUI compatibility script");
     return esp_br_web_register_extension(register_uri_handlers, NULL,
                                          sizeof(s_uri_handlers) / sizeof(s_uri_handlers[0]));
+}
+
+esp_err_t esp_br_settings_register_device_handlers(esp_br_settings_device_backup_fn backup,
+                                                    esp_br_settings_device_restore_fn restore)
+{
+    if (s_device_backup || s_device_restore || !backup || !restore) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_device_backup = backup;
+    s_device_restore = restore;
+    return ESP_OK;
 }
 
 static void console_print_json(cJSON *json)

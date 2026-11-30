@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "esp_console.h"
+#include "cJSON.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "mdns.h"
@@ -284,6 +285,12 @@ void dongle_m_settings_init(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Failed to register the dongle console command: %s", esp_err_to_name(err));
     }
+#if CONFIG_ESP_BR_SETTINGS
+    err = esp_br_settings_register_device_handlers(dongle_m_settings_backup, dongle_m_settings_restore);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to register device backup handlers: %s", esp_err_to_name(err));
+    }
+#endif
 }
 
 dongle_m_netmode_t dongle_m_settings_netmode(void)
@@ -300,6 +307,78 @@ void dongle_m_settings_apply_dhcp_hostname(esp_netif_t *netif)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Failed to set DHCP hostname %s: %s", s_hostname, esp_err_to_name(err));
     }
+}
+
+esp_err_t dongle_m_settings_backup(cJSON *section)
+{
+#if CONFIG_ESP_BR_SETTINGS
+    if (!section) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON_AddStringToObject(section, "netmode", k_netmode_names[s_netmode]);
+    cJSON_AddStringToObject(section, "hostname", s_hostname);
+    return ESP_OK;
+#else
+    (void)section;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings)
+{
+#if CONFIG_ESP_BR_SETTINGS
+    if (!cJSON_IsObject(section)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const cJSON *netmode = cJSON_GetObjectItemCaseSensitive(section, "netmode");
+    const cJSON *hostname = cJSON_GetObjectItemCaseSensitive(section, "hostname");
+    dongle_m_netmode_t new_mode = s_netmode;
+    const char *new_hostname = s_hostname;
+    if (netmode) {
+        if (!cJSON_IsString(netmode)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        bool found = false;
+        for (dongle_m_netmode_t mode = DONGLE_M_NETMODE_AUTO; mode <= DONGLE_M_NETMODE_WIFI; mode++) {
+            if (strcmp(netmode->valuestring, k_netmode_names[mode]) == 0) {
+                new_mode = mode;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    if (hostname) {
+        if (!cJSON_IsString(hostname) || !hostname_valid(hostname->valuestring)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        new_hostname = hostname->valuestring;
+    }
+    for (const cJSON *item = section->child; item; item = item->next) {
+        if (strcmp(item->string, "netmode") != 0 && strcmp(item->string, "hostname") != 0) {
+            cJSON_AddStringToObject(warnings, item->string, "unknown or obsolete device setting ignored");
+        }
+    }
+    esp_err_t err = store_netmode(new_mode);
+    if (err == ESP_OK && hostname) {
+        err = store_hostname(new_hostname);
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (hostname) {
+        snprintf(s_hostname, sizeof(s_hostname), "%s", new_hostname);
+        s_custom_hostname = strcmp(s_hostname, CONFIG_ESP_BR_DONGLE_M_HOSTNAME) != 0;
+        apply_mdns_hostname(s_hostname);
+    }
+    return ESP_OK;
+#else
+    (void)section;
+    (void)warnings;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
 }
 
 #endif

@@ -4,6 +4,8 @@
 
 #include "esp_netif.h"
 
+typedef struct cJSON cJSON;
+
 typedef enum {
     DONGLE_M_NETMODE_AUTO = 0,
     DONGLE_M_NETMODE_ETHERNET = 1,
@@ -18,3 +20,7 @@ dongle_m_netmode_t dongle_m_settings_netmode(void);
 
 /* Uses a configured hostname as DHCP hostname; leaves the ESP-IDF default otherwise. */
 void dongle_m_settings_apply_dhcp_hostname(esp_netif_t *netif);
+
+/* Callbacks used by the portable v1 backup format; values remain in the `br` namespace. */
+esp_err_t dongle_m_settings_backup(cJSON *section);
+esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings);

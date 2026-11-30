@@ -146,8 +146,10 @@ restart requirements and interface exposure. The WebUI REST handlers and the
 serial `dongle get/set/reset` commands use that same validation and NVS path.
 The existing `dongle_m_settings.c` remains the owner of the board-specific
 backbone mode and hostname keys in the `br` namespace; those keys are not copied
-into the `br_settings` namespace. Wi-Fi credentials and the Active Dataset remain
-owned by their existing ESP-IDF/OpenThread services.
+into the `br_settings` namespace. It registers backup callbacks so those values
+participate in the portable schema without duplicating ownership. Wi-Fi
+credentials and the Active Dataset remain owned by their existing
+ESP-IDF/OpenThread services.
 
 TX power and CCA threshold are deliberately not writable settings. They remain
 read-only values in the Radio diagnostics response, and old NVS overrides are no

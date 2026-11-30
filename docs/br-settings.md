@@ -115,7 +115,7 @@ Downloads a non-sensitive `dongle-m-backup` JSON document. The ordinary request 
 {"format": "dongle-m-backup", "version": 1,
  "firmware": {"project": "esp_ot_br", "version": "...", "idf": "v5.5.6"},
  "sections": {
-   "device": {},
+   "device": {"netmode": "auto", "hostname": "esp-ot-br"},
    "advanced_thread": {"trel.enabled": true},
    "wifi": {"included": false, "sensitive": true},
    "active_thread_dataset": {"included": false, "sensitive": true}}}
@@ -144,7 +144,9 @@ sections actually present in the selected file are offered by the Web UI; absent
   stopped, the dataset is written and Thread is restarted if it was running. No reboot
   is needed. An identical dataset is reported as `unchanged`.
 
-`result.dataset` is `applied`, `unchanged`, `skipped` or an OpenThread error.
+`result.device` is `applied_after_reboot`, `failed` or `skipped`; backbone mode and hostname remain
+stored in the existing `br` namespace. `result.dataset` is `applied`, `unchanged`, `skipped` or an
+OpenThread error.
 `result.wifi` is `applied_after_reboot`, `failed` or `skipped`; Wi-Fi changes use the existing
 `wifi_config` NVS namespace and never echo the password. The Settings page leaves a blank password
 unchanged and provides a separate explicit clear action.
