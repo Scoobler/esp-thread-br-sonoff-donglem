@@ -106,6 +106,15 @@ class BackupContractTests(unittest.TestCase):
         self.assertNotIn("fetch(", source)
         self.assertIsNotNone(re.search(r"TAG_BYTES = 16", source))
 
+    def test_sensitive_sections_are_explicit_and_separate(self):
+        value = validate_backup(json.loads((pathlib.Path(__file__).parent / "fixtures" / "v1-wifi-only.json").read_text()))
+        sections = value["sections"]
+        self.assertTrue(sections["wifi"]["included"])
+        self.assertTrue(sections["wifi"]["sensitive"])
+        self.assertFalse(sections["active_thread_dataset"]["included"])
+        self.assertEqual(sections["wifi"]["ssid"], "test-network")
+        self.assertEqual(sections["wifi"]["password"], "test-password")
+
 
 if __name__ == "__main__":
     unittest.main()

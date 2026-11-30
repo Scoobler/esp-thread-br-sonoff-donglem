@@ -17,16 +17,24 @@ explicitly reports `HARDWARE PASS`.
 
 | Area | Acceptance evidence |
 | --- | --- |
+| Fresh installation | Flash the merged image at `0x0` after a deliberate erase; provision the network and create/restore a Thread dataset without relying on old NVS. |
+| Upgrade from v2.3.1 | Apply the settings-preserving upgrade image; verify old backbone mode, hostname, Wi-Fi credentials, dataset, and Web UI access remain available. |
 | Boot and recovery | Cold boot, reboot, power interruption, and OTA-style boot selection complete without a boot loop. |
-| MG24 RCP | RCP connects, Spinel remains stable, and the radio reports normal diagnostics. |
+| MG24 RCP | Stock RCP at 115200 connects; supported newer RCP at 460800 connects; Spinel remains stable and radio diagnostics are normal. |
 | Thread network | A new dataset can form/attach; an existing dataset restores after reboot; child/router operation remains usable. |
 | Web UI | Settings, Radio, and existing upstream pages load; navigation remains usable after an app-only upgrade. |
-| Ethernet | Wired connectivity obtains the expected address and remains usable through link recovery. |
+| Backbone modes | Auto, Ethernet-only, and Wi-Fi-only operation select the expected interface; Ethernet fault LED behavior remains correct. |
+| Ethernet | Wired connectivity obtains the expected address and remains usable through link recovery and the existing fallback policy. |
 | Wi-Fi provisioning/fallback | Existing provisioning and fallback behavior works where applicable; no credentials are exposed by ordinary backup download. |
 | Home Assistant | The border-router integration can discover/use the device and remains usable during normal network operation. |
 | LED indications | Boot, network, Thread, and error indications match the documented expected states. |
-| Settings persistence | Generic serial `get`, `set`, and `reset` work for supported keys; reboot preserves supported persistent settings. |
-| Backup/restore | Settings-only backup restores settings; encrypted dataset backup decrypts and restores; legacy `esp-br-backup` import remains accepted; excluded TX power/CCA values are ignored. |
+| Serial recovery | With the network disconnected, existing `dongle` commands and generic setting discovery/update/reset remain usable; invalid input leaves configuration unchanged. |
+| Settings persistence | Generic serial `get`, `set`, and `reset` plus Web UI changes/resets work for supported keys; reboot preserves supported persistent settings. |
+| TREL and diagnostics | TREL enabled and disabled states work; Radio diagnostics/counters update and reset; TX power/CCA remain read-only. |
+| Multiple border routers | Two Dongle-M devices on one Thread network share the expected partition; TREL peer discovery and traffic work. |
+| Matter operation | Existing Matter devices remain usable and a new Matter device can be commissioned. |
+| Backup/restore | Settings-only, Wi-Fi-only, dataset-only and complete exports restore selectively; encrypted and plaintext flows work; legacy/incomplete imports, cross-device restore, wrong passwords, corrupted files, and excluded TX power/CCA are handled safely. |
+| Persistence and soak | Reboot/power-cycle persistence, partition/connectivity behavior, and a longer multi-border-router soak remain stable. |
 
 ## Rollback
 
@@ -34,4 +42,8 @@ Before testing, retain the previously validated release image and its
 checksum. If the candidate fails, restore that image and record the exact
 scenario, serial output, network state, and candidate checksum. Do not merge,
 tag, or publish a failed candidate.
+
+For every dataset/TREL check, capture before/after peer information, link
+quality, relevant counters, Thread partition IDs, and Matter device
+availability. Record fresh-install and upgrade observations separately.
 

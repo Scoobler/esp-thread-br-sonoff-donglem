@@ -28,6 +28,7 @@
 #include "esp_openthread.h"
 #include "esp_openthread_lock.h"
 #include "esp_openthread_types.h"
+#include "esp_ot_wifi_cmd.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "nvs.h"
@@ -51,6 +52,8 @@
 #define TAG "br_settings"
 #define NVS_NAMESPACE "br_settings"
 #define MAX_BODY_LEN 4096
+#define WIFI_SSID_MAX_LEN 32
+#define WIFI_PASSWORD_MAX_LEN 64
 #define BACKUP_FORMAT "dongle-m-backup"
 #define BACKUP_VERSION 1
 #define JSON_CONTENT_TYPE "application/json"
@@ -1042,6 +1045,105 @@ static cJSON *status_services(otInstance *ins)
 }
 
 /*-----------------------------------------------------------------------------------------------
+ Wi-Fi configuration
+-----------------------------------------------------------------------------------------------*/
+static esp_err_t send_json(httpd_req_t *req, const char *status, cJSON *root);
+static cJSON *envelope(int error, cJSON *result, const char *message);
+static esp_err_t send_error(httpd_req_t *req, const char *status, const char *message, cJSON *details);
+static cJSON *read_json_body(httpd_req_t *req);
+
+static bool wifi_read_metadata(cJSON *result)
+{
+    char ssid[WIFI_SSID_MAX_LEN + 1] = {0};
+    char password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
+    bool configured = esp_ot_wifi_config_init() == ESP_OK && esp_ot_wifi_config_get_ssid(ssid) == ESP_OK;
+    cJSON_AddBoolToObject(result, "configured", configured);
+    if (configured) {
+        cJSON_AddStringToObject(result, "ssid", ssid);
+        bool password_set = esp_ot_wifi_config_get_password(password) == ESP_OK && password[0] != '\0';
+        cJSON_AddBoolToObject(result, "password_set", password_set);
+    } else {
+        cJSON_AddStringToObject(result, "ssid", "");
+        cJSON_AddBoolToObject(result, "password_set", false);
+    }
+    memset(password, 0, sizeof(password));
+    return configured;
+}
+
+static esp_err_t wifi_get_handler(httpd_req_t *req)
+{
+    cJSON *result = cJSON_CreateObject();
+    wifi_read_metadata(result);
+    return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Wi-Fi: Success"));
+}
+
+static esp_err_t wifi_post_handler(httpd_req_t *req)
+{
+    cJSON *request = read_json_body(req);
+    if (!request) {
+        return ESP_OK;
+    }
+    const cJSON *ssid_item = cJSON_GetObjectItemCaseSensitive(request, "ssid");
+    const cJSON *password_item = cJSON_GetObjectItemCaseSensitive(request, "password");
+    const cJSON *clear_item = cJSON_GetObjectItemCaseSensitive(request, "clear_password");
+    bool clear_password = cJSON_IsTrue(clear_item);
+    if ((ssid_item && !cJSON_IsString(ssid_item)) || (password_item && !cJSON_IsString(password_item)) ||
+        (clear_item && !cJSON_IsBool(clear_item))) {
+        cJSON_Delete(request);
+        return send_error(req, "400 Bad Request", "Invalid Wi-Fi configuration", NULL);
+    }
+    if (ssid_item && (strlen(ssid_item->valuestring) == 0 || strlen(ssid_item->valuestring) > WIFI_SSID_MAX_LEN)) {
+        cJSON_Delete(request);
+        return send_error(req, "400 Bad Request", "Wi-Fi SSID must be 1-32 characters", NULL);
+    }
+    if (password_item && strlen(password_item->valuestring) > WIFI_PASSWORD_MAX_LEN) {
+        cJSON_Delete(request);
+        return send_error(req, "400 Bad Request", "Wi-Fi password is too long", NULL);
+    }
+    if (!ssid_item && !password_item && !clear_password) {
+        cJSON_Delete(request);
+        return send_error(req, "400 Bad Request", "Provide an SSID or an explicit password change", NULL);
+    }
+
+    char old_ssid[WIFI_SSID_MAX_LEN + 1] = {0};
+    char old_password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
+    if (esp_ot_wifi_config_init() != ESP_OK) {
+        cJSON_Delete(request);
+        return send_error(req, "500 Internal Server Error", "Wi-Fi configuration is unavailable", NULL);
+    }
+    bool have_old = esp_ot_wifi_config_get_ssid(old_ssid) == ESP_OK;
+    bool have_old_password = have_old && esp_ot_wifi_config_get_password(old_password) == ESP_OK;
+    if (!ssid_item && !have_old) {
+        cJSON_Delete(request);
+        return send_error(req, "400 Bad Request", "An SSID is required before setting a password", NULL);
+    }
+    const char *ssid = ssid_item ? ssid_item->valuestring : old_ssid;
+    const char *password = password_item ? password_item->valuestring : (clear_password ? "" : NULL);
+    esp_err_t err = esp_ot_wifi_config_set_ssid(ssid);
+    if (err == ESP_OK && password) {
+        err = esp_ot_wifi_config_set_password(password);
+    }
+    if (err != ESP_OK) {
+        if (have_old) {
+            esp_ot_wifi_config_set_ssid(old_ssid);
+            if (have_old_password) {
+                esp_ot_wifi_config_set_password(old_password);
+            }
+        }
+        memset(old_password, 0, sizeof(old_password));
+        cJSON_Delete(request);
+        return send_error(req, "500 Internal Server Error", "Wi-Fi configuration was not changed", NULL);
+    }
+    memset(old_password, 0, sizeof(old_password));
+    cJSON_Delete(request);
+
+    cJSON *result = cJSON_CreateObject();
+    wifi_read_metadata(result);
+    cJSON_AddBoolToObject(result, "restart_required", true);
+    return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Wi-Fi: Saved; reboot required"));
+}
+
+/*-----------------------------------------------------------------------------------------------
  Backup and restore
 -----------------------------------------------------------------------------------------------*/
 static int hex_value(char c)
@@ -1077,7 +1179,7 @@ static bool hex_to_dataset(const char *hex, otOperationalDatasetTlvs *tlvs)
 }
 
 /* Caller holds the OpenThread lock. */
-static cJSON *create_backup(otInstance *ins, bool include_dataset)
+static cJSON *create_backup(otInstance *ins, bool include_dataset, bool include_wifi)
 {
     cJSON *backup = cJSON_CreateObject();
     const esp_app_desc_t *app = esp_app_get_description();
@@ -1098,10 +1200,21 @@ static cJSON *create_backup(otInstance *ins, bool include_dataset)
             cJSON_AddItemToObject(settings, s_settings[i].key, value_to_json(&s_settings[i], s_override[i]));
         }
     }
-    /* Wi-Fi credentials are intentionally never returned by this ordinary request. */
+    /* Wi-Fi credentials are returned only for the explicit sensitive export. */
     cJSON *wifi = cJSON_AddObjectToObject(sections, "wifi");
-    cJSON_AddBoolToObject(wifi, "included", false);
+    cJSON_AddBoolToObject(wifi, "included", include_wifi);
     cJSON_AddBoolToObject(wifi, "sensitive", true);
+    if (include_wifi) {
+        char ssid[WIFI_SSID_MAX_LEN + 1] = {0};
+        char password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
+        if (esp_ot_wifi_config_init() == ESP_OK && esp_ot_wifi_config_get_ssid(ssid) == ESP_OK) {
+            cJSON_AddStringToObject(wifi, "ssid", ssid);
+            if (esp_ot_wifi_config_get_password(password) == ESP_OK) {
+                cJSON_AddStringToObject(wifi, "password", password);
+            }
+        }
+        memset(password, 0, sizeof(password));
+    }
     cJSON *dataset = cJSON_AddObjectToObject(sections, "active_thread_dataset");
     cJSON_AddBoolToObject(dataset, "included", include_dataset);
     cJSON_AddBoolToObject(dataset, "sensitive", true);
@@ -1330,13 +1443,14 @@ static esp_err_t backup_get_handler(httpd_req_t *req)
     otInstance *ins = esp_openthread_get_instance();
     char disposition[64];
     bool include_dataset = strstr(req->uri, "include=dataset") != NULL;
+    bool include_wifi = strstr(req->uri, "include=wifi") != NULL;
 
     esp_openthread_lock_acquire(portMAX_DELAY);
-    cJSON *backup = create_backup(ins, include_dataset);
+    cJSON *backup = create_backup(ins, include_dataset, include_wifi);
     otExtAddress ext = *otLinkGetExtendedAddress(ins);
     esp_openthread_lock_release();
 
-    snprintf(disposition, sizeof(disposition), "attachment; filename=\"otbr-backup-%02x%02x%02x%02x.json\"",
+    snprintf(disposition, sizeof(disposition), "attachment; filename=\"dongle-m-backup-%02x%02x%02x%02x.json\"",
              ext.m8[4], ext.m8[5], ext.m8[6], ext.m8[7]);
     httpd_resp_set_hdr(req, "Content-Disposition", disposition);
     return send_json(req, "200 OK", backup);
@@ -1353,6 +1467,7 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
     const cJSON *version = cJSON_GetObjectItemCaseSensitive(request, "version");
     const cJSON *dataset = cJSON_GetObjectItemCaseSensitive(request, "dataset");
     const cJSON *settings = cJSON_GetObjectItemCaseSensitive(request, "settings");
+    const cJSON *wifi = cJSON_GetObjectItemCaseSensitive(request, "wifi");
     const cJSON *sections = cJSON_GetObjectItemCaseSensitive(request, "sections");
     const cJSON *options = cJSON_GetObjectItemCaseSensitive(request, "restore");
     bool legacy = cJSON_IsString(format) && strcmp(format->valuestring, "esp-br-backup") == 0;
@@ -1361,21 +1476,24 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
     if (new_format && cJSON_IsObject(sections)) {
         const cJSON *advanced = cJSON_GetObjectItemCaseSensitive(sections, "advanced_thread");
         const cJSON *active = cJSON_GetObjectItemCaseSensitive(sections, "active_thread_dataset");
+        wifi = cJSON_GetObjectItemCaseSensitive(sections, "wifi");
         settings = cJSON_IsObject(advanced) ? advanced : NULL;
         dataset = cJSON_IsObject(active) ? active : NULL;
-        /* Device and Wi-Fi sections are owned by their existing services. */
+        /* Device settings remain owned by the board-specific service. */
         if (cJSON_GetObjectItemCaseSensitive(sections, "device") != NULL) {
             cJSON_AddStringToObject(warnings, "device", "device section is retained by the existing board settings service");
-        }
-        if (cJSON_GetObjectItemCaseSensitive(sections, "wifi") != NULL) {
-            cJSON_AddStringToObject(warnings, "wifi", "Wi-Fi credentials require an encrypted browser-side restore");
         }
     }
     bool want_dataset = dataset != NULL && (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "dataset")));
     bool want_settings = settings != NULL && (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "settings")));
+    bool want_wifi = wifi != NULL && cJSON_IsObject(wifi) &&
+                     cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(wifi, "included")) &&
+                     (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "wifi")));
     otOperationalDatasetTlvs tlvs;
     otOperationalDataset parsed;
     const char *active = NULL;
+    char wifi_ssid[WIFI_SSID_MAX_LEN + 1] = {0};
+    char wifi_password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
 
     if ((!new_format && !legacy) || !cJSON_IsNumber(version) || version->valueint != BACKUP_VERSION) {
         cJSON_Delete(warnings);
@@ -1399,17 +1517,57 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
         cJSON_Delete(request);
         return send_error(req, "400 Bad Request", "Backup settings must be an object", NULL);
     }
+    if (want_wifi) {
+        const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(wifi, "ssid");
+        const cJSON *password = cJSON_GetObjectItemCaseSensitive(wifi, "password");
+        if (!cJSON_IsString(ssid) || strlen(ssid->valuestring) == 0 || strlen(ssid->valuestring) > WIFI_SSID_MAX_LEN ||
+            !cJSON_IsString(password) || strlen(password->valuestring) > WIFI_PASSWORD_MAX_LEN) {
+            cJSON_Delete(warnings);
+            cJSON_Delete(request);
+            return send_error(req, "400 Bad Request", "Backup contains invalid Wi-Fi credentials", NULL);
+        }
+        memcpy(wifi_ssid, ssid->valuestring, strlen(ssid->valuestring) + 1);
+        memcpy(wifi_password, password->valuestring, strlen(password->valuestring) + 1);
+    }
 
     otInstance *ins = esp_openthread_get_instance();
     cJSON *result = cJSON_CreateObject();
     cJSON *errors = cJSON_CreateObject();
     cJSON *changes = cJSON_CreateObject();
     const char *dataset_result = "skipped";
+    const char *wifi_result = "skipped";
     bool settings_valid = true;
     bool ok = true;
+    bool lock_held = false;
 
-    esp_openthread_lock_acquire(portMAX_DELAY);
-    if (want_settings) {
+    if (want_wifi) {
+        char old_ssid[WIFI_SSID_MAX_LEN + 1] = {0};
+        char old_password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
+        bool initialized = esp_ot_wifi_config_init() == ESP_OK;
+        bool have_old = initialized && esp_ot_wifi_config_get_ssid(old_ssid) == ESP_OK;
+        bool have_old_password = have_old && esp_ot_wifi_config_get_password(old_password) == ESP_OK;
+        if (!initialized || esp_ot_wifi_config_set_ssid(wifi_ssid) != ESP_OK ||
+            esp_ot_wifi_config_set_password(wifi_password) != ESP_OK) {
+            if (have_old) {
+                esp_ot_wifi_config_set_ssid(old_ssid);
+                if (have_old_password) {
+                    esp_ot_wifi_config_set_password(old_password);
+                }
+            }
+            cJSON_AddStringToObject(warnings, "wifi", "Wi-Fi credentials were not changed");
+            ok = false;
+            wifi_result = "failed";
+        } else {
+            wifi_result = "applied_after_reboot";
+        }
+        memset(old_password, 0, sizeof(old_password));
+    }
+
+    if (ok) {
+        esp_openthread_lock_acquire(portMAX_DELAY);
+        lock_held = true;
+    }
+    if (ok && want_settings) {
         cJSON *filtered = cJSON_CreateObject();
         const cJSON *item;
         cJSON_ArrayForEach(item, settings)
@@ -1432,10 +1590,13 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
     if (ok && want_dataset && restore_dataset(ins, &tlvs, &dataset_result) != OT_ERROR_NONE) {
         ok = false;
     }
-    esp_openthread_lock_release();
+    if (lock_held) {
+        esp_openthread_lock_release();
+    }
     cJSON_Delete(request);
 
     cJSON_AddStringToObject(result, "dataset", dataset_result);
+    cJSON_AddStringToObject(result, "wifi", wifi_result);
     cJSON_AddItemToObject(result, "settings", changes);
     cJSON_AddItemToObject(result, "warnings", warnings);
     if (!ok) {
@@ -1528,6 +1689,8 @@ static const httpd_uri_t s_uri_handlers[] = {
     {.uri = "/br/settings", .method = HTTP_GET, .handler = settings_get_handler},
     {.uri = "/br/settings", .method = HTTP_POST, .handler = settings_post_handler},
     {.uri = "/br/settings/reset", .method = HTTP_POST, .handler = settings_reset_handler},
+    {.uri = "/br/wifi", .method = HTTP_GET, .handler = wifi_get_handler},
+    {.uri = "/br/wifi", .method = HTTP_POST, .handler = wifi_post_handler},
     {.uri = "/br/status", .method = HTTP_GET, .handler = status_get_handler},
     {.uri = "/br/status/counters/reset", .method = HTTP_POST, .handler = counters_reset_handler},
     {.uri = "/br/backup", .method = HTTP_GET, .handler = backup_get_handler},

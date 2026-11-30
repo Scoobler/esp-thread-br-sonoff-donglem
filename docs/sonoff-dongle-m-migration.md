@@ -155,9 +155,11 @@ longer loaded or applied. Restore imports ignore those fields with a warning.
 
 The portable `dongle-m-backup` v1 schema separates device, advanced Thread,
 Wi-Fi and Active Dataset sections. Ordinary exports omit sensitive values;
-explicit sensitive dataset export is encrypted in the browser using vendored
-Noble AES-GCM/PBKDF2 modules. The legacy `esp-br-backup` v1 shape remains
-accepted for supported imports.
+explicit sensitive Wi-Fi/dataset export is encrypted in the browser using
+vendored Noble AES-GCM/PBKDF2 modules. Wi-Fi updates reuse the existing
+`wifi_config` namespace, preserve a blank password during unrelated updates,
+and require an explicit clear action to remove it. The legacy `esp-br-backup`
+v1 shape remains accepted for supported imports.
 
 The upstream Web server has two small integration hooks: extension URI
 registration and an application-owned HTML script path. The latter appends

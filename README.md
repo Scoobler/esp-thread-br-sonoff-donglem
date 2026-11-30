@@ -318,8 +318,9 @@ partial updates and selective resets. The **Radio** page is diagnostic-only: TX 
 read-only measurements and are not configurable or included in backups. TREL is enabled by default in the
 Dongle-M profile and can be changed from Settings.
 
-The Settings page supports selective, versioned JSON backup and restore. Encryption is recommended for exports
-containing the Active Thread Dataset; password-based AES-256-GCM encryption happens locally in the browser.
+The Settings page supports selective, versioned JSON backup and restore for advanced settings, Wi-Fi configuration
+and the Active Thread Dataset. Encryption is recommended for exports containing sensitive values; password-based
+AES-256-GCM encryption happens locally in the browser.
 Older supported backups are accepted, missing settings within a restored section receive current defaults, and
 absent sections are retained. Review the configuration and create a fresh backup after restoring an older file.
 If network access is lost, use the serial console to inspect or reset settings.
@@ -407,9 +408,9 @@ If your Dongle-M is already on the correct Thread network, avoid **Form Network*
 
 Builds from the current source add three things to the Web UI and a REST API below `/br/`:
 
-- **Management → Settings:** persistent overrides, stored in NVS, for MAC frame retries, TREL, Thread router/leader tuning, border routing (RIO and route preference, DHCPv6-PD, NAT64), the Backbone Router and log levels. Changes are applied immediately unless marked as needing a restart. Settings survive reboots and settings-preserving upgrades; a fresh installation resets them.
+- **Management → Settings:** persistent overrides, stored in NVS, for MAC frame retries, TREL, Thread router/leader tuning, border routing (RIO and route preference, DHCPv6-PD, NAT64), the Backbone Router and log levels, plus Wi-Fi SSID/password configuration using the existing Wi-Fi namespace. Changes are applied immediately unless marked as needing a restart; Wi-Fi changes apply after reboot. Settings survive reboots and settings-preserving upgrades; a fresh installation resets them.
 - **Radio:** link quality per neighbor (RSSI, link quality, frame and message error rates), router and child tables, MAC and MLE counters, CCA failure rate, TREL peers and border-routing prefixes.
-- **Backup & Restore** (on the Settings page): selectively export and restore settings and the Active Operational Dataset as portable JSON. Encrypted sensitive exports are recommended; unencrypted export requires an explicit acknowledgement.
+- **Backup & Restore** (on the Settings page): selectively export and restore settings, Wi-Fi configuration and the Active Operational Dataset as portable JSON. Encrypted sensitive exports are recommended; unencrypted export requires an explicit acknowledgement.
 
 **TREL** (Thread Radio Encapsulation Link) is built in and enabled by default. Border routers on the same LAN then also exchange Thread frames over Ethernet/Wi-Fi, so the mesh stays connected even when they cannot hear each other over the radio. Other border routers need TREL as well for this to help.
 

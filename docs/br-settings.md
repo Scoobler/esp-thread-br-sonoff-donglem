@@ -121,10 +121,10 @@ Downloads a non-sensitive `dongle-m-backup` JSON document. The ordinary request 
    "active_thread_dataset": {"included": false, "sensitive": true}}}
 ```
 
-`GET /br/backup?include=dataset` is an explicit sensitive read and includes
-`sections.active_thread_dataset.tlvs`, the same value as `ot dataset active -x`. The Web UI encrypts
-that value locally before downloading an encrypted backup. Wi-Fi credentials are owned by the existing
-Wi-Fi service and are never returned by the ordinary endpoint.
+`GET /br/backup?include=wifi&include=dataset` is an explicit sensitive read and includes
+the saved Wi-Fi SSID/password and `sections.active_thread_dataset.tlvs`, the same value as
+`ot dataset active -x`. The Web UI encrypts those values locally before downloading an encrypted
+backup. The ordinary endpoint never returns the Wi-Fi password.
 
 The browser encryption envelope uses Noble Ciphers 2.4.0 and Noble Hashes 2.4.0 (MIT),
 AES-256-GCM, PBKDF2-HMAC-SHA256 with 600,000 iterations, a fresh 16-byte salt, 12-byte nonce,
@@ -134,7 +134,7 @@ never sent to the device, and the format does not claim to secure the HTTP manag
 
 ### `POST /br/restore`
 
-Body: a backup file, optionally with `"restore": {"dataset": true, "settings": true}`. Only
+Body: a backup file, optionally with `"restore": {"wifi": true, "dataset": true, "settings": true}`. Only
 sections actually present in the selected file are offered by the Web UI; absent sections are retained.
 
 - **Settings** restore the selected `advanced_thread` section. Recognised missing settings use current
@@ -145,6 +145,9 @@ sections actually present in the selected file are offered by the Web UI; absent
   is needed. An identical dataset is reported as `unchanged`.
 
 `result.dataset` is `applied`, `unchanged`, `skipped` or an OpenThread error.
+`result.wifi` is `applied_after_reboot`, `failed` or `skipped`; Wi-Fi changes use the existing
+`wifi_config` NVS namespace and never echo the password. The Settings page leaves a blank password
+unchanged and provides a separate explicit clear action.
 The response also identifies ignored fields and any reboot/reconnect implications. Invalid known
 values, malformed files, unsupported versions and authentication failures are rejected before any
 configuration mutation. The legacy `esp-br-backup` version 1 shape is accepted for dataset and
@@ -155,8 +158,8 @@ supported settings import.
 The existing `dongle`, `dongle show`, `dongle netmode ...`, `dongle hostname ...` and `dongle reboot`
 commands remain available. `dongle get` prints the non-sensitive settings catalogue as JSON;
 `dongle get <key>`, `dongle set <key> <value>` and `dongle reset <key>` operate on one setting and
-are usable while the network is unavailable. Dataset and Wi-Fi credential changes continue to use
-their native OpenThread/Wi-Fi console flows; credentials are not echoed by generic discovery.
+are usable while the network is unavailable. Wi-Fi credentials are only accepted through the explicit
+Web UI Wi-Fi form or a selected backup restore; credentials are not echoed by generic discovery.
 
 ## TREL notes
 
