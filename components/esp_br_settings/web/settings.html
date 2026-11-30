@@ -265,7 +265,7 @@ function setRestoreAvailability(backup) {
     var sections = backup.sections || {};
     var hasDataset = !!(sections.active_thread_dataset && sections.active_thread_dataset.tlvs) ||
         !!(backup.dataset && backup.dataset.active);
-    var hasSettings = !!(sections.advanced_thread || backup.settings);
+    var hasSettings = !!((sections.advanced_thread && sections.advanced_thread.included !== false) || backup.settings);
     var wifi = sections.wifi || backup.wifi;
     var hasWifi = !!(wifi && wifi.included !== false && wifi.ssid !== undefined && wifi.password !== undefined);
     var datasetBox = document.getElementById('restoreDataset'), wifiBox = document.getElementById('restoreWifi'), settingsBox = document.getElementById('restoreSettings');

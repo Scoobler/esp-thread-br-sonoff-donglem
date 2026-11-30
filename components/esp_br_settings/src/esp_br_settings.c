@@ -1485,7 +1485,10 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
         }
     }
     bool want_dataset = dataset != NULL && (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "dataset")));
-    bool want_settings = settings != NULL && (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "settings")));
+    bool settings_included = settings != NULL &&
+                             !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(settings, "included"));
+    bool want_settings = settings_included &&
+                         (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "settings")));
     bool want_wifi = wifi != NULL && cJSON_IsObject(wifi) &&
                      cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(wifi, "included")) &&
                      (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "wifi")));
