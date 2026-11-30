@@ -10,7 +10,7 @@ Install or unpack a portable **Node.js 20 or newer** distribution, copy
 `dongle-m-backup-js-tests.zip` to the Windows host, then run:
 
 ```powershell
-Expand-Archive -LiteralPath .\dongle-m-backup-js-tests.zip -DestinationPath .\dongle-m-backup-js-tests
+Expand-Archive -LiteralPath .\dongle-m-backup-js-tests.zip -DestinationPath .
 Set-Location .\dongle-m-backup-js-tests
 node --version
 node --test .\backup_crypto.test.mjs
