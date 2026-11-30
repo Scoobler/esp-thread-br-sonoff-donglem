@@ -6,12 +6,12 @@ explicitly reports `HARDWARE PASS`.
 
 ## Candidate
 
-- Project source: `3d5c25f` (`feat: prepare v2.4.0 unified settings candidate`)
+- Project source: `af9325d` (`fix: align Wi-Fi input limits with existing API`)
 - Upstream baseline: `847d04f9211d37f082d660fa1f54944d496fca16`
 - ESP-IDF: v5.5.6
 - Image: `sonoff-dongle-m-otbr-v2.4.0-rc1.bin`
 - Flash offset: `0x0`
-- Image SHA-256: `9d48fe1bdb696188d1a475bfb131ea987ad129da0b3219dabf47450ea54f9bd0`
+- Image SHA-256: `56952e6226db72e9dcaaa6edd20c46dcf33deecd5de0c6ddc15b845ebbb9242b`
 
 ## Matrix
 
