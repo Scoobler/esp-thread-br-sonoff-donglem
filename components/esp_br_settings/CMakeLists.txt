@@ -2,7 +2,20 @@ set(srcs)
 set(embed)
 if(CONFIG_ESP_BR_SETTINGS)
     list(APPEND srcs "src/esp_br_settings.c")
-    list(APPEND embed "web/settings.html" "web/radio.html")
+    list(APPEND embed
+         "web/settings.html"
+         "web/radio.html"
+         "web/extension.js"
+         "web/backup_crypto.js"
+         "web/crypto/noble-ciphers/aes.js"
+         "web/crypto/noble-ciphers/_polyval.js"
+         "web/crypto/noble-ciphers/cipher_utils.js"
+         "web/crypto/noble-hashes/pbkdf2.js"
+         "web/crypto/noble-hashes/hmac.js"
+         "web/crypto/noble-hashes/sha2.js"
+         "web/crypto/noble-hashes/_md.js"
+         "web/crypto/noble-hashes/_u64.js"
+         "web/crypto/noble-hashes/hash_utils.js")
 endif()
 
 set(priv_requires esp_event esp_http_server esp_ot_br_server esp_app_format esp_system nvs_flash openthread)

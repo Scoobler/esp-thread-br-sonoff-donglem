@@ -288,13 +288,18 @@ This avoids repeatedly switching interfaces during unstable network conditions. 
 
 ---
 
-## Network mode and hostname
+## Device Settings
 
-Two device settings can be changed on the USB serial console (115200 baud) with the `dongle` command:
+Persistent device settings were introduced in v2.3.1 and expanded in v2.4.0. They are stored in NVS and are
+preserved by the settings-preserving Upgrade image; a Fresh installation restores firmware defaults. Use the
+USB serial console (115200 baud) with the `dongle` command:
 
 | Command | Effect |
 |---|---|
 | `dongle` | Show the current settings |
+| `dongle get [key]` | Discover or read one non-sensitive border-router setting as JSON |
+| `dongle set <key> <value>` | Validate, save and apply one setting |
+| `dongle reset <key>` | Remove one saved override |
 | `dongle netmode auto` | Ethernet first, Wi-Fi fallback (default, as described above) |
 | `dongle netmode ethernet` | Ethernet only: Wi-Fi and the provisioning SoftAP are never started; without Ethernet the device keeps waiting and logs a reminder every 60 seconds |
 | `dongle netmode wifi` | Wi-Fi only: Ethernet is not started |
@@ -308,6 +313,20 @@ A new network mode applies after `dongle reboot`; resetting it leaves all other 
 The settings are stored in NVS, so the Upgrade image keeps them, while a fresh installation resets them to the defaults. The `dongle` command is available while the device waits for Ethernet, so an Ethernet-only device without a cable can be switched back with `dongle netmode auto`.
 
 Builds from source can change the defaults with `ESP_BR_DONGLE_M_NETMODE_DEFAULT` and `ESP_BR_DONGLE_M_HOSTNAME`.
+The onboard **Management → Settings** page exposes the same table-driven border-router settings and supports
+partial updates and selective resets. The **Radio** page is diagnostic-only: TX power and CCA threshold are
+read-only measurements and are not configurable or included in backups. TREL is enabled by default in the
+Dongle-M profile and can be changed from Settings.
+
+The Settings page supports selective, versioned JSON backup and restore. Encryption is recommended for exports
+containing the Active Thread Dataset; password-based AES-256-GCM encryption happens locally in the browser.
+Older supported backups are accepted, missing settings within a restored section receive current defaults, and
+absent sections are retained. Review the configuration and create a fresh backup after restoring an older file.
+If network access is lost, use the serial console to inspect or reset settings.
+
+The Dongle-M management interface is intended for use on trusted networks. Optional backup encryption protects
+sensitive information within downloaded backup files but does not encrypt the device's HTTP management interface.
+Users are responsible for storing their backup files and passwords securely.
 
 > When several dongles share a network, give each one its own hostname. Otherwise mDNS renames one of them (for example to `esp-ot-br-2`), which can confuse integrations that use the `.local` name.
 
@@ -376,7 +395,9 @@ Once the Dongle-M is connected to Ethernet or Wi-Fi, open its IP address in a br
 - **Topology:** view the Thread mesh, routers and child devices.
 - **About:** view the ESP-IDF, OpenThread and RCP versions.
 
-**The current Web UI does not provide Active Operational Dataset TLV export/import or dataset backup/restore.** Those functions were part of the earlier custom UI. To back up or restore an existing network, use the [USB serial console instructions](#dataset-backup--upgrade-notes).
+The upstream Web UI remains authoritative for its existing pages. The v2.4.0
+Dongle-M extension adds Settings, Radio and selective backup/restore without
+replacing the upstream REST API.
 
 If your Dongle-M is already on the correct Thread network, avoid **Form Network** unless you deliberately want to create a different network.
 
@@ -386,15 +407,16 @@ If your Dongle-M is already on the correct Thread network, avoid **Form Network*
 
 Builds from the current source add three things to the Web UI and a REST API below `/br/`:
 
-- **Management → Settings:** persistent overrides, stored in NVS, for radio transmit power and CCA threshold, MAC frame retries, TREL, Thread router/leader tuning, border routing (RIO and route preference, DHCPv6-PD, NAT64), the Backbone Router and log levels. Changes are applied immediately unless marked as needing a restart. Settings survive reboots and settings-preserving upgrades; a fresh installation resets them.
+- **Management → Settings:** persistent overrides, stored in NVS, for MAC frame retries, TREL, Thread router/leader tuning, border routing (RIO and route preference, DHCPv6-PD, NAT64), the Backbone Router and log levels. Changes are applied immediately unless marked as needing a restart. Settings survive reboots and settings-preserving upgrades; a fresh installation resets them.
 - **Radio:** link quality per neighbor (RSSI, link quality, frame and message error rates), router and child tables, MAC and MLE counters, CCA failure rate, TREL peers and border-routing prefixes.
-- **Backup & Restore** (on the Settings page): download the Active Operational Dataset together with all saved settings as JSON, and restore the dataset and/or settings from such a file without using the USB console.
+- **Backup & Restore** (on the Settings page): selectively export and restore settings and the Active Operational Dataset as portable JSON. Encrypted sensitive exports are recommended; unencrypted export requires an explicit acknowledgement.
 
 **TREL** (Thread Radio Encapsulation Link) is built in and enabled by default. Border routers on the same LAN then also exchange Thread frames over Ethernet/Wi-Fi, so the mesh stays connected even when they cannot hear each other over the radio. Other border routers need TREL as well for this to help.
 
-**Transmit power:** the stock Sonoff MG24 RCP starts at 0 dBm. Raising it improves links to the border router considerably. Stay within your local limit; in the EU that is 20 dBm EIRP including antenna gain, so with the stock antenna (about 3 dBi) use at most 17 dBm.
-
-The backup file contains the Thread network key. The settings and backup endpoints have no authentication, like the rest of the Web UI, so only expose the Web UI to trusted networks.
+TX power and CCA threshold are read-only diagnostics; this project does not
+provide a configuration path for changing either value. The settings and
+backup endpoints have no authentication, like the rest of the Web UI, so only
+expose the Web UI to trusted networks.
 
 See [docs/br-settings.md](docs/br-settings.md) for the REST API reference.
 

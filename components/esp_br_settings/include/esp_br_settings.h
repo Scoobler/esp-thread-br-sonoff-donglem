@@ -7,6 +7,7 @@
 #pragma once
 
 #include "esp_err.h"
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,6 +30,15 @@ esp_err_t esp_br_settings_init(void);
  * Acquires the OpenThread lock (the lock is recursive, so callers may already hold it).
  */
 void esp_br_settings_apply_boot(void);
+
+/** Print the non-sensitive settings catalogue or one setting to the serial console. */
+esp_err_t esp_br_settings_console_show(const char *key);
+
+/** Validate, persist and apply one non-sensitive setting from a console string. */
+esp_err_t esp_br_settings_console_set(const char *key, const char *value);
+
+/** Reset one non-sensitive setting to its firmware default. */
+esp_err_t esp_br_settings_console_reset(const char *key);
 
 #ifdef __cplusplus
 }

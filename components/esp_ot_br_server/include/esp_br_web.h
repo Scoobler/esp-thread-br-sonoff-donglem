@@ -62,6 +62,14 @@ typedef esp_err_t (*esp_br_web_extension_register_t)(void *server, void *ctx);
 esp_err_t esp_br_web_register_extension(esp_br_web_extension_register_t register_fn, void *ctx,
                                         size_t max_handlers);
 
+/**
+ * @brief Request an application-owned script to be appended to SPIFFS HTML responses.
+ *
+ * This keeps an extension visible after an application-only upgrade that preserves older
+ * WebUI SPIFFS content. The script is served by the registering extension.
+ */
+esp_err_t esp_br_web_register_html_script(const char *path);
+
 /** Size of an ePSKc TAP string buffer: 8 digits + checksum digit + '\0' */
 #define ESP_BR_EPSKC_TAP_LEN 10
 

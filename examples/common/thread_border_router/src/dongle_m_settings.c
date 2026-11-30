@@ -16,6 +16,9 @@
 #include "esp_system.h"
 #include "mdns.h"
 #include "nvs.h"
+#if CONFIG_ESP_BR_SETTINGS
+#include "esp_br_settings.h"
+#endif
 
 #define TAG "dongle_m_settings"
 #define NVS_NAMESPACE "br"
@@ -145,10 +148,38 @@ static void print_settings(void)
 static void print_usage(void)
 {
     printf("Usage:\n"
+           "  dongle get [key]\n"
+           "  dongle set <key> <value>\n"
+           "  dongle reset <key>\n"
            "  dongle show\n"
            "  dongle netmode auto|ethernet|wifi|--default\n"
            "  dongle hostname <name>|--default\n"
            "  dongle reboot\n");
+}
+
+static int cmd_generic_setting(const char *operation, const char *key, const char *value)
+{
+#if CONFIG_ESP_BR_SETTINGS
+    esp_err_t err;
+    if (strcmp(operation, "get") == 0) {
+        err = esp_br_settings_console_show(key);
+    } else if (strcmp(operation, "set") == 0) {
+        err = esp_br_settings_console_set(key, value);
+    } else {
+        err = esp_br_settings_console_reset(key);
+    }
+    if (err != ESP_OK) {
+        printf("%s failed: %s\n", operation, esp_err_to_name(err));
+        return 1;
+    }
+    return 0;
+#else
+    (void)operation;
+    (void)key;
+    (void)value;
+    printf("Generic border-router settings are not enabled in this build\n");
+    return 1;
+#endif
 }
 
 static int cmd_netmode(const char *value)
@@ -213,6 +244,15 @@ static int cmd_dongle(int argc, char **argv)
     if (argc == 3 && strcmp(argv[1], "hostname") == 0) {
         return cmd_hostname(argv[2]);
     }
+    if (strcmp(argv[1], "get") == 0 && (argc == 2 || argc == 3)) {
+        return cmd_generic_setting("get", argc == 3 ? argv[2] : NULL, NULL);
+    }
+    if (argc == 4 && strcmp(argv[1], "set") == 0) {
+        return cmd_generic_setting("set", argv[2], argv[3]);
+    }
+    if (argc == 3 && strcmp(argv[1], "reset") == 0) {
+        return cmd_generic_setting("reset", argv[2], NULL);
+    }
     if (argc == 2 && strcmp(argv[1], "reboot") == 0) {
         esp_restart();
     }
@@ -236,7 +276,8 @@ void dongle_m_settings_init(void)
     const esp_console_cmd_t command = {
         .command = "dongle",
         .help = "Show or change Dongle-M settings: "
-                "dongle [show | netmode auto|ethernet|wifi|--default | hostname <name>|--default | reboot]",
+                "dongle [show | get [key] | set <key> <value> | reset <key> | "
+                "netmode auto|ethernet|wifi|--default | hostname <name>|--default | reboot]",
         .func = &cmd_dongle,
     };
     esp_err_t err = esp_console_cmd_register(&command);

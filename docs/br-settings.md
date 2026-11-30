@@ -6,11 +6,11 @@ to the border router web server. It registers its routes through
 `esp_br_web_register_extension()`, ahead of the static-file catch-all, and serves two
 embedded pages: `/settings.html` and `/radio.html`.
 
-Status: unreleased. Tested by the contributor on two Dongle-M units (2026-11-27), the Radio page
-display fix on one of them; not yet validated by the maintainer.
+Status: v2.4.0 release candidate. PR #31 was integrated without squashing its contributor commits;
+maintainer hardware acceptance is still required.
 
-Like the rest of the Web UI, these endpoints have no authentication. Backups contain
-the Thread network key.
+Like the rest of the Web UI, these endpoints have no authentication. Sensitive dataset export is
+opt-in; browser-side encrypted backups keep credentials out of ordinary settings responses.
 
 All JSON responses use the Web UI envelope:
 
@@ -29,8 +29,6 @@ changed, except settings marked `requires_restart`.
 
 | Key | Type | Range / options | Notes |
 |---|---|---|---|
-| `radio.tx_power` | int (dBm) | -20 … 20 | Stock MG24 RCP starts at 0 dBm. EU: max. 20 dBm EIRP |
-| `radio.cca_threshold` | int (dBm) | -100 … -10 | CCA energy-detect threshold |
 | `link.max_frame_retries_direct` | int | 0 … 15 | |
 | `link.max_frame_retries_indirect` | int | 0 … 15 | Sleepy children |
 | `trel.enabled` | bool | | Default from `CONFIG_ESP_BR_SETTINGS_TREL_DEFAULT` (on) |
@@ -61,9 +59,9 @@ behaviour (on), not the value at boot.
 Returns `result.settings`, an array with one entry per setting:
 
 ```json
-{"key": "radio.tx_power", "group": "Radio", "label": "Transmit power", "unit": "dBm",
- "type": "int", "min": -20, "max": 20, "requires_restart": false,
- "value": 17, "configured": 17, "default": 0, "apply_error": null}
+{"key": "trel.enabled", "group": "TREL", "label": "TREL (Thread over Ethernet/Wi-Fi)",
+ "type": "bool", "requires_restart": false, "value": true, "configured": null,
+ "default": true, "apply_error": null}
 ```
 
 `value` is read from the stack, `configured` is the saved override (`null` if none),
@@ -77,7 +75,7 @@ validated completely before anything is changed.
 
 ```sh
 curl -X POST http://<br>/br/settings -H 'Content-Type: application/json' \
-  -d '{"radio.tx_power": 17, "trel.enabled": true, "border_routing.rio_preference": null}'
+  -d '{"trel.enabled": true, "border_routing.rio_preference": null}'
 ```
 
 `result.changes` reports `applied`, `restart_required`, `apply_failed` or an NVS error
@@ -85,7 +83,8 @@ per changed key. Invalid input returns HTTP 400 with per-key reasons in `result`
 
 ### `POST /br/settings/reset`
 
-`{"keys": ["radio.tx_power"]}` resets the listed keys; an empty body resets all.
+`{"keys": ["trel.enabled"]}` resets the listed keys; an empty body resets all. TX power and
+CCA threshold are intentionally absent from this writable service and are only diagnostics.
 
 ## Status
 
@@ -110,31 +109,54 @@ Resets MAC, MLE and TREL counters.
 
 ### `GET /br/backup`
 
-Downloads `otbr-backup-<ext-address>.json`:
+Downloads a non-sensitive `dongle-m-backup` JSON document. The ordinary request is configuration-only:
 
 ```json
-{"format": "esp-br-backup", "version": 1,
+{"format": "dongle-m-backup", "version": 1,
  "firmware": {"project": "esp_ot_br", "version": "...", "idf": "v5.5.6"},
- "node": {"ext_address": "..."},
- "dataset": {"active": "<Active Operational Dataset TLVs, hex>"},
- "settings": {"radio.tx_power": 17}}
+ "sections": {
+   "device": {},
+   "advanced_thread": {"trel.enabled": true},
+   "wifi": {"included": false, "sensitive": true},
+   "active_thread_dataset": {"included": false, "sensitive": true}}}
 ```
 
-`dataset.active` is the same value as `ot dataset active -x`.
+`GET /br/backup?include=dataset` is an explicit sensitive read and includes
+`sections.active_thread_dataset.tlvs`, the same value as `ot dataset active -x`. The Web UI encrypts
+that value locally before downloading an encrypted backup. Wi-Fi credentials are owned by the existing
+Wi-Fi service and are never returned by the ordinary endpoint.
+
+The browser encryption envelope uses Noble Ciphers 2.4.0 and Noble Hashes 2.4.0 (MIT),
+AES-256-GCM, PBKDF2-HMAC-SHA256 with 600,000 iterations, a fresh 16-byte salt, 12-byte nonce,
+16-byte tag, UTF-8 JSON and Base64 binary fields. The authenticated data is the fixed string
+`dongle-m-backup\0credentials\0v1`; the tag is stored separately from ciphertext. The password is
+never sent to the device, and the format does not claim to secure the HTTP management connection.
 
 ### `POST /br/restore`
 
-Body: a backup file, optionally with `"restore": {"dataset": true, "settings": true}`
-(both default to `true`).
+Body: a backup file, optionally with `"restore": {"dataset": true, "settings": true}`. Only
+sections actually present in the selected file are offered by the Web UI; absent sections are retained.
 
-- **Settings** replace all saved overrides. Settings that are not in the file return
-  to their defaults.
+- **Settings** restore the selected `advanced_thread` section. Recognised missing settings use current
+  defaults; unknown, obsolete, TX-power and CCA fields are ignored with warnings.
 - **Dataset**: must contain at least the network key, channel, PAN ID, extended PAN ID
   and active timestamp. If it differs from the current Active Dataset, Thread is
   stopped, the dataset is written and Thread is restarted if it was running. No reboot
   is needed. An identical dataset is reported as `unchanged`.
 
 `result.dataset` is `applied`, `unchanged`, `skipped` or an OpenThread error.
+The response also identifies ignored fields and any reboot/reconnect implications. Invalid known
+values, malformed files, unsupported versions and authentication failures are rejected before any
+configuration mutation. The legacy `esp-br-backup` version 1 shape is accepted for dataset and
+supported settings import.
+
+## Serial console
+
+The existing `dongle`, `dongle show`, `dongle netmode ...`, `dongle hostname ...` and `dongle reboot`
+commands remain available. `dongle get` prints the non-sensitive settings catalogue as JSON;
+`dongle get <key>`, `dongle set <key> <value>` and `dongle reset <key>` operate on one setting and
+are usable while the network is unavailable. Dataset and Wi-Fi credential changes continue to use
+their native OpenThread/Wi-Fi console flows; credentials are not echoed by generic discovery.
 
 ## TREL notes
 

@@ -1,0 +1,11 @@
+{
+  "format": "dongle-m-backup",
+  "version": 1,
+  "firmware": {"project": "esp_ot_br", "version": "2.3.1", "idf": "v5.5.6"},
+  "sections": {
+    "device": {},
+    "advanced_thread": {"trel.enabled": true, "thread.max_children": 16},
+    "wifi": {"included": false, "sensitive": true},
+    "active_thread_dataset": {"included": true, "sensitive": true, "tlvs": "0e080000000000010000000300001235"}
+  }
+}

@@ -136,7 +136,37 @@ The corrected startup path also maintains one matching OpenThread lock scope thr
 
 Both behaviours were established during hardware testing and are retained in the current implementation.
 
-Within that lock scope, `esp_br_settings_apply_boot()` records the stack defaults and applies the persisted settings after Border Router initialisation and before `esp_openthread_auto_start()`. This lets it change settings that require Thread to be stopped and keeps Border Router initialisation from overwriting saved values. It also enables TREL by default. The settings routes are registered through `esp_br_web_register_extension()`, the only change to the upstream web server, so they precede its static-file catch-all. See [br-settings.md](br-settings.md). Contributor-tested on two units; not yet validated by the maintainer.
+Within that lock scope, `esp_br_settings_apply_boot()` records the stack defaults and applies the persisted settings after Border Router initialisation and before `esp_openthread_auto_start()`. This lets it change settings that require Thread to be stopped and keeps Border Router initialisation from overwriting saved values. It also enables TREL by default. The settings routes are registered through `esp_br_web_register_extension()`, so they precede the static-file catch-all. See [br-settings.md](br-settings.md). Contributor-tested on two units; not yet validated by the maintainer.
+
+### v2.4.0 unified settings boundary
+
+The table in `esp_br_settings.c` is the single authority for writable advanced
+Thread settings: it describes type, range, default, persistence, runtime apply,
+restart requirements and interface exposure. The WebUI REST handlers and the
+serial `dongle get/set/reset` commands use that same validation and NVS path.
+The existing `dongle_m_settings.c` remains the owner of the board-specific
+backbone mode and hostname keys in the `br` namespace; those keys are not copied
+into the `br_settings` namespace. Wi-Fi credentials and the Active Dataset remain
+owned by their existing ESP-IDF/OpenThread services.
+
+TX power and CCA threshold are deliberately not writable settings. They remain
+read-only values in the Radio diagnostics response, and old NVS overrides are no
+longer loaded or applied. Restore imports ignore those fields with a warning.
+
+The portable `dongle-m-backup` v1 schema separates device, advanced Thread,
+Wi-Fi and Active Dataset sections. Ordinary exports omit sensitive values;
+explicit sensitive dataset export is encrypted in the browser using vendored
+Noble AES-GCM/PBKDF2 modules. The legacy `esp-br-backup` v1 shape remains
+accepted for supported imports.
+
+The upstream Web server has two small integration hooks: extension URI
+registration and an application-owned HTML script path. The latter appends
+`/br/web-extension.js` to SPIFFS HTML responses, so an application-only Upgrade
+can add Settings and Radio navigation while preserving the old SPIFFS partition.
+The modified upstream files are `components/esp_ot_br_server/include/esp_br_web.h`,
+`src/esp_br_web.c` and `frontend/static/api.js`; the first two add the generic
+hook and the last removes extension-specific links so non-extension builds keep
+their original navigation.
 
 ---
 

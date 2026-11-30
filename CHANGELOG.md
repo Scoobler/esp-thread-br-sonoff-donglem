@@ -29,16 +29,32 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Integrated PR #31 into the v2.3.1 baseline with contributor history preserved.
+- Unified the advanced settings table across the WebUI REST API and the serial
+  `dongle get/set/reset` commands, with validate-before-mutate updates.
+- Replaced the legacy backup export shape with portable `dongle-m-backup` v1
+  sections, while retaining legacy `esp-br-backup` v1 import support.
+- Added browser-local Noble AES-256-GCM/PBKDF2 encrypted sensitive backup
+  handling and an application-owned WebUI navigation compatibility hook for
+  application-only upgrades.
+
+### Security
+
+- TX power and CCA threshold are read-only radio diagnostics. They are absent
+  from writable settings and backup export, and restore imports ignore obsolete
+  overrides with warnings.
+
 ### Added
 
 - Persistent border router settings (`esp_br_settings` component), enabled for
-  the Dongle-M build: radio transmit power and CCA threshold, MAC frame
+  the Dongle-M build: MAC frame
   retries, TREL, Thread router/leader tuning, border routing (RIO and route
   preference, DHCPv6-PD, NAT64), Backbone Router and log levels. Stored in NVS,
   applied at boot before Thread starts and immediately when changed. Exposed as
-  a REST API below `/br/` and as a **Settings** page in the Web UI. The
-  transmit-power override follows the approach and measurements from
-  Chionsas' fork (stock MG24 RCP starts at 0 dBm).
+  a REST API below `/br/` and as a **Settings** page in the Web UI. TX power and
+  CCA remain diagnostics only in the v2.4.0 integration.
 - **Radio** page and `GET /br/status`: neighbor link quality (RSSI, link
   quality, error rates), router and child tables, MAC/MLE counters, CCA
   failure rate, TREL peers and counters, border-routing prefixes and

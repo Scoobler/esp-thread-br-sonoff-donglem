@@ -22,13 +22,7 @@ function escapeHtml(str) {
 }
 
 function apiGet(url) {
-  return fetch(url).then(function(r) { return r.json(); }).then(function(data) {
-    try {
-      sessionStorage.setItem('cache:' + url, JSON.stringify(data));
-    } catch (e) {
-    }
-    return data;
-  });
+  return fetch(url, {cache : 'no-store'}).then(function(r) { return r.json(); });
 }
 
 function apiPost(url, data) {
@@ -45,12 +39,7 @@ function apiPost(url, data) {
  * Use this to render immediately on page load before the live fetch completes.
  */
 function getCached(url) {
-  try {
-    var raw = sessionStorage.getItem('cache:' + url);
-    return raw ? JSON.parse(raw) : null;
-  } catch (e) {
-    return null;
-  }
+  return null;
 }
 
 function showToast(msg, type) {
@@ -137,12 +126,10 @@ var pages = [
       {href : '/network.html', label : 'Network'},
       {href : '/commission.html', label : 'Commissioner'},
       {href : '/addresses.html', label : 'Addresses'},
-      {href : '/tools.html', label : 'Tools'},
-      {href : '/settings.html', label : 'Settings'}
+      {href : '/tools.html', label : 'Tools'}
     ]
   },
   {href : '/topology.html', label : 'Topology'},
-  {href : '/radio.html', label : 'Radio'},
   {href : '/about.html', label : 'About'}
 ];
 var nav = document.getElementById('nav');

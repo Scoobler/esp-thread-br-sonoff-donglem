@@ -40,22 +40,25 @@
         <div class="card">
             <div class="card-header">Backup</div>
             <p class="form-hint" style="font-size:13px;margin-bottom:14px">
-                Downloads the Active Operational Dataset (including the Thread network key) and all saved settings
-                as JSON. Store it securely.
+                Export ordinary settings as portable JSON. Sensitive values are fetched only after you explicitly
+                request them and are encrypted locally in this browser by default.
             </p>
-            <a class="btn btn-primary" href="/br/backup" download>Download backup</a>
+            <button type="button" class="btn btn-primary" onclick="downloadBackup(false)">Download settings-only</button>
+            <button type="button" class="btn btn-secondary" onclick="downloadBackup(true)">Download sensitive (encrypted)</button>
+            <button type="button" class="btn btn-secondary" onclick="downloadPlainBackup()">Download sensitive (plaintext)</button>
+            <div class="form-hint">Encryption protects the downloaded file, not this HTTP management connection.</div>
         </div>
         <div class="card">
             <div class="card-header">Restore</div>
             <div class="form-group">
-                <input class="form-input" type="file" id="restoreFile" accept="application/json,.json">
+                <input class="form-input" type="file" id="restoreFile" accept="application/json,.json" onchange="inspectBackup()">
             </div>
             <div class="form-group form-check">
-                <input type="checkbox" id="restoreDataset" checked>
+                <input type="checkbox" id="restoreDataset" disabled>
                 <label for="restoreDataset">Thread network (Active Dataset)</label>
             </div>
             <div class="form-group form-check">
-                <input type="checkbox" id="restoreSettings" checked>
+                <input type="checkbox" id="restoreSettings" disabled>
                 <label for="restoreSettings">Settings (replaces all saved settings)</label>
             </div>
             <button type="button" class="btn btn-danger" id="restoreBtn" onclick="restoreBackup()">Restore</button>
@@ -66,6 +69,8 @@
 <div class="footer">Copyright &copy; 2026 Espressif Systems. All rights reserved.</div>
 
 <script src="/static/api.js"></script>
+<script src="/br/web-extension.js" defer></script>
+<script type="module" src="/br/backup-crypto.js"></script>
 <script>
 var settings = [];
 
@@ -183,35 +188,115 @@ function resetAll() {
         .catch(function() { showToast('Connection error', 'error'); });
 }
 
-function restoreBackup() {
+var inspectedBackup = null;
+
+function downloadBlob(backup, name) {
+    var blob = new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json'});
+    var url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = name; a.click();
+    setTimeout(function() { URL.revokeObjectURL(url); }, 0);
+}
+
+async function fetchBackup(includeSensitive, encrypt) {
+    var response = await fetch('/br/backup' + (includeSensitive ? '?include=dataset' : ''), {cache: 'no-store'});
+    var backup = await response.json();
+    if (!response.ok || backup.error) throw new Error(backup.message || 'Backup failed');
+    if (includeSensitive) {
+        var dataset = backup.sections && backup.sections.active_thread_dataset;
+        if (!dataset || !dataset.tlvs) throw new Error('No active Thread dataset is available');
+        var password = prompt('Your Thread dataset will be password-protected. Keep your password and backup file safe. Lost passwords cannot be recovered.\n\nEnter a strong password or passphrase:');
+        if (!password) throw new Error('Backup cancelled');
+        var confirmation = prompt('Re-enter the encryption password:');
+        if (password !== confirmation) throw new Error('Passwords did not match');
+        if (!window.DongleBackupCrypto) throw new Error('Encryption module is not ready; retry');
+        backup.encrypted_credentials = await window.DongleBackupCrypto.encryptCredentials({dataset: dataset.tlvs}, password);
+        delete dataset.tlvs;
+        dataset.included = true;
+    }
+    return backup;
+}
+
+async function downloadBackup(includeSensitive) {
+    try {
+        var backup = await fetchBackup(includeSensitive, true);
+        downloadBlob(backup, includeSensitive ? 'dongle-m-backup-encrypted.json' : 'dongle-m-backup.json');
+    } catch (e) { showToast(e.message || 'Backup failed', 'error'); }
+}
+
+async function downloadPlainBackup() {
+    if (!confirm('This backup contains unencrypted network credentials. Anyone with access to the file may be able to retrieve them. Encryption is recommended, particularly when storing backups in cloud storage. Continue?')) return;
+    try {
+        var backup = await fetchBackup(true, false);
+        downloadBlob(backup, 'dongle-m-backup-plaintext.json');
+    } catch (e) { showToast(e.message || 'Backup failed', 'error'); }
+}
+
+function setRestoreAvailability(backup) {
+    var sections = backup.sections || {};
+    var hasDataset = !!(sections.active_thread_dataset && sections.active_thread_dataset.tlvs) ||
+        !!(backup.dataset && backup.dataset.active);
+    var hasSettings = !!(sections.advanced_thread || backup.settings);
+    var datasetBox = document.getElementById('restoreDataset'), settingsBox = document.getElementById('restoreSettings');
+    datasetBox.disabled = !hasDataset; datasetBox.checked = hasDataset;
+    settingsBox.disabled = !hasSettings; settingsBox.checked = hasSettings;
+    document.getElementById('restoreStatus').textContent =
+        (hasDataset ? 'Active dataset available. ' : 'Active dataset not included — existing configuration retained. ') +
+        (hasSettings ? 'Settings available.' : 'Settings not included — existing configuration retained.');
+}
+
+async function inspectBackup() {
+    inspectedBackup = null;
     var file = document.getElementById('restoreFile').files[0];
     var status = document.getElementById('restoreStatus');
-    if (!file) { showToast('Choose a backup file', 'error'); return; }
+    document.getElementById('restoreDataset').disabled = true;
+    document.getElementById('restoreSettings').disabled = true;
+    if (!file || file.size > 1024 * 1024) { status.textContent = 'Select a JSON backup smaller than 1 MiB.'; return; }
+    try {
+        inspectedBackup = JSON.parse(await file.text());
+        if (inspectedBackup.format !== 'dongle-m-backup' && inspectedBackup.format !== 'esp-br-backup') throw new Error('Unsupported backup format');
+        if (inspectedBackup.version !== 1) throw new Error('Unsupported backup version');
+        if (inspectedBackup.encrypted_credentials) {
+            var password = prompt('Enter the backup password.');
+            if (!password) throw new Error('Restore cancelled');
+            var sensitive = await window.DongleBackupCrypto.decryptCredentials(inspectedBackup.encrypted_credentials, password);
+            if (sensitive.dataset) {
+                inspectedBackup.sections = inspectedBackup.sections || {};
+                inspectedBackup.sections.active_thread_dataset = {included: true, sensitive: true, tlvs: sensitive.dataset};
+            }
+            sensitive = null;
+        }
+        setRestoreAvailability(inspectedBackup);
+    } catch (e) {
+        inspectedBackup = null;
+        status.textContent = e.message || 'Invalid or corrupt backup';
+        showToast(status.textContent, 'error');
+    }
+}
+
+function restoreBackup() {
+    var status = document.getElementById('restoreStatus');
+    if (!inspectedBackup) { showToast('Choose and inspect a valid backup file first', 'error'); return; }
     var wantDataset = document.getElementById('restoreDataset').checked;
     var wantSettings = document.getElementById('restoreSettings').checked;
     if (!wantDataset && !wantSettings) { showToast('Nothing selected to restore', 'error'); return; }
-    var reader = new FileReader();
-    reader.onload = function() {
-        var backup;
-        try { backup = JSON.parse(reader.result); } catch (e) { showToast('Invalid JSON file', 'error'); return; }
-        var msg = 'Restore ' + (wantDataset ? 'the Thread network' : '') + (wantDataset && wantSettings ? ' and ' : '') +
-            (wantSettings ? 'all settings' : '') + ' from "' + file.name + '"?' +
-            (wantDataset ? '\n\nIf the dataset differs, Thread restarts and this border router joins the restored network.' : '');
-        if (!confirm(msg)) return;
-        backup.restore = {dataset: wantDataset, settings: wantSettings};
-        status.textContent = 'Restoring...';
-        apiPost('/br/restore', backup).then(function(d) {
+    var msg = 'Restore ' + (wantDataset ? 'the Thread network' : '') + (wantDataset && wantSettings ? ' and ' : '') +
+        (wantSettings ? 'the selected settings' : '') + '?' +
+        (wantDataset ? '\n\nIf the dataset differs, Thread restarts and this border router joins the restored network.' : '');
+    if (!confirm(msg)) return;
+    var backup = inspectedBackup;
+    backup.restore = {dataset: wantDataset, settings: wantSettings};
+    status.textContent = 'Restoring...';
+    apiPost('/br/restore', backup).then(function(d) {
             if (d.error !== 0) {
                 status.textContent = d.message + (d.result && d.result.dataset ? ' (dataset: ' + d.result.dataset + ')' : '');
                 showToast(d.message || 'Restore failed', 'error');
                 return;
             }
-            status.textContent = 'Dataset: ' + d.result.dataset + ', settings changed: ' + Object.keys(d.result.settings).length;
+            status.textContent = 'Dataset: ' + d.result.dataset + ', settings changed: ' + Object.keys(d.result.settings || {}).length;
+            if (d.result.warnings && Object.keys(d.result.warnings).length) status.textContent += ' Warnings: ' + Object.keys(d.result.warnings).join(', ');
             showToast('Restore complete', 'success');
             load();
-        }).catch(function() { status.textContent = 'Connection error'; showToast('Connection error', 'error'); });
-    };
-    reader.readAsText(file);
+    }).catch(function() { status.textContent = 'Connection error'; showToast('Connection error', 'error'); });
 }
 
 load();

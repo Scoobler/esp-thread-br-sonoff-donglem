@@ -51,7 +51,7 @@
 #define TAG "br_settings"
 #define NVS_NAMESPACE "br_settings"
 #define MAX_BODY_LEN 4096
-#define BACKUP_FORMAT "esp-br-backup"
+#define BACKUP_FORMAT "dongle-m-backup"
 #define BACKUP_VERSION 1
 #define JSON_CONTENT_TYPE "application/json"
 
@@ -85,32 +85,6 @@ typedef struct {
     bool has_stack_default;
     int32_t stack_default;
 } setting_def_t;
-
-static otError set_tx_power(otInstance *ins, int32_t v)
-{
-    return otPlatRadioSetTransmitPower(ins, (int8_t)v);
-}
-
-static otError get_tx_power(otInstance *ins, int32_t *v)
-{
-    int8_t power;
-    otError error = otPlatRadioGetTransmitPower(ins, &power);
-    *v = power;
-    return error;
-}
-
-static otError set_cca_threshold(otInstance *ins, int32_t v)
-{
-    return otPlatRadioSetCcaEnergyDetectThreshold(ins, (int8_t)v);
-}
-
-static otError get_cca_threshold(otInstance *ins, int32_t *v)
-{
-    int8_t threshold;
-    otError error = otPlatRadioGetCcaEnergyDetectThreshold(ins, &threshold);
-    *v = threshold;
-    return error;
-}
 
 static otError set_retries_direct(otInstance *ins, int32_t v)
 {
@@ -358,13 +332,6 @@ static const char *const s_ot_log_level_names[] = {"none", "crit", "warn", "note
 static const char *const s_esp_log_level_names[] = {"none", "error", "warn", "info", "debug", "verbose"};
 
 static const setting_def_t s_settings[] = {
-    {"radio.tx_power", "tx_power", "Radio", "Transmit power", "dBm",
-     "IEEE 802.15.4 transmit power requested from the radio co-processor. The stock Sonoff MG24 RCP starts at "
-     "0 dBm. Respect local limits (EU: 20 dBm EIRP including antenna gain).",
-     SETTING_INT, -20, 20, NULL, false, set_tx_power, get_tx_power, NULL, false, false, 0},
-    {"radio.cca_threshold", "cca_thresh", "Radio", "CCA energy-detect threshold", "dBm",
-     "Clear-channel assessment threshold. Lower values make the radio back off earlier on busy channels.",
-     SETTING_INT, -100, -10, NULL, false, set_cca_threshold, get_cca_threshold, NULL, false, false, 0},
     {"link.max_frame_retries_direct", "retry_direct", "Link", "Max frame retries (direct)", NULL,
      "MAC retransmissions for frames to rx-on neighbors.", SETTING_INT, 0, 15, NULL, false, set_retries_direct,
      get_retries_direct, NULL, false, false, 0},
@@ -670,6 +637,7 @@ static bool update_settings(otInstance *ins, const cJSON *changes, bool replace,
         return false;
     }
 
+    bool operation_ok = true;
     for (size_t i = 0; i < NUM_SETTINGS; i++) {
         if (!present[i] && !(replace && s_has_override[i])) {
             continue;
@@ -689,14 +657,21 @@ static bool update_settings(otInstance *ins, const cJSON *changes, bool replace,
             s_has_override[i] = old_has_override;
             s_override[i] = old_override;
             result = esp_err_to_name(err);
+            cJSON_AddStringToObject(errors, s_settings[i].key, result);
+            operation_ok = false;
         } else if (s_settings[i].requires_restart || !s_booted) {
             result = "restart_required";
         } else {
-            result = apply_setting(ins, i, false) == OT_ERROR_NONE ? "applied" : "apply_failed";
+            otError apply_error = apply_setting(ins, i, false);
+            result = apply_error == OT_ERROR_NONE ? "applied" : "apply_failed";
+            if (apply_error != OT_ERROR_NONE) {
+                cJSON_AddStringToObject(errors, s_settings[i].key, otThreadErrorToString(apply_error));
+                operation_ok = false;
+            }
         }
         cJSON_AddStringToObject(results, s_settings[i].key, result);
     }
-    return true;
+    return operation_ok;
 }
 
 /*-----------------------------------------------------------------------------------------------
@@ -1102,7 +1077,7 @@ static bool hex_to_dataset(const char *hex, otOperationalDatasetTlvs *tlvs)
 }
 
 /* Caller holds the OpenThread lock. */
-static cJSON *create_backup(otInstance *ins)
+static cJSON *create_backup(otInstance *ins, bool include_dataset)
 {
     cJSON *backup = cJSON_CreateObject();
     const esp_app_desc_t *app = esp_app_get_description();
@@ -1114,21 +1089,24 @@ static cJSON *create_backup(otInstance *ins)
     cJSON_AddStringToObject(firmware, "project", app->project_name);
     cJSON_AddStringToObject(firmware, "version", app->version);
     cJSON_AddStringToObject(firmware, "idf", app->idf_ver);
-    cJSON *node = cJSON_AddObjectToObject(backup, "node");
-    add_hex(node, "ext_address", otLinkGetExtendedAddress(ins)->m8, OT_EXT_ADDRESS_SIZE);
-
-    cJSON *dataset = cJSON_AddObjectToObject(backup, "dataset");
-    if (otDatasetGetActiveTlvs(ins, &tlvs) == OT_ERROR_NONE) {
-        add_hex(dataset, "active", tlvs.mTlvs, tlvs.mLength);
-    } else {
-        cJSON_AddNullToObject(dataset, "active");
-    }
-
-    cJSON *settings = cJSON_AddObjectToObject(backup, "settings");
+    cJSON *sections = cJSON_AddObjectToObject(backup, "sections");
+    /* Board-owned backbone and hostname settings remain in the existing `br` namespace. */
+    cJSON_AddObjectToObject(sections, "device");
+    cJSON *settings = cJSON_AddObjectToObject(sections, "advanced_thread");
     for (size_t i = 0; i < NUM_SETTINGS; i++) {
         if (s_has_override[i]) {
             cJSON_AddItemToObject(settings, s_settings[i].key, value_to_json(&s_settings[i], s_override[i]));
         }
+    }
+    /* Wi-Fi credentials are intentionally never returned by this ordinary request. */
+    cJSON *wifi = cJSON_AddObjectToObject(sections, "wifi");
+    cJSON_AddBoolToObject(wifi, "included", false);
+    cJSON_AddBoolToObject(wifi, "sensitive", true);
+    cJSON *dataset = cJSON_AddObjectToObject(sections, "active_thread_dataset");
+    cJSON_AddBoolToObject(dataset, "included", include_dataset);
+    cJSON_AddBoolToObject(dataset, "sensitive", true);
+    if (include_dataset && otDatasetGetActiveTlvs(ins, &tlvs) == OT_ERROR_NONE) {
+        add_hex(dataset, "tlvs", tlvs.mTlvs, tlvs.mLength);
     }
     return backup;
 }
@@ -1351,9 +1329,10 @@ static esp_err_t backup_get_handler(httpd_req_t *req)
 {
     otInstance *ins = esp_openthread_get_instance();
     char disposition[64];
+    bool include_dataset = strstr(req->uri, "include=dataset") != NULL;
 
     esp_openthread_lock_acquire(portMAX_DELAY);
-    cJSON *backup = create_backup(ins);
+    cJSON *backup = create_backup(ins, include_dataset);
     otExtAddress ext = *otLinkGetExtendedAddress(ins);
     esp_openthread_lock_release();
 
@@ -1374,29 +1353,49 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
     const cJSON *version = cJSON_GetObjectItemCaseSensitive(request, "version");
     const cJSON *dataset = cJSON_GetObjectItemCaseSensitive(request, "dataset");
     const cJSON *settings = cJSON_GetObjectItemCaseSensitive(request, "settings");
+    const cJSON *sections = cJSON_GetObjectItemCaseSensitive(request, "sections");
     const cJSON *options = cJSON_GetObjectItemCaseSensitive(request, "restore");
-    bool want_dataset = !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "dataset"));
-    bool want_settings = !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "settings"));
+    bool legacy = cJSON_IsString(format) && strcmp(format->valuestring, "esp-br-backup") == 0;
+    bool new_format = cJSON_IsString(format) && strcmp(format->valuestring, BACKUP_FORMAT) == 0;
+    cJSON *warnings = cJSON_CreateObject();
+    if (new_format && cJSON_IsObject(sections)) {
+        const cJSON *advanced = cJSON_GetObjectItemCaseSensitive(sections, "advanced_thread");
+        const cJSON *active = cJSON_GetObjectItemCaseSensitive(sections, "active_thread_dataset");
+        settings = cJSON_IsObject(advanced) ? advanced : NULL;
+        dataset = cJSON_IsObject(active) ? active : NULL;
+        /* Device and Wi-Fi sections are owned by their existing services. */
+        if (cJSON_GetObjectItemCaseSensitive(sections, "device") != NULL) {
+            cJSON_AddStringToObject(warnings, "device", "device section is retained by the existing board settings service");
+        }
+        if (cJSON_GetObjectItemCaseSensitive(sections, "wifi") != NULL) {
+            cJSON_AddStringToObject(warnings, "wifi", "Wi-Fi credentials require an encrypted browser-side restore");
+        }
+    }
+    bool want_dataset = dataset != NULL && (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "dataset")));
+    bool want_settings = settings != NULL && (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "settings")));
     otOperationalDatasetTlvs tlvs;
     otOperationalDataset parsed;
     const char *active = NULL;
 
-    if (!cJSON_IsString(format) || strcmp(format->valuestring, BACKUP_FORMAT) != 0 || !cJSON_IsNumber(version) ||
-        version->valueint != BACKUP_VERSION) {
+    if ((!new_format && !legacy) || !cJSON_IsNumber(version) || version->valueint != BACKUP_VERSION) {
+        cJSON_Delete(warnings);
         cJSON_Delete(request);
         return send_error(req, "400 Bad Request", "Not a supported backup (format/version)", NULL);
     }
     if (want_dataset) {
-        active = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(dataset, "active"));
+        active = legacy ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(dataset, "active"))
+                        : cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(dataset, "tlvs"));
         if (!active || !hex_to_dataset(active, &tlvs) || otDatasetParseTlvs(&tlvs, &parsed) != OT_ERROR_NONE ||
             !parsed.mComponents.mIsNetworkKeyPresent || !parsed.mComponents.mIsChannelPresent ||
             !parsed.mComponents.mIsPanIdPresent || !parsed.mComponents.mIsExtendedPanIdPresent ||
             !parsed.mComponents.mIsActiveTimestampPresent) {
+            cJSON_Delete(warnings);
             cJSON_Delete(request);
             return send_error(req, "400 Bad Request", "Backup does not contain a complete Active Dataset", NULL);
         }
     }
     if (want_settings && settings && !cJSON_IsObject(settings)) {
+        cJSON_Delete(warnings);
         cJSON_Delete(request);
         return send_error(req, "400 Bad Request", "Backup settings must be an object", NULL);
     }
@@ -1411,10 +1410,24 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
 
     esp_openthread_lock_acquire(portMAX_DELAY);
     if (want_settings) {
-        cJSON *empty = settings ? NULL : cJSON_CreateObject();
-        settings_valid = update_settings(ins, settings ? settings : empty, true, errors, changes);
+        cJSON *filtered = cJSON_CreateObject();
+        const cJSON *item;
+        cJSON_ArrayForEach(item, settings)
+        {
+            bool excluded = strcmp(item->string, "radio.tx_power") == 0 ||
+                            strcmp(item->string, "radio.cca_threshold") == 0 ||
+                            strcmp(item->string, "tx_power") == 0 || strcmp(item->string, "cca_threshold") == 0;
+            if (excluded) {
+                cJSON_AddStringToObject(warnings, item->string, "excluded radio parameter ignored");
+            } else if (find_setting(item->string) < 0) {
+                cJSON_AddStringToObject(warnings, item->string, "unknown or obsolete setting ignored");
+            } else {
+                cJSON_AddItemToObject(filtered, item->string, cJSON_Duplicate(item, true));
+            }
+        }
+        settings_valid = update_settings(ins, filtered, true, errors, changes);
+        cJSON_Delete(filtered);
         ok = settings_valid;
-        cJSON_Delete(empty);
     }
     if (ok && want_dataset && restore_dataset(ins, &tlvs, &dataset_result) != OT_ERROR_NONE) {
         ok = false;
@@ -1424,6 +1437,7 @@ static esp_err_t restore_post_handler(httpd_req_t *req)
 
     cJSON_AddStringToObject(result, "dataset", dataset_result);
     cJSON_AddItemToObject(result, "settings", changes);
+    cJSON_AddItemToObject(result, "warnings", warnings);
     if (!ok) {
         cJSON_AddItemToObject(result, "errors", errors);
         return send_json(req, settings_valid ? "409 Conflict" : "400 Bad Request",
@@ -1454,6 +1468,62 @@ static esp_err_t radio_page_handler(httpd_req_t *req)
     return send_page(req, radio_html_start, radio_html_end);
 }
 
+typedef struct {
+    const char *uri;
+    const char *start;
+    const char *end;
+} web_asset_t;
+
+extern const char extension_js_start[] asm("_binary_extension_js_start");
+extern const char extension_js_end[] asm("_binary_extension_js_end");
+extern const char backup_crypto_js_start[] asm("_binary_backup_crypto_js_start");
+extern const char backup_crypto_js_end[] asm("_binary_backup_crypto_js_end");
+extern const char aes_js_start[] asm("_binary_aes_js_start");
+extern const char aes_js_end[] asm("_binary_aes_js_end");
+extern const char _polyval_js_start[] asm("_binary__polyval_js_start");
+extern const char _polyval_js_end[] asm("_binary__polyval_js_end");
+extern const char cipher_utils_js_start[] asm("_binary_cipher_utils_js_start");
+extern const char cipher_utils_js_end[] asm("_binary_cipher_utils_js_end");
+extern const char pbkdf2_js_start[] asm("_binary_pbkdf2_js_start");
+extern const char pbkdf2_js_end[] asm("_binary_pbkdf2_js_end");
+extern const char hmac_js_start[] asm("_binary_hmac_js_start");
+extern const char hmac_js_end[] asm("_binary_hmac_js_end");
+extern const char sha2_js_start[] asm("_binary_sha2_js_start");
+extern const char sha2_js_end[] asm("_binary_sha2_js_end");
+extern const char _md_js_start[] asm("_binary__md_js_start");
+extern const char _md_js_end[] asm("_binary__md_js_end");
+extern const char _u64_js_start[] asm("_binary__u64_js_start");
+extern const char _u64_js_end[] asm("_binary__u64_js_end");
+extern const char hash_utils_js_start[] asm("_binary_hash_utils_js_start");
+extern const char hash_utils_js_end[] asm("_binary_hash_utils_js_end");
+
+static const web_asset_t s_web_assets[] = {
+    {"/br/web-extension.js", extension_js_start, extension_js_end},
+    {"/br/backup-crypto.js", backup_crypto_js_start, backup_crypto_js_end},
+    {"/crypto/noble-ciphers/aes.js", aes_js_start, aes_js_end},
+    {"/crypto/noble-ciphers/_polyval.js", _polyval_js_start, _polyval_js_end},
+    {"/crypto/noble-ciphers/cipher_utils.js", cipher_utils_js_start, cipher_utils_js_end},
+    {"/crypto/noble-hashes/pbkdf2.js", pbkdf2_js_start, pbkdf2_js_end},
+    {"/crypto/noble-hashes/hmac.js", hmac_js_start, hmac_js_end},
+    {"/crypto/noble-hashes/sha2.js", sha2_js_start, sha2_js_end},
+    {"/crypto/noble-hashes/_md.js", _md_js_start, _md_js_end},
+    {"/crypto/noble-hashes/_u64.js", _u64_js_start, _u64_js_end},
+    {"/crypto/noble-hashes/hash_utils.js", hash_utils_js_start, hash_utils_js_end},
+};
+
+static esp_err_t web_asset_handler(httpd_req_t *req)
+{
+    for (size_t i = 0; i < sizeof(s_web_assets) / sizeof(s_web_assets[0]); i++) {
+        if (strcmp(req->uri, s_web_assets[i].uri) == 0) {
+            httpd_resp_set_type(req, "application/javascript");
+            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+            return httpd_resp_send(req, s_web_assets[i].start,
+                                   s_web_assets[i].end - s_web_assets[i].start - 1);
+        }
+    }
+    return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found");
+}
+
 static const httpd_uri_t s_uri_handlers[] = {
     {.uri = "/br/settings", .method = HTTP_GET, .handler = settings_get_handler},
     {.uri = "/br/settings", .method = HTTP_POST, .handler = settings_post_handler},
@@ -1464,6 +1534,9 @@ static const httpd_uri_t s_uri_handlers[] = {
     {.uri = "/br/restore", .method = HTTP_POST, .handler = restore_post_handler},
     {.uri = "/settings.html", .method = HTTP_GET, .handler = settings_page_handler},
     {.uri = "/radio.html", .method = HTTP_GET, .handler = radio_page_handler},
+    {.uri = "/br/web-extension.js", .method = HTTP_GET, .handler = web_asset_handler},
+    {.uri = "/br/backup-crypto.js", .method = HTTP_GET, .handler = web_asset_handler},
+    {.uri = "/crypto/*", .method = HTTP_GET, .handler = web_asset_handler},
 };
 
 static esp_err_t register_uri_handlers(void *server, void *ctx)
@@ -1500,6 +1573,109 @@ esp_err_t esp_br_settings_init(void)
     ESP_RETURN_ON_ERROR(
         esp_event_handler_register(OPENTHREAD_EVENT, OPENTHREAD_EVENT_ROLE_CHANGED, role_changed_handler, NULL), TAG,
         "Failed to register role change handler");
+    ESP_RETURN_ON_ERROR(esp_br_web_register_html_script("/br/web-extension.js"), TAG,
+                        "Failed to register WebUI compatibility script");
     return esp_br_web_register_extension(register_uri_handlers, NULL,
                                          sizeof(s_uri_handlers) / sizeof(s_uri_handlers[0]));
+}
+
+static void console_print_json(cJSON *json)
+{
+    char *text = cJSON_PrintUnformatted(json);
+    if (text) {
+        printf("%s\n", text);
+        cJSON_free(text);
+    }
+    cJSON_Delete(json);
+}
+
+esp_err_t esp_br_settings_console_show(const char *key)
+{
+    otInstance *ins = esp_openthread_get_instance();
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    cJSON *all = settings_to_json(ins);
+    esp_openthread_lock_release();
+    if (!all) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (!key) {
+        console_print_json(all);
+        return ESP_OK;
+    }
+    cJSON *match = NULL;
+    cJSON *item;
+    cJSON_ArrayForEach(item, all)
+    {
+        if (strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "key")), key) == 0) {
+            match = cJSON_Duplicate(item, true);
+            break;
+        }
+    }
+    cJSON_Delete(all);
+    if (!match) {
+        printf("Unknown setting: %s\n", key);
+        return ESP_ERR_NOT_FOUND;
+    }
+    console_print_json(match);
+    return ESP_OK;
+}
+
+esp_err_t esp_br_settings_console_set(const char *key, const char *value)
+{
+    if (!key || !value || strlen(key) == 0 || strlen(value) == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    char json_value[256];
+    bool quoted = !(strcmp(value, "true") == 0 || strcmp(value, "false") == 0 ||
+                    (value[0] == '-' || (value[0] >= '0' && value[0] <= '9')));
+    int written = quoted ? snprintf(json_value, sizeof(json_value), "\"%s\"", value)
+                         : snprintf(json_value, sizeof(json_value), "%s", value);
+    if (written < 0 || (size_t)written >= sizeof(json_value)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    cJSON *item = cJSON_Parse(json_value);
+    if (!item) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON *changes = cJSON_CreateObject();
+    cJSON_AddItemToObject(changes, key, item);
+    cJSON *errors = cJSON_CreateObject();
+    cJSON *results = cJSON_CreateObject();
+    otInstance *ins = esp_openthread_get_instance();
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    bool ok = update_settings(ins, changes, false, errors, results);
+    esp_openthread_lock_release();
+    cJSON_Delete(changes);
+    if (!ok) {
+        console_print_json(errors);
+        cJSON_Delete(results);
+        return ESP_ERR_INVALID_ARG;
+    }
+    console_print_json(results);
+    cJSON_Delete(errors);
+    return ESP_OK;
+}
+
+esp_err_t esp_br_settings_console_reset(const char *key)
+{
+    if (!key || strlen(key) == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON *changes = cJSON_CreateObject();
+    cJSON_AddNullToObject(changes, key);
+    cJSON *errors = cJSON_CreateObject();
+    cJSON *results = cJSON_CreateObject();
+    otInstance *ins = esp_openthread_get_instance();
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    bool ok = update_settings(ins, changes, false, errors, results);
+    esp_openthread_lock_release();
+    cJSON_Delete(changes);
+    if (!ok) {
+        console_print_json(errors);
+        cJSON_Delete(results);
+        return ESP_ERR_INVALID_ARG;
+    }
+    console_print_json(results);
+    cJSON_Delete(errors);
+    return ESP_OK;
 }

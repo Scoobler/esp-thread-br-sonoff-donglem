@@ -1,0 +1,5 @@
+{
+  "format": "dongle-m-backup",
+  "version": 1,
+  "sections": {"device": {}, "advanced_thread": {"trel.enabled": false}}
+}
