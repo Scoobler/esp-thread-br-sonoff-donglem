@@ -48,19 +48,19 @@ The published GitHub Pages flasher has completed a hardware Upgrade test, in add
 ```bash
 python3 -m esptool --chip esp32 --port /dev/ttyUSB0 erase_flash
 python3 -m esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
-  write_flash 0x0 sonoff-dongle-m-otbr-v2.3.0.bin
+  write_flash 0x0 sonoff-dongle-m-otbr-v2.3.1.bin
 ```
 
 **Settings-preserving upgrade (non-destructive):**
 
 ```bash
 python3 -m esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 \
-  write_flash 0x20000 sonoff-dongle-m-otbr-v2.3.0-upgrade.bin
+  write_flash 0x20000 sonoff-dongle-m-otbr-v2.3.1-upgrade.bin
 ```
 
-The examples use the **v2.3.0 release assets**. Replace `/dev/ttyUSB0` with your serial port (for example, `COM3` on Windows). Never run `erase_flash` for an Upgrade, and never use the full merged image at `0x0` if you intend to preserve NVS. The `--baud 460800` argument here is the ESP32 USB programming speed, **not** the MG24 RCP UART setting.
+The examples use the **v2.3.1 release assets**. Replace `/dev/ttyUSB0` with your serial port (for example, `COM3` on Windows). Never run `erase_flash` for an Upgrade, and never use the full merged image at `0x0` if you intend to preserve NVS. The `--baud 460800` argument here is the ESP32 USB programming speed, **not** the MG24 RCP UART setting.
 
-The USB upgrade has been hardware-tested to preserve Wi-Fi and Thread settings on the reported units. The existing OTA slot selection was retained after writing both application slots; this is not a rollback-enabled update scheme. **Direct upgrading from v2.0.1 to v2.3.0 has passed hardware validation.**
+The USB upgrade has been hardware-tested to preserve Wi-Fi and Thread settings on the reported units. The existing OTA slot selection was retained after writing both application slots; this is not a rollback-enabled update scheme. **Upgrading from v2.3.0 to v2.3.1 passed 9/9 physical acceptance checks, retaining Wi-Fi credentials and the Thread dataset.**
 
 ## GitHub Pages publishing
 
@@ -89,7 +89,7 @@ Pull-request builds generate test firmware artifacts but **do not deploy the pub
 
 ## Additional verification
 
-- **Passed:** the publicly hosted v2.3.0 Web Flasher selected a published Upgrade image, flashed the ESP32 and completed the update on physical hardware.
+- **Passed:** the publicly hosted Web Flasher selected a published Upgrade image, flashed the ESP32 and completed the update on physical hardware; v2.3.1 upgrade retention was physically validated.
 - **Not yet demonstrated:** rejection of a deliberately corrupted firmware download or manifest checksum before any erase/write. This should be tested in an isolated development environment, without risking a working device.
 
 Firmware changes still require the project's usual hardware-validation process. Website and documentation updates do not require changing the published v2.3.0 firmware assets.

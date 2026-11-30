@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-11-30
+
 ### Added
 
 - **Dongle-M device settings:** a `dongle` console command sets the network
@@ -57,6 +59,14 @@ and this project uses [Semantic Versioning](https://semver.org/).
   `main` alongside unmodified firmware and checksums from the specified release.
 - Update README and technical guidance to describe the published v2.3.0 release
   rather than the previous prerelease state.
+
+### Validation (2026-11-30)
+
+- **HARDWARE PASS — 45/45 checks passed.** The original hardware acceptance
+  matrix passed 36/36 checks, followed by 9/9 successful published-v2.3.0 to
+  v2.3.1 RC1 Upgrade checks. Wi-Fi credentials and the Thread dataset were
+  retained; Home Assistant discovery, Matter operation, dongle console
+  commands, and reboot operation were confirmed.
 
 
 ## [2.3.0] - 2026-11-25

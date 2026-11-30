@@ -32,10 +32,10 @@ This project provides a practical, self-contained OTBR solution with:
 
 **[View the latest published GitHub Release](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases/latest)**
 
-The published **v2.3.0** release includes two ESP32 firmware files:
+The published **v2.3.1** release includes two ESP32 firmware files:
 
-- `sonoff-dongle-m-otbr-v2.3.0.bin` — full merged firmware, written at `0x0` for Fresh installation (with full-chip erase).
-- `sonoff-dongle-m-otbr-v2.3.0-upgrade.bin` — settings-preserving Upgrade image, written at `0x20000` **only for compatible existing installations of this project's firmware**.
+- `sonoff-dongle-m-otbr-v2.3.1.bin` — full merged firmware, written at `0x0` for Fresh installation (with full-chip erase).
+- `sonoff-dongle-m-otbr-v2.3.1-upgrade.bin` — settings-preserving Upgrade image, written at `0x20000` **only for compatible existing installations of this project's firmware**.
 
 Both files include matching SHA-256 checksums. Neither image updates the MG24 OpenThread RCP.
 
@@ -196,7 +196,7 @@ Back up an existing [Thread dataset](#dataset-backup--upgrade-notes) before flas
 
 The [official Sonoff Dongle Flasher](https://dongle.sonoff.tech/sonoff-dongle-flasher/) can flash this project's **full merged ESP32 image** as an alternative installation or recovery method.
 
-1. From [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases/latest), download the **full** firmware file, for example `sonoff-dongle-m-otbr-v2.3.0.bin`.
+1. From [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases/latest), download the **full** firmware file, for example `sonoff-dongle-m-otbr-v2.3.1.bin`.
 2. Connect the Dongle-M via USB-C, open the Sonoff Dongle Flasher, select the serial port and choose **Customize**.
 3. Select the full `.bin` file and flash it. Treat this as a fresh installation: **saved Wi-Fi and Thread settings may be overwritten**.
 
@@ -212,13 +212,13 @@ For command-line flashing, install [Espressif's esptool](https://github.com/espr
 
 ```powershell
 py -m esptool --chip esp32 --port COM3 erase_flash
-py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x0 sonoff-dongle-m-otbr-v2.3.0.bin
+py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x0 sonoff-dongle-m-otbr-v2.3.1.bin
 ```
 
 **Upgrade — preserves settings on compatible existing installations:**
 
 ```powershell
-py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x20000 sonoff-dongle-m-otbr-v2.3.0-upgrade.bin
+py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x20000 sonoff-dongle-m-otbr-v2.3.1-upgrade.bin
 ```
 
 On Linux/macOS, use `python3 -m esptool` instead of `py -m esptool`, and use the appropriate serial port (for example `/dev/ttyUSB0`). The command-line `--baud 460800` is the **ESP32 USB flashing speed**, not the MG24 RCP's normal UART rate.
@@ -366,7 +366,7 @@ the attempted rates and the detection result.
 
 Once the Dongle-M is connected to Ethernet or Wi-Fi, open its IP address in a browser.
 
-**v2.3.0 uses Espressif's upstream Web UI**, rather than the custom interface from the project's early proof-of-concept versions. Its pages provide:
+**v2.3.1 uses Espressif's upstream Web UI**, rather than the custom interface from the project's early proof-of-concept versions. Its pages provide:
 
 - **Dashboard:** Thread role, channel, network identifiers, IPv6 addresses and system information.
 - **Management → Network:** scan for nearby Thread networks or form a new network.
@@ -499,7 +499,7 @@ The onboard RGB LED is active-high PWM controlled.
 | Reset (active low) | GPIO15 |
 | Bootloader selection | GPIO12 |
 
-These GPIO assignments are defined in the board configuration, but **v2.3.0 does not use GPIO15 to automatically reset a failed MG24**. Espressif has a GPIO reset handler in the codebase, but it is registered only when automatic RCP updating is enabled; the Dongle-M release deliberately disables that feature.
+These GPIO assignments are defined in the board configuration, but **v2.3.1 does not use GPIO15 to automatically reset a failed MG24**. Espressif has a GPIO reset handler in the codebase, but it is registered only when automatic RCP updating is enabled; the Dongle-M release deliberately disables that feature.
 
 OpenThread can also request an **RCP software reset over the Spinel/UART connection**. That is different from physically pulsing the MG24 reset pin and may not recover an unresponsive RCP. Automatic MG24 firmware flashing is not supported.
 
@@ -610,13 +610,13 @@ sonoff-dongle-m-otbr-ci-upgrade.bin.sha256
 
 Tagged releases use the tag name in the output filename.
 
-For example, the published `v2.3.0` release contains:
+For example, the published `v2.3.1` release contains:
 
 ```text
-sonoff-dongle-m-otbr-v2.3.0.bin
-sonoff-dongle-m-otbr-v2.3.0.bin.sha256
-sonoff-dongle-m-otbr-v2.3.0-upgrade.bin
-sonoff-dongle-m-otbr-v2.3.0-upgrade.bin.sha256
+sonoff-dongle-m-otbr-v2.3.1.bin
+sonoff-dongle-m-otbr-v2.3.1.bin.sha256
+sonoff-dongle-m-otbr-v2.3.1-upgrade.bin
+sonoff-dongle-m-otbr-v2.3.1-upgrade.bin.sha256
 ```
 
 The same files are attached automatically to the corresponding GitHub Release.
