@@ -35,6 +35,24 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### v2.4.0 RC5 local candidate
+
+- Removed the unreliable Dataset Copy action and all clipboard access. **Get Dataset**, Reveal/Hide,
+  and manual selection/copy of the revealed read-only field remain available.
+- Corrected the portable browser-test bundle’s hyphenated `/br/backup-crypto.js` filename and the
+  export-retry dialog mock’s non-input elements.
+- Added the read-only **Network Interfaces** section to the bottom of the Radio page. It obtains
+  interface names, IPv4, and assigned IPv6 addresses (including link-local and ULA) from the
+  lightweight `/br/netif` endpoint on page load and the existing manual Refresh only.
+- RC4 hardware testing passed fresh install, backup restoration, 115200 and 460800 RCP baud rates,
+  new Matter commissioning, and multi-router TREL traffic. Dataset Copy was the sole failed
+  functional check and is removed in RC5; stability soak remains in progress.
+- Keeps [Issue #30](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/30) open for
+  planned v3 USB-flasher backup/restore work. [PR #31](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/pull/31)
+  remains integrated with its contributor history intact.
+
+Contributed by Igor Sweet and @mRgAmEwAtCh.
+
 ### v2.4.0 RC4 local candidate
 
 - Corrected browser encryption module URLs: `/br/backup-crypto.js` now resolves

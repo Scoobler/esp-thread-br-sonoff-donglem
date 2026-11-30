@@ -41,12 +41,12 @@ Both files include matching SHA-256 checksums. Neither image updates the MG24 Op
 
 Previous versions, including v2.2.0, remain available under [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases).
 
-### v2.4.0 RC4 status
+### v2.4.0 RC5 status
 
-The local v2.4.0 RC4 candidate corrects browser encryption-module routing, makes Active Dataset
-retrieval explicitly masked until Reveal, and improves backup retry behavior. It retains the
-four-section backup and restore design. It is not a published release and remains subject
-to physical Dongle-M validation. Do not treat a successful build as a hardware pass.
+The local v2.4.0 RC5 candidate removes the unreliable Dataset Copy action while retaining manual
+selection and copy from the revealed read-only field. It also adds a read-only Network Interfaces
+view to the Radio page. It is not a published release and remains subject to physical Dongle-M
+validation. Do not treat a successful build as a hardware pass.
 
 ---
 
@@ -420,7 +420,8 @@ Builds from the current source add three things to the Web UI and a REST API bel
 - **Management → Settings:** persistent overrides, stored in NVS, for MAC frame retries, TREL, Thread router/leader tuning, border routing (RIO and route preference, DHCPv6-PD, NAT64), the Backbone Router and log levels, plus Wi-Fi SSID/password configuration using the existing Wi-Fi namespace. Changes are applied immediately unless marked as needing a restart; Wi-Fi changes apply after reboot. Settings survive reboots and settings-preserving upgrades; a fresh installation resets them.
 - **Radio:** link quality per neighbor (RSSI, link quality, frame and message error rates), router and child tables, MAC and MLE counters, CCA failure rate, TREL peers and border-routing prefixes.
 - **Backup & Restore** (on the Settings page): select any combination of the four complete sections—Device settings, Wi-Fi configuration, Active Thread Dataset, and Advanced Thread settings. Missing settings inside selected Device or Advanced sections reset to current firmware defaults; absent and unselected sections remain unchanged. Individual settings are still editable/resettable through Settings and serial, but are not backup-restore selection units. Encrypted sensitive exports are recommended; unencrypted export requires an explicit acknowledgement.
-- **Active Thread Dataset**: network identifiers are visible without retrieving the complete dataset. Reveal/copy and replacement actions retrieve or submit the complete TLV value only after an explicit user action, using masked controls and a custom confirmation.
+- **Active Thread Dataset**: network identifiers are visible without retrieving the complete dataset. Get Dataset and replacement retrieve or submit the complete TLV value only after an explicit user action. A retrieved read-only value stays masked until Reveal and may then be selected and copied manually.
+- **Network Interfaces** (at the bottom of the Radio page): the current interface names, IPv4 addresses and assigned IPv6 addresses, including link-local and ULA addresses. It is retrieved on page load and with the existing Refresh button; automatic radio polling does not refresh it.
 
 **TREL** (Thread Radio Encapsulation Link) is built in and enabled by default. Border routers on the same LAN then also exchange Thread frames over Ethernet/Wi-Fi, so the mesh stays connected even when they cannot hear each other over the radio. Other border routers need TREL as well for this to help.
 

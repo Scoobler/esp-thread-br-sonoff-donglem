@@ -6,7 +6,7 @@ to the border router web server. It registers its routes through
 `esp_br_web_register_extension()`, ahead of the static-file catch-all, and serves two
 embedded pages: `/settings.html` and `/radio.html`.
 
-Status: v2.4.0 RC4 local candidate. PR #31 was integrated without squashing its contributor commits;
+Status: v2.4.0 RC5 local candidate. PR #31 was integrated without squashing its contributor commits;
 the correction candidate still requires maintainer hardware acceptance.
 
 Like the rest of the Web UI, these endpoints have no authentication. Sensitive dataset export is
@@ -111,6 +111,14 @@ SRP server).
 RSSI values are `null` until OpenThread has a measurement. The device's own entry in `routers`
 has `"self": true`; its link fields carry no meaning.
 
+### `GET /br/netif`
+
+Read-only lwIP interface snapshot with each interface name, its IPv4 address (when assigned),
+and every assigned unicast IPv6 address, including link-local and ULA addresses. The Radio page
+loads this separately on page load and when its existing **Refresh** button is used; automatic
+status polling does not request this endpoint. It uses the same direct lwIP enumeration as
+`ot ip print` and does not execute or parse console output.
+
 ### `POST /br/status/counters/reset`
 
 Resets MAC, MLE and TREL counters.
@@ -180,8 +188,8 @@ settings persistence likewise attempt rollback and report partial failures. The 
 ### Active Dataset controls
 
 The Settings page uses `/br/dataset` for non-sensitive network metadata and only retrieves the complete
-TLV value for an explicit **Get Dataset**, copy or backup action. A retrieved value remains masked until
-the user selects Reveal, and can then be hidden again. `POST /br/dataset` uses the same complete-TLV
+TLV value for an explicit **Get Dataset** or backup action. A retrieved read-only value remains masked until
+the user selects Reveal, can then be selected and copied manually, and can be hidden again. `POST /br/dataset` uses the same complete-TLV
 validation and stop/write/restart recovery helper as serial dataset replacement. New sensitive responses
 use `Cache-Control: no-store`; the browser encryption entry module is served at `/br/backup-crypto.js` and
 its Noble dependencies resolve to `/crypto/...` extension assets before SPIFFS routing. The existing upstream
