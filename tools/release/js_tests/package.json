@@ -1,0 +1,6 @@
+{
+  "name": "dongle-m-backup-js-tests",
+  "private": true,
+  "type": "module",
+  "description": "Self-contained Node.js regression tests for Dongle-M browser backup encryption"
+}

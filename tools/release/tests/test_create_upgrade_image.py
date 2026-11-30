@@ -63,6 +63,35 @@ class UpgradeImageTests(unittest.TestCase):
         self.assertEqual(data[0x100:0x110], b"\xff" * 16)
         self.assertTrue(output.with_name("upgrade.bin.sha256").is_file())
 
+    def test_upgrade_image_is_not_a_flash_at_zero_merged_image(self):
+        """Regression guard for release asset naming: Upgrade is relative to APP0."""
+        import subprocess
+        import sys
+        output = self.root / "upgrade.bin"
+        subprocess.run([sys.executable, str(ROOT / "tools/release/create_upgrade_image.py"),
+                        str(self.build), "--output", str(output)], check=True)
+        upgrade = output.read_bytes()
+
+        # A Fresh image contains content beginning below APP0 (bootloader,
+        # partition table and OTA metadata). It cannot be distributed as the
+        # settings-preserving Upgrade asset written at APP0.
+        fresh = bytearray(b"\xff" * (UPGRADE.WEB + len(b"WEBTEST")))
+        fresh[0x1000:0x1000 + 4] = b"BOOT"
+        fresh[UPGRADE.APP0:UPGRADE.APP0 + 8] = b"\xe9APPTEST"
+        fresh[UPGRADE.WEB:UPGRADE.WEB + 7] = b"WEBTEST"
+        self.assertNotEqual(upgrade, bytes(fresh))
+        self.assertEqual(len(upgrade), UPGRADE.WEB - UPGRADE.APP0 + len(b"WEBTEST"))
+        self.assertEqual(upgrade[UPGRADE.APP1 - UPGRADE.APP0:
+                                 UPGRADE.APP1 - UPGRADE.APP0 + 8], b"\xe9APPTEST")
+
+    def test_ci_uses_the_dedicated_upgrade_packager(self):
+        workflow = (ROOT / ".github" / "workflows" / "build_dongle_m.yml").read_text(encoding="utf-8")
+        start = workflow.index("Create persistent-settings-preserving USB upgrade image")
+        end = workflow.index("Show firmware checksums", start)
+        upgrade_step = workflow[start:end]
+        self.assertIn("create_upgrade_image.py", upgrade_step)
+        self.assertNotIn("merge_dongle_m_image.py", upgrade_step)
+
 
 if __name__ == "__main__":
     unittest.main()

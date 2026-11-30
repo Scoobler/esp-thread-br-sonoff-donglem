@@ -77,6 +77,14 @@ jobs:
           set -euo pipefail
           python3 -m unittest discover -s tools/release/tests -p 'test_*.py' -v
 
+      - name: Validate browser backup JavaScript
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/release/package_js_tests.py \
+            --output /tmp/dongle-m-backup-js-tests
+          node --test /tmp/dongle-m-backup-js-tests/backup_crypto.test.mjs
+
       - name: Build Dongle-M firmware
         shell: bash
         run: |

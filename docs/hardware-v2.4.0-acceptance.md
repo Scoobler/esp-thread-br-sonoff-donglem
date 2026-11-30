@@ -9,16 +9,18 @@ explicitly reports `HARDWARE PASS`.
 - Project source: `34723a6` (`fix: declare json dependency for device backup callbacks`)
 - Upstream baseline: `847d04f9211d37f082d660fa1f54944d496fca16`
 - ESP-IDF: v5.5.6
-- Image: `sonoff-dongle-m-otbr-v2.4.0-rc1.bin`
-- Flash offset: `0x0`
-- Image SHA-256: `c8d4c6d775ebb8f71fa59de09b8eed0dc6e72aec316e3b155e9548c9992f6d3f`
+- Fresh image: `sonoff-dongle-m-otbr-v2.4.0-rc1.bin`, flash at `0x0`,
+  6,946,816 bytes, SHA-256 `c8d4c6d775ebb8f71fa59de09b8eed0dc6e72aec316e3b155e9548c9992f6d3f`
+- Upgrade image: `sonoff-dongle-m-otbr-v2.4.0-rc1-upgrade.bin`, flash at
+  `0x20000` only, 6,815,744 bytes, SHA-256
+  `1989d2aa72189c642b19d9749819b948f25ad8834a4b563363fe1084decc3c15`
 
 ## Matrix
 
 | Area | Acceptance evidence |
 | --- | --- |
 | Fresh installation | Flash the merged image at `0x0` after a deliberate erase; provision the network and create/restore a Thread dataset without relying on old NVS. |
-| Upgrade from v2.3.1 | Apply the settings-preserving upgrade image; verify old backbone mode, hostname, Wi-Fi credentials, dataset, and Web UI access remain available. |
+| Upgrade from v2.3.1 | Write only the settings-preserving Upgrade image at `0x20000` without erase; verify old backbone mode, hostname, Wi-Fi credentials, dataset, and Web UI access remain available. Never use the Fresh image for this check. |
 | Boot and recovery | Cold boot, reboot, power interruption, and OTA-style boot selection complete without a boot loop. |
 | MG24 RCP | Stock RCP at 115200 connects; supported newer RCP at 460800 connects; Spinel remains stable and radio diagnostics are normal. |
 | Thread network | A new dataset can form/attach; an existing dataset restores after reboot; child/router operation remains usable. |

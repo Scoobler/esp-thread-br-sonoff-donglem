@@ -32,6 +32,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Integrated PR #31 into the v2.3.1 baseline with contributor history preserved.
+- Corrected the local v2.4.0 RC1 packaging split: the Fresh merged image is
+  written at `0x0`, while the distinct settings-preserving Upgrade image is
+  written at `0x20000` and carries both OTA slots plus Web UI storage.
 - Unified the advanced settings table across the WebUI REST API and the serial
   `dongle get/set/reset` commands, with validate-before-mutate updates.
 - Replaced the legacy backup export shape with portable `dongle-m-backup` v1
@@ -48,6 +51,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Upgrade-packager regression coverage verifies the dedicated CI packaging
+  path and rejects treating a Fresh merged image as an Upgrade artifact. Added
+  a transfer-ready, dependency-free Node.js backup crypto test bundle for
+  execution on Windows; its results are pending execution there.
 - Persistent border router settings (`esp_br_settings` component), enabled for
   the Dongle-M build: MAC frame
   retries, TREL, Thread router/leader tuning, border routing (RIO and route
