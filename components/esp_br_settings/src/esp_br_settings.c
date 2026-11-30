@@ -52,8 +52,8 @@
 #define TAG "br_settings"
 #define NVS_NAMESPACE "br_settings"
 #define MAX_BODY_LEN 4096
-#define WIFI_SSID_MAX_LEN 32
-#define WIFI_PASSWORD_MAX_LEN 64
+#define WIFI_SSID_MAX_LEN 31
+#define WIFI_PASSWORD_MAX_LEN 63
 #define BACKUP_FORMAT "dongle-m-backup"
 #define BACKUP_VERSION 1
 #define JSON_CONTENT_TYPE "application/json"
@@ -1094,7 +1094,7 @@ static esp_err_t wifi_post_handler(httpd_req_t *req)
     }
     if (ssid_item && (strlen(ssid_item->valuestring) == 0 || strlen(ssid_item->valuestring) > WIFI_SSID_MAX_LEN)) {
         cJSON_Delete(request);
-        return send_error(req, "400 Bad Request", "Wi-Fi SSID must be 1-32 characters", NULL);
+        return send_error(req, "400 Bad Request", "Wi-Fi SSID must be 1-31 characters", NULL);
     }
     if (password_item && strlen(password_item->valuestring) > WIFI_PASSWORD_MAX_LEN) {
         cJSON_Delete(request);
