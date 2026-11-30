@@ -6,7 +6,7 @@ explicitly reports `HARDWARE PASS`.
 
 ## Candidate
 
-- Project source: <final local commit> (v2.4.0 RC2 independent-review corrections)
+- Project source: `c0e6609` (v2.4.0 RC2 firmware candidate corrections)
 - Upstream baseline: `847d04f9211d37f082d660fa1f54944d496fca16`
 - ESP-IDF: v5.5.6
 - Fresh image: `sonoff-dongle-m-otbr-v2.4.0-rc2.bin`, flash at `0x0`,
