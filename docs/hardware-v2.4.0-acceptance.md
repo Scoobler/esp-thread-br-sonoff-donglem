@@ -1,4 +1,4 @@
-# v2.4.0 RC4 candidate hardware acceptance
+# v2.4.0 RC5 candidate hardware acceptance
 
 This is the hardware-validation matrix for the local v2.4.0 candidate. It is
 not a release approval record. Promotion remains blocked until the user
@@ -6,17 +6,19 @@ explicitly reports `HARDWARE PASS`.
 
 ## Candidate
 
-- Project source: `17b948a03f56bf94867171d03b9a97af5d0260d3` (v2.4.0 RC4
-  firmware-relevant candidate source)
+- Firmware-relevant source: `3b55c7983bfad1e23aa7fbe31456be0a0ff043a8` (RC5 implementation);
+  candidate documentation source: `3f7a1d1c1517865436bd7c74cc64268d32cb2997`
 - Upstream baseline: `847d04f9211d37f082d660fa1f54944d496fca16`
 - ESP-IDF: v5.5.6
-- Fresh image: `sonoff-dongle-m-otbr-v2.4.0-rc4.bin`, flash at `0x0`,
-  6,946,816 bytes, SHA-256 `1f1080ab48e49d7bf76145bbac706316b7c0dadab040303fa2a99db2d8dc869c`
-- Upgrade image: `sonoff-dongle-m-otbr-v2.4.0-rc4-upgrade.bin`, flash at
+- Fresh image: `sonoff-dongle-m-otbr-v2.4.0-rc5.bin`, flash at `0x0`,
+  6,946,816 bytes, SHA-256 `14089a387f42fbc17330c513ba5c9ee13a4a301cf7ddab6e019474156833e0fc`
+- Upgrade image: `sonoff-dongle-m-otbr-v2.4.0-rc5-upgrade.bin`, flash at
   `0x20000` only, 6,815,744 bytes, SHA-256
-  `033087933e99b1302f85284a97b5b98a51a3cb79a3c5dd2d5f35ac065634a6bc`
-- Portable JavaScript test ZIP: `dongle-m-backup-js-tests.zip`, 81,431 bytes,
-  SHA-256 `67c9b357a48d8945bf268472a36767d1f95742bdac1ddd6db9fb1eee8fa60fec`
+  `90a5677cf4159c93bd437260b6c54ca6f0a4eb0472cf2d24005af0c2cb5c2a63`
+- Portable JavaScript test ZIP: `dongle-m-backup-js-tests.zip`, 81,363 bytes,
+  SHA-256 `207b41cb36676079b62164defa324dc5704d49ca7418fd7d12b8c111b6f40fc4`
+- Build metadata: ESP-IDF project version `v2.3.1-29-g3f7a1d1`; this is a clean
+  candidate-branch describe value and becomes `v2.4.0` when this exact source is tagged.
 
 ## Matrix
 
@@ -42,10 +44,17 @@ explicitly reports `HARDWARE PASS`.
 | Matter operation | Existing Matter devices remain usable and a new Matter device can be commissioned. |
 | Backup/restore | Settings-only, Wi-Fi-only, dataset-only and complete exports restore selectively; encrypted and plaintext flows work; legacy/incomplete imports, cross-device restore, wrong passwords, corrupted files, and excluded TX power/CCA are handled safely. |
 | RC3 hardware pass scope | Upgrade, boot, connectivity, serial commands, backbone, hostname, radio diagnostics, TREL controls and serial dataset validation passed during RC3 testing. This is not an RC4 `HARDWARE PASS`. |
-| RC4 targeted retest | Encrypt/decrypt uses every `/crypto/` module successfully; Get Dataset stays masked until Reveal/Hide; all four default export sections, both password fields, repeated export after failure, and status cleanup work as expected. |
+| RC4 result and RC5 scope | RC4 passed fresh install, backup restoration, both supported RCP baud rates, new Matter commissioning and multi-router TREL traffic. Dataset Copy was the sole failed functional check; RC5 removes it, corrects the JavaScript harness, and adds read-only Network Interfaces. Stability soak remains in progress. |
 | Backup/restore corrections | Ordinary export contains no sensitive placeholders; selected sections alone are fetched; Web UI uses custom dialogs, masked passwords, explicit plaintext acknowledgement and clear unavailable-section messages. |
 | Validation and rollback | Malformed/unsupported/unknown inputs are rejected before mutation; failed settings, device, Wi-Fi and dataset writes attempt rollback and report partial failure. |
 | Persistence and soak | Reboot/power-cycle persistence, partition/connectivity behavior, and a longer multi-border-router soak remain stable. |
+
+## RC5 software validation
+
+- ESP-IDF v5.5.6 build completed successfully; the `/br/netif` endpoint, Radio page, and Settings page linked into the candidate.
+- Python backup-contract and upgrade-image regressions: 21 passed.
+- The portable JavaScript ZIP contains the corrected hyphenated module path and retry-dialog mocks. Node.js is not installed in this environment, so execution of that ZIP remains a host-runtime check.
+- The release remains blocked pending the explicit `HARDWARE PASS`; no merge, tag, push, or publication is authorized.
 
 ## Rollback
 
