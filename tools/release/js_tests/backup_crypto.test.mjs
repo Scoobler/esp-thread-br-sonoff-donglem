@@ -49,25 +49,31 @@ function base64(value) {
 
 function restoreHarness(backup, decrypt = async () => ({})) {
   const html = readFileSync(new URL('./bundle/settings.html', import.meta.url), 'utf8');
-  const controls = Object.fromEntries(
-    ['restoreDevice', 'restoreDataset', 'restoreWifi', 'restoreSettings', 'restoreStatus']
-      .map((id) => [id, { disabled: false, checked: false, textContent: '' }]),
-  );
+  const controls = Object.fromEntries([
+    'restoreDevice', 'restoreDataset', 'restoreWifi', 'restoreSettings', 'restoreStatus', 'restoreFile',
+    'restoreChoices', 'restoreDatasetChoice', 'restoreWifiChoice', 'restoreSettingsChoice',
+    'restoreSettingList', 'restoreBtn', 'modal', 'modalTitle', 'modalBody', 'modalConfirm', 'modalCancel',
+    'restorePassword',
+  ].map((id) => [id, {
+    disabled: false, checked: false, textContent: '', value: '', innerHTML: '', files: [],
+    classList: { add() {}, remove() {}, toggle() {} }, focus() {},
+    addEventListener() {}, set onclick(value) { this._onclick = value; }, get onclick() { return this._onclick; },
+  }]));
+  controls.restorePassword.value = 'test-password';
+  controls.restoreFile.files = [{ size: JSON.stringify(backup).length, text: async () => JSON.stringify(backup) }];
   const source = html.slice(
-    html.indexOf('function setRestoreAvailability'),
+    html.indexOf('function openModal'),
     html.indexOf('function restoreBackup'),
   );
   const context = {
     JSON,
-    document: { getElementById: (id) => id === 'restoreFile'
-      ? { files: [{ size: JSON.stringify(backup).length, text: async () => JSON.stringify(backup) }] }
-      : controls[id] },
+    document: { getElementById: (id) => controls[id], querySelectorAll: () => [] },
     window: { DongleBackupCrypto: { decryptCredentials: decrypt } },
-    prompt: () => 'test-password',
     showToast: () => {},
+    escapeHtml: (value) => String(value),
   };
   vm.createContext(context);
-  vm.runInContext(`var inspectedBackup = null;\n${source}`, context);
+  vm.runInContext(`var inspectedBackup = null, restoreInspectionToken = 0, modalPreviousFocus = null;\n${source}`, context);
   return { context, controls };
 }
 
@@ -159,9 +165,21 @@ test('production Settings-page parser rejects unsupported backup versions and me
   const encrypted = restoreHarness({
     format: 'dongle-m-backup', version: 1, sections: {}, encrypted_credentials: { any: 'envelope' },
   }, async () => ({ dataset: '010203', wifi: { ssid: 'restored', password: 'secret' } }));
-  await encrypted.context.inspectBackup();
+  const inspect = encrypted.context.inspectBackup();
+  encrypted.controls.modalConfirm.onclick();
+  await inspect;
   assert.equal(encrypted.controls.restoreDataset.disabled, false);
   assert.equal(encrypted.controls.restoreWifi.disabled, false);
+});
+
+test('production Settings page keeps unavailable sections disabled and has no native dialogs', () => {
+  const html = readFileSync(new URL('./bundle/settings.html', import.meta.url), 'utf8');
+  assert.match(html, /id="restoreBtn"[^>]*hidden/);
+  assert.match(html, /Not included/);
+  assert.doesNotMatch(html, /\b(?:alert|confirm|prompt)\s*\(/);
+  assert.match(html, /fetchBackup\(selection, encrypt, password\)/);
+  assert.match(html, /encrypted_credentials = await window\.DongleBackupCrypto\.encryptCredentials/);
+  assert.match(html, /cache: 'no-store'/);
 });
 
 test('reports encryption and decryption duration', async (t) => {

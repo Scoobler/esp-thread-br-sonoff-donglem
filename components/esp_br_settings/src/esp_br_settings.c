@@ -409,6 +409,8 @@ static otError s_apply_error[NUM_SETTINGS];
 static bool s_booted;
 static esp_br_settings_device_backup_fn s_device_backup;
 static esp_br_settings_device_restore_fn s_device_restore;
+static esp_br_settings_device_describe_fn s_device_describe;
+static esp_br_settings_device_update_fn s_device_update;
 
 /*-----------------------------------------------------------------------------------------------
  Settings core
@@ -592,8 +594,9 @@ static cJSON *settings_to_json(otInstance *ins)
             }
         }
         cJSON_AddBoolToObject(item, "requires_restart", def->requires_restart);
-        cJSON_AddItemToObject(item, "value",
-                              def->get(ins, &current) == OT_ERROR_NONE ? value_to_json(def, current) : cJSON_CreateNull());
+        cJSON_AddItemToObject(item, "value", ins && def->get(ins, &current) == OT_ERROR_NONE
+                                                     ? value_to_json(def, current)
+                                                     : cJSON_CreateNull());
         cJSON_AddItemToObject(item, "configured",
                               s_has_override[i] ? value_to_json(def, s_override[i]) : cJSON_CreateNull());
         cJSON_AddItemToObject(item, "default",
@@ -605,6 +608,16 @@ static cJSON *settings_to_json(otInstance *ins)
                                                        : cJSON_CreateString(otThreadErrorToString(s_apply_error[i])));
         cJSON_AddItemToArray(array, item);
     }
+    if (s_device_describe) {
+        cJSON *device = cJSON_CreateArray();
+        if (device && s_device_describe(device) == ESP_OK) {
+            cJSON *item;
+            cJSON_ArrayForEach(item, device) {
+                cJSON_AddItemToArray(array, cJSON_Duplicate(item, true));
+            }
+        }
+        cJSON_Delete(device);
+    }
     return array;
 }
 
@@ -613,7 +626,8 @@ static cJSON *settings_to_json(otInstance *ins)
  * listed is reset to its default. Invalid input is rejected before anything is changed.
  * Caller holds the OpenThread lock.
  */
-static bool update_settings(otInstance *ins, const cJSON *changes, bool replace, cJSON *errors, cJSON *results)
+static bool update_settings(otInstance *ins, const cJSON *changes, bool replace, cJSON *errors, cJSON *results,
+                            bool apply)
 {
     int32_t values[NUM_SETTINGS];
     bool present[NUM_SETTINGS] = {false};
@@ -642,7 +656,20 @@ static bool update_settings(otInstance *ins, const cJSON *changes, bool replace,
         return false;
     }
 
+    if (!ins && cJSON_GetArraySize(changes) > 0) {
+        cJSON_AddStringToObject(errors, "settings", "OpenThread is not initialized");
+        return false;
+    }
+    if (!apply) {
+        return true;
+    }
+
     bool operation_ok = true;
+    bool changed[NUM_SETTINGS] = {false};
+    bool old_has[NUM_SETTINGS];
+    int32_t old_values[NUM_SETTINGS];
+    memcpy(old_has, s_has_override, sizeof(old_has));
+    memcpy(old_values, s_override, sizeof(old_values));
     for (size_t i = 0; i < NUM_SETTINGS; i++) {
         if (!present[i] && !(replace && s_has_override[i])) {
             continue;
@@ -664,9 +691,12 @@ static bool update_settings(otInstance *ins, const cJSON *changes, bool replace,
             result = esp_err_to_name(err);
             cJSON_AddStringToObject(errors, s_settings[i].key, result);
             operation_ok = false;
+            changed[i] = false;
         } else if (s_settings[i].requires_restart || !s_booted) {
             result = "restart_required";
+            changed[i] = true;
         } else {
+            changed[i] = true;
             otError apply_error = apply_setting(ins, i, false);
             result = apply_error == OT_ERROR_NONE ? "applied" : "apply_failed";
             if (apply_error != OT_ERROR_NONE) {
@@ -675,6 +705,24 @@ static bool update_settings(otInstance *ins, const cJSON *changes, bool replace,
             }
         }
         cJSON_AddStringToObject(results, s_settings[i].key, result);
+    }
+    if (!operation_ok) {
+        /* Roll back every setting changed by this request, including persisted values. */
+        for (size_t i = NUM_SETTINGS; i-- > 0;) {
+            if (!changed[i]) {
+                continue;
+            }
+            s_has_override[i] = old_has[i];
+            s_override[i] = old_values[i];
+            if (persist_setting(i) != ESP_OK) {
+                cJSON_AddStringToObject(errors, s_settings[i].key, "rollback_persistence_failed");
+            }
+            if (!s_settings[i].requires_restart && s_booted) {
+                if (apply_setting(ins, i, false) != OT_ERROR_NONE) {
+                    cJSON_AddStringToObject(errors, s_settings[i].key, "rollback_application_failed");
+                }
+            }
+        }
     }
     return operation_ok;
 }
@@ -1181,7 +1229,8 @@ static bool hex_to_dataset(const char *hex, otOperationalDatasetTlvs *tlvs)
 }
 
 /* Caller holds the OpenThread lock. */
-static cJSON *create_backup(otInstance *ins, bool include_dataset, bool include_wifi)
+static cJSON *create_backup(otInstance *ins, bool include_device, bool include_settings, bool include_dataset,
+                            bool include_wifi)
 {
     cJSON *backup = cJSON_CreateObject();
     const esp_app_desc_t *app = esp_app_get_description();
@@ -1195,21 +1244,30 @@ static cJSON *create_backup(otInstance *ins, bool include_dataset, bool include_
     cJSON_AddStringToObject(firmware, "idf", app->idf_ver);
     cJSON *sections = cJSON_AddObjectToObject(backup, "sections");
     /* Board-owned settings remain in their existing namespace, but participate through callbacks. */
-    cJSON *device = cJSON_AddObjectToObject(sections, "device");
-    if (s_device_backup && s_device_backup(device) != ESP_OK) {
-        cJSON_AddStringToObject(device, "warning", "device settings unavailable");
+    if (include_device) {
+        cJSON *device = cJSON_AddObjectToObject(sections, "device");
+        if (!s_device_backup || s_device_backup(device) != ESP_OK) {
+            cJSON_AddStringToObject(device, "warning", "device settings unavailable");
+        }
     }
-    cJSON *settings = cJSON_AddObjectToObject(sections, "advanced_thread");
-    for (size_t i = 0; i < NUM_SETTINGS; i++) {
-        if (s_has_override[i]) {
-            cJSON_AddItemToObject(settings, s_settings[i].key, value_to_json(&s_settings[i], s_override[i]));
+    if (include_settings) {
+        cJSON *settings = cJSON_CreateObject();
+        for (size_t i = 0; i < NUM_SETTINGS; i++) {
+            if (s_has_override[i]) {
+                cJSON_AddItemToObject(settings, s_settings[i].key, value_to_json(&s_settings[i], s_override[i]));
+            }
+        }
+        if (cJSON_GetArraySize(settings) > 0) {
+            cJSON_AddItemToObject(sections, "advanced_thread", settings);
+        } else {
+            cJSON_Delete(settings);
         }
     }
     /* Wi-Fi credentials are returned only for the explicit sensitive export. */
-    cJSON *wifi = cJSON_AddObjectToObject(sections, "wifi");
-    cJSON_AddBoolToObject(wifi, "included", include_wifi);
-    cJSON_AddBoolToObject(wifi, "sensitive", true);
     if (include_wifi) {
+        cJSON *wifi = cJSON_AddObjectToObject(sections, "wifi");
+        cJSON_AddBoolToObject(wifi, "included", true);
+        cJSON_AddBoolToObject(wifi, "sensitive", true);
         char ssid[WIFI_SSID_MAX_LEN + 1] = {0};
         char password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
         if (esp_ot_wifi_config_init() == ESP_OK && esp_ot_wifi_config_get_ssid(ssid) == ESP_OK) {
@@ -1220,11 +1278,15 @@ static cJSON *create_backup(otInstance *ins, bool include_dataset, bool include_
         }
         memset(password, 0, sizeof(password));
     }
-    cJSON *dataset = cJSON_AddObjectToObject(sections, "active_thread_dataset");
-    cJSON_AddBoolToObject(dataset, "included", include_dataset);
-    cJSON_AddBoolToObject(dataset, "sensitive", true);
-    if (include_dataset && otDatasetGetActiveTlvs(ins, &tlvs) == OT_ERROR_NONE) {
-        add_hex(dataset, "tlvs", tlvs.mTlvs, tlvs.mLength);
+    if (include_dataset) {
+        cJSON *dataset = cJSON_AddObjectToObject(sections, "active_thread_dataset");
+        cJSON_AddBoolToObject(dataset, "included", true);
+        cJSON_AddBoolToObject(dataset, "sensitive", true);
+        if (otDatasetGetActiveTlvs(ins, &tlvs) == OT_ERROR_NONE) {
+            add_hex(dataset, "tlvs", tlvs.mTlvs, tlvs.mLength);
+        } else {
+            cJSON_AddStringToObject(dataset, "warning", "active dataset unavailable");
+        }
     }
     return backup;
 }
@@ -1233,13 +1295,15 @@ static cJSON *create_backup(otInstance *ins, bool include_dataset, bool include_
 static otError restore_dataset(otInstance *ins, const otOperationalDatasetTlvs *tlvs, const char **result)
 {
     otOperationalDatasetTlvs current;
-    if (otDatasetGetActiveTlvs(ins, &current) == OT_ERROR_NONE && current.mLength == tlvs->mLength &&
+    bool have_current = otDatasetGetActiveTlvs(ins, &current) == OT_ERROR_NONE;
+    if (have_current && current.mLength == tlvs->mLength &&
         memcmp(current.mTlvs, tlvs->mTlvs, tlvs->mLength) == 0) {
         *result = "unchanged";
         return OT_ERROR_NONE;
     }
 
     bool was_running = otThreadGetDeviceRole(ins) != OT_DEVICE_ROLE_DISABLED;
+    bool was_ip6_enabled = otIp6IsEnabled(ins);
     otError error = otThreadSetEnabled(ins, false);
     if (error == OT_ERROR_NONE) {
         error = otDatasetSetActiveTlvs(ins, tlvs);
@@ -1252,7 +1316,23 @@ static otError restore_dataset(otInstance *ins, const otOperationalDatasetTlvs *
             error = otThreadSetEnabled(ins, true);
         }
     }
-    *result = error == OT_ERROR_NONE ? "applied" : otThreadErrorToString(error);
+    if (error != OT_ERROR_NONE && have_current) {
+        otError rollback = otThreadSetEnabled(ins, false);
+        if (rollback == OT_ERROR_NONE) {
+            rollback = otDatasetSetActiveTlvs(ins, &current);
+        }
+        if (rollback == OT_ERROR_NONE && was_ip6_enabled && !otIp6IsEnabled(ins)) {
+            rollback = otIp6SetEnabled(ins, true);
+        } else if (rollback == OT_ERROR_NONE && !was_ip6_enabled && otIp6IsEnabled(ins)) {
+            rollback = otIp6SetEnabled(ins, false);
+        }
+        if (rollback == OT_ERROR_NONE && was_running) {
+            rollback = otThreadSetEnabled(ins, true);
+        }
+        *result = rollback == OT_ERROR_NONE ? "failed_rollback_succeeded" : "failed_rollback_failed";
+    } else {
+        *result = error == OT_ERROR_NONE ? "applied" : otThreadErrorToString(error);
+    }
     return error;
 }
 
@@ -1332,9 +1412,9 @@ static esp_err_t settings_get_handler(httpd_req_t *req)
 {
     otInstance *ins = esp_openthread_get_instance();
     cJSON *result = cJSON_CreateObject();
-    esp_openthread_lock_acquire(portMAX_DELAY);
+    if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
     cJSON_AddItemToObject(result, "settings", settings_to_json(ins));
-    esp_openthread_lock_release();
+    if (ins) esp_openthread_lock_release();
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Settings: Success"));
 }
 
@@ -1347,11 +1427,52 @@ static esp_err_t settings_post_handler(httpd_req_t *req)
     otInstance *ins = esp_openthread_get_instance();
     cJSON *errors = cJSON_CreateObject();
     cJSON *results = cJSON_CreateObject();
+    cJSON *advanced = cJSON_CreateObject();
+    cJSON *device = cJSON_CreateObject();
+    const cJSON *item;
+    cJSON_ArrayForEach(item, request) {
+        if (strncmp(item->string, "device.", 7) == 0) {
+            cJSON_AddItemToObject(device, item->string + 7, cJSON_Duplicate(item, true));
+        } else {
+            cJSON_AddItemToObject(advanced, item->string, cJSON_Duplicate(item, true));
+        }
+    }
 
-    esp_openthread_lock_acquire(portMAX_DELAY);
-    bool ok = update_settings(ins, request, false, errors, results);
-    cJSON *settings = ok ? settings_to_json(ins) : NULL;
-    esp_openthread_lock_release();
+    bool ok = true;
+    if (cJSON_GetArraySize(advanced) > 0) {
+        if (!ins) {
+            cJSON_AddStringToObject(errors, "settings", "OpenThread is unavailable");
+            ok = false;
+        } else {
+            esp_openthread_lock_acquire(portMAX_DELAY);
+            ok = update_settings(ins, advanced, false, errors, results, false);
+            esp_openthread_lock_release();
+        }
+    }
+    if (ok && cJSON_GetArraySize(device) > 0) {
+        ok = s_device_update && s_device_update(device, results, errors, false) == ESP_OK;
+        if (!ok && !s_device_update) {
+            cJSON_AddStringToObject(errors, "device", "device settings are unavailable");
+        }
+    }
+    if (ok) {
+        if (cJSON_GetArraySize(advanced) > 0) {
+            esp_openthread_lock_acquire(portMAX_DELAY);
+            ok = update_settings(ins, advanced, false, errors, results, true);
+            esp_openthread_lock_release();
+        }
+    }
+    if (ok && cJSON_GetArraySize(device) > 0) {
+        ok = s_device_update(device, results, errors, true) == ESP_OK;
+    }
+    cJSON *settings = NULL;
+    if (ok) {
+        if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
+        settings = settings_to_json(ins);
+        if (ins) esp_openthread_lock_release();
+    }
+    cJSON_Delete(advanced);
+    cJSON_Delete(device);
     cJSON_Delete(request);
 
     if (!ok) {
@@ -1394,10 +1515,42 @@ static esp_err_t settings_reset_handler(httpd_req_t *req)
     otInstance *ins = esp_openthread_get_instance();
     cJSON *errors = cJSON_CreateObject();
     cJSON *results = cJSON_CreateObject();
-    esp_openthread_lock_acquire(portMAX_DELAY);
-    bool ok = update_settings(ins, changes, reset_all, errors, results);
-    cJSON *settings = ok ? settings_to_json(ins) : NULL;
-    esp_openthread_lock_release();
+    cJSON *advanced = cJSON_CreateObject();
+    cJSON *device = cJSON_CreateObject();
+    if (reset_all) {
+        cJSON_AddNullToObject(device, "netmode");
+        cJSON_AddNullToObject(device, "hostname");
+    } else {
+        cJSON *item;
+        cJSON_ArrayForEach(item, changes) {
+            if (strncmp(item->string, "device.", 7) == 0)
+                cJSON_AddItemToObject(device, item->string + 7, cJSON_Duplicate(item, true));
+            else cJSON_AddItemToObject(advanced, item->string, cJSON_Duplicate(item, true));
+        }
+    }
+    bool ok = true;
+    if (reset_all || cJSON_GetArraySize(advanced) > 0) {
+        if (!ins) {
+            cJSON_AddStringToObject(errors, "settings", "OpenThread is unavailable");
+            ok = false;
+        } else {
+            esp_openthread_lock_acquire(portMAX_DELAY);
+            ok = update_settings(ins, advanced, reset_all, errors, results, true);
+            esp_openthread_lock_release();
+        }
+    }
+    if (ok && cJSON_GetArraySize(device) > 0) {
+        ok = s_device_update && s_device_update(device, results, errors, false) == ESP_OK;
+        if (ok) ok = s_device_update(device, results, errors, true) == ESP_OK;
+    }
+    cJSON *settings = NULL;
+    if (ok) {
+        if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
+        settings = settings_to_json(ins);
+        if (ins) esp_openthread_lock_release();
+    }
+    cJSON_Delete(advanced);
+    cJSON_Delete(device);
     cJSON_Delete(changes);
 
     if (!ok) {
@@ -1447,11 +1600,13 @@ static esp_err_t backup_get_handler(httpd_req_t *req)
 {
     otInstance *ins = esp_openthread_get_instance();
     char disposition[64];
+    bool include_device = strstr(req->uri, "include=device") != NULL;
+    bool include_settings = strstr(req->uri, "include=settings") != NULL;
     bool include_dataset = strstr(req->uri, "include=dataset") != NULL;
     bool include_wifi = strstr(req->uri, "include=wifi") != NULL;
 
     esp_openthread_lock_acquire(portMAX_DELAY);
-    cJSON *backup = create_backup(ins, include_dataset, include_wifi);
+    cJSON *backup = create_backup(ins, include_device, include_settings, include_dataset, include_wifi);
     otExtAddress ext = *otLinkGetExtendedAddress(ins);
     esp_openthread_lock_release();
 
@@ -1461,171 +1616,184 @@ static esp_err_t backup_get_handler(httpd_req_t *req)
     return send_json(req, "200 OK", backup);
 }
 
+static bool backup_section_included(const cJSON *section, bool default_included)
+{
+    if (!section || !cJSON_IsObject(section)) {
+        return false;
+    }
+    const cJSON *included = cJSON_GetObjectItemCaseSensitive(section, "included");
+    return included ? cJSON_IsBool(included) && cJSON_IsTrue(included) : default_included;
+}
+
+static bool backup_section_flags_valid(const cJSON *section)
+{
+    const cJSON *included = section ? cJSON_GetObjectItemCaseSensitive(section, "included") : NULL;
+    return !included || cJSON_IsBool(included);
+}
+
+static bool restore_option_enabled(const cJSON *options, const char *name)
+{
+    const cJSON *option = options ? cJSON_GetObjectItemCaseSensitive(options, name) : NULL;
+    return !option || cJSON_IsTrue(option);
+}
+
 static esp_err_t restore_post_handler(httpd_req_t *req)
 {
     cJSON *request = read_json_body(req);
     if (!request) {
         return ESP_OK;
     }
-
     const cJSON *format = cJSON_GetObjectItemCaseSensitive(request, "format");
     const cJSON *version = cJSON_GetObjectItemCaseSensitive(request, "version");
-    const cJSON *dataset = cJSON_GetObjectItemCaseSensitive(request, "dataset");
-    const cJSON *settings = cJSON_GetObjectItemCaseSensitive(request, "settings");
-    const cJSON *wifi = cJSON_GetObjectItemCaseSensitive(request, "wifi");
-    const cJSON *device = cJSON_GetObjectItemCaseSensitive(request, "device");
     const cJSON *sections = cJSON_GetObjectItemCaseSensitive(request, "sections");
     const cJSON *options = cJSON_GetObjectItemCaseSensitive(request, "restore");
     bool legacy = cJSON_IsString(format) && strcmp(format->valuestring, "esp-br-backup") == 0;
-    bool new_format = cJSON_IsString(format) && strcmp(format->valuestring, BACKUP_FORMAT) == 0;
+    bool current = cJSON_IsString(format) && strcmp(format->valuestring, BACKUP_FORMAT) == 0;
     cJSON *warnings = cJSON_CreateObject();
-    if (new_format && cJSON_IsObject(sections)) {
-        const cJSON *advanced = cJSON_GetObjectItemCaseSensitive(sections, "advanced_thread");
-        const cJSON *active = cJSON_GetObjectItemCaseSensitive(sections, "active_thread_dataset");
-        wifi = cJSON_GetObjectItemCaseSensitive(sections, "wifi");
-        device = cJSON_GetObjectItemCaseSensitive(sections, "device");
-        settings = cJSON_IsObject(advanced) ? advanced : NULL;
-        dataset = cJSON_IsObject(active) ? active : NULL;
-    }
-    bool want_dataset = dataset != NULL && (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "dataset")));
-    bool settings_included = settings != NULL &&
-                             !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(settings, "included"));
-    bool want_settings = settings_included &&
-                         (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "settings")));
-    bool want_wifi = wifi != NULL && cJSON_IsObject(wifi) &&
-                     cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(wifi, "included")) &&
-                     (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "wifi")));
-    bool want_device = device != NULL && cJSON_IsObject(device) && s_device_restore &&
-                       (!options || !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(options, "device")));
-    otOperationalDatasetTlvs tlvs;
-    otOperationalDataset parsed;
-    const char *active = NULL;
-    char wifi_ssid[WIFI_SSID_MAX_LEN + 1] = {0};
-    char wifi_password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
-
-    if ((!new_format && !legacy) || !cJSON_IsNumber(version) || version->valueint != BACKUP_VERSION) {
-        cJSON_Delete(warnings);
-        cJSON_Delete(request);
-        return send_error(req, "400 Bad Request", "Not a supported backup (format/version)", NULL);
-    }
-    if (want_dataset) {
-        active = legacy ? cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(dataset, "active"))
-                        : cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(dataset, "tlvs"));
-        if (!active || !hex_to_dataset(active, &tlvs) || otDatasetParseTlvs(&tlvs, &parsed) != OT_ERROR_NONE ||
-            !parsed.mComponents.mIsNetworkKeyPresent || !parsed.mComponents.mIsChannelPresent ||
-            !parsed.mComponents.mIsPanIdPresent || !parsed.mComponents.mIsExtendedPanIdPresent ||
-            !parsed.mComponents.mIsActiveTimestampPresent) {
-            cJSON_Delete(warnings);
-            cJSON_Delete(request);
-            return send_error(req, "400 Bad Request", "Backup does not contain a complete Active Dataset", NULL);
-        }
-    }
-    if (want_settings && settings && !cJSON_IsObject(settings)) {
-        cJSON_Delete(warnings);
-        cJSON_Delete(request);
-        return send_error(req, "400 Bad Request", "Backup settings must be an object", NULL);
-    }
-    if (want_wifi) {
-        const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(wifi, "ssid");
-        const cJSON *password = cJSON_GetObjectItemCaseSensitive(wifi, "password");
-        if (!cJSON_IsString(ssid) || strlen(ssid->valuestring) == 0 || strlen(ssid->valuestring) > WIFI_SSID_MAX_LEN ||
-            !cJSON_IsString(password) || strlen(password->valuestring) > WIFI_PASSWORD_MAX_LEN) {
-            cJSON_Delete(warnings);
-            cJSON_Delete(request);
-            return send_error(req, "400 Bad Request", "Backup contains invalid Wi-Fi credentials", NULL);
-        }
-        memcpy(wifi_ssid, ssid->valuestring, strlen(ssid->valuestring) + 1);
-        memcpy(wifi_password, password->valuestring, strlen(password->valuestring) + 1);
-    }
-
-    otInstance *ins = esp_openthread_get_instance();
-    cJSON *result = cJSON_CreateObject();
     cJSON *errors = cJSON_CreateObject();
     cJSON *changes = cJSON_CreateObject();
-    const char *dataset_result = "skipped";
-    const char *wifi_result = "skipped";
-    const char *device_result = "skipped";
-    bool settings_valid = true;
-    bool ok = true;
-    bool lock_held = false;
-
-    if (want_device) {
-        if (s_device_restore(device, warnings) == ESP_OK) {
-            device_result = "applied_after_reboot";
-        } else {
-            cJSON_AddStringToObject(warnings, "device", "device settings were not changed");
-            ok = false;
-            device_result = "failed";
-        }
+    cJSON *result = cJSON_CreateObject();
+    const cJSON *settings = NULL, *dataset = NULL, *wifi = NULL, *device = NULL;
+    bool want_settings = false, want_dataset = false, want_wifi = false, want_device = false;
+    bool valid = cJSON_IsNumber(version) && version->valuedouble == (double)BACKUP_VERSION &&
+                 (legacy || current);
+    if (current) {
+        valid = valid && cJSON_IsObject(sections);
     }
-
-    if (ok && want_wifi) {
-        char old_ssid[WIFI_SSID_MAX_LEN + 1] = {0};
-        char old_password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
-        bool initialized = esp_ot_wifi_config_init() == ESP_OK;
-        bool have_old = initialized && esp_ot_wifi_config_get_ssid(old_ssid) == ESP_OK;
-        bool have_old_password = have_old && esp_ot_wifi_config_get_password(old_password) == ESP_OK;
-        if (!initialized || esp_ot_wifi_config_set_ssid(wifi_ssid) != ESP_OK ||
-            esp_ot_wifi_config_set_password(wifi_password) != ESP_OK) {
-            if (have_old) {
-                esp_ot_wifi_config_set_ssid(old_ssid);
-                if (have_old_password) {
-                    esp_ot_wifi_config_set_password(old_password);
-                }
+    if (options && !cJSON_IsObject(options)) {
+        valid = false;
+    }
+    if (!valid) {
+        cJSON_Delete(request); cJSON_Delete(warnings); cJSON_Delete(errors); cJSON_Delete(changes); cJSON_Delete(result);
+        return send_error(req, "400 Bad Request", "Not a supported backup (format/version/sections)", NULL);
+    }
+    if (current) {
+        settings = cJSON_GetObjectItemCaseSensitive(sections, "advanced_thread");
+        dataset = cJSON_GetObjectItemCaseSensitive(sections, "active_thread_dataset");
+        wifi = cJSON_GetObjectItemCaseSensitive(sections, "wifi");
+        device = cJSON_GetObjectItemCaseSensitive(sections, "device");
+    } else {
+        settings = cJSON_GetObjectItemCaseSensitive(request, "settings");
+        dataset = cJSON_GetObjectItemCaseSensitive(request, "dataset");
+        wifi = cJSON_GetObjectItemCaseSensitive(request, "wifi");
+        device = cJSON_GetObjectItemCaseSensitive(request, "device");
+    }
+    bool all_types_ok = (!settings || cJSON_IsObject(settings)) && (!dataset || cJSON_IsObject(dataset)) &&
+                        (!wifi || cJSON_IsObject(wifi)) && (!device || cJSON_IsObject(device)) &&
+                        backup_section_flags_valid(settings) && backup_section_flags_valid(dataset) &&
+                        backup_section_flags_valid(wifi) && backup_section_flags_valid(device);
+    want_settings = all_types_ok && backup_section_included(settings, true) && restore_option_enabled(options, "settings");
+    want_dataset = all_types_ok && backup_section_included(dataset, legacy) && restore_option_enabled(options, "dataset");
+    want_wifi = all_types_ok && backup_section_included(wifi, legacy) && restore_option_enabled(options, "wifi");
+    want_device = all_types_ok && backup_section_included(device, true) && restore_option_enabled(options, "device");
+    if (options) {
+        const cJSON *option;
+        cJSON_ArrayForEach(option, options) {
+            if (strcmp(option->string, "settings") != 0 && strcmp(option->string, "dataset") != 0 &&
+                strcmp(option->string, "wifi") != 0 && strcmp(option->string, "device") != 0) {
+                valid = false;
+            } else if (!cJSON_IsBool(option)) {
+                valid = false;
             }
-            cJSON_AddStringToObject(warnings, "wifi", "Wi-Fi credentials were not changed");
-            ok = false;
-            wifi_result = "failed";
-        } else {
-            wifi_result = "applied_after_reboot";
         }
-        memset(old_password, 0, sizeof(old_password));
+    }
+    if (!all_types_ok) {
+        valid = false;
     }
 
-    if (ok) {
-        esp_openthread_lock_acquire(portMAX_DELAY);
-        lock_held = true;
+    otOperationalDatasetTlvs tlvs;
+    otOperationalDataset parsed;
+    char wifi_ssid[WIFI_SSID_MAX_LEN + 1] = {0};
+    char wifi_password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
+    cJSON *filtered = cJSON_CreateObject();
+    cJSON *device_changes = cJSON_CreateObject();
+    const char *active = NULL;
+    if (valid && want_dataset) {
+        active = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(dataset, legacy ? "active" : "tlvs"));
+        valid = active && hex_to_dataset(active, &tlvs) && otDatasetParseTlvs(&tlvs, &parsed) == OT_ERROR_NONE &&
+                parsed.mComponents.mIsNetworkKeyPresent && parsed.mComponents.mIsChannelPresent &&
+                parsed.mComponents.mIsPanIdPresent && parsed.mComponents.mIsExtendedPanIdPresent &&
+                parsed.mComponents.mIsActiveTimestampPresent;
     }
-    if (ok && want_settings) {
-        cJSON *filtered = cJSON_CreateObject();
+    if (valid && want_wifi) {
+        const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(wifi, "ssid");
+        const cJSON *password = cJSON_GetObjectItemCaseSensitive(wifi, "password");
+        valid = cJSON_IsString(ssid) && strlen(ssid->valuestring) > 0 && strlen(ssid->valuestring) <= WIFI_SSID_MAX_LEN &&
+                cJSON_IsString(password) && strlen(password->valuestring) <= WIFI_PASSWORD_MAX_LEN;
+        if (valid) { strcpy(wifi_ssid, ssid->valuestring); strcpy(wifi_password, password->valuestring); }
+    }
+    if (valid && want_settings) {
         const cJSON *item;
-        cJSON_ArrayForEach(item, settings)
-        {
-            bool excluded = strcmp(item->string, "radio.tx_power") == 0 ||
-                            strcmp(item->string, "radio.cca_threshold") == 0 ||
+        cJSON_ArrayForEach(item, settings) {
+            if (strcmp(item->string, "included") == 0 || strcmp(item->string, "sensitive") == 0) continue;
+            bool excluded = strcmp(item->string, "radio.tx_power") == 0 || strcmp(item->string, "radio.cca_threshold") == 0 ||
                             strcmp(item->string, "tx_power") == 0 || strcmp(item->string, "cca_threshold") == 0;
-            if (excluded) {
-                cJSON_AddStringToObject(warnings, item->string, "excluded radio parameter ignored");
-            } else if (find_setting(item->string) < 0) {
-                cJSON_AddStringToObject(warnings, item->string, "unknown or obsolete setting ignored");
-            } else {
-                cJSON_AddItemToObject(filtered, item->string, cJSON_Duplicate(item, true));
-            }
+            if (excluded) cJSON_AddStringToObject(warnings, item->string, "excluded radio parameter ignored");
+            else if (find_setting(item->string) < 0) cJSON_AddStringToObject(warnings, item->string, "unknown or obsolete setting ignored");
+            else cJSON_AddItemToObject(filtered, item->string, cJSON_Duplicate(item, true));
         }
-        settings_valid = update_settings(ins, filtered, true, errors, changes);
-        cJSON_Delete(filtered);
-        ok = settings_valid;
     }
-    if (ok && want_dataset && restore_dataset(ins, &tlvs, &dataset_result) != OT_ERROR_NONE) {
-        ok = false;
+    if (valid && want_device) {
+        const cJSON *item;
+        cJSON_ArrayForEach(item, device) {
+            if (strcmp(item->string, "included") != 0 && strcmp(item->string, "sensitive") != 0)
+                cJSON_AddItemToObject(device_changes, item->string, cJSON_Duplicate(item, true));
+        }
     }
-    if (lock_held) {
+    otInstance *ins = esp_openthread_get_instance();
+    if (valid && want_settings) {
+        esp_openthread_lock_acquire(portMAX_DELAY);
+        valid = update_settings(ins, filtered, true, errors, changes, false);
         esp_openthread_lock_release();
     }
-    cJSON_Delete(request);
+    if (valid && want_dataset && !ins) valid = false;
+    if (valid && want_device && (!s_device_update || s_device_update(device_changes, changes, errors, false) != ESP_OK)) valid = false;
+    if (!valid) {
+        cJSON_AddStringToObject(errors, "restore", "validation_failed");
+        cJSON_AddItemToObject(result, "errors", errors);
+        cJSON_AddItemToObject(result, "warnings", warnings);
+        cJSON_Delete(request); cJSON_Delete(filtered); cJSON_Delete(device_changes);
+        cJSON_AddItemToObject(result, "settings", changes);
+        return send_json(req, "400 Bad Request", envelope(OT_ERROR_INVALID_ARGS, result, "Restore: validation failed"));
+    }
 
+    bool ok = true;
+    const char *dataset_result = "skipped", *wifi_result = "skipped", *device_result = "skipped";
+    if (want_settings) {
+        esp_openthread_lock_acquire(portMAX_DELAY);
+        ok = update_settings(ins, filtered, true, errors, changes, true);
+        esp_openthread_lock_release();
+    }
+    if (ok && want_device) {
+        ok = s_device_update(device_changes, changes, errors, true) == ESP_OK;
+        device_result = ok ? "applied_after_reboot" : "failed_partial_possible";
+    }
+    if (ok && want_wifi) {
+        char old_ssid[WIFI_SSID_MAX_LEN + 1] = {0}, old_password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
+        bool have_old = esp_ot_wifi_config_init() == ESP_OK && esp_ot_wifi_config_get_ssid(old_ssid) == ESP_OK;
+        bool have_old_password = have_old && esp_ot_wifi_config_get_password(old_password) == ESP_OK;
+        esp_err_t wifi_error = esp_ot_wifi_config_set_ssid(wifi_ssid);
+        if (wifi_error == ESP_OK) wifi_error = esp_ot_wifi_config_set_password(wifi_password);
+        if (wifi_error != ESP_OK) {
+            if (have_old) { esp_ot_wifi_config_set_ssid(old_ssid); if (have_old_password) esp_ot_wifi_config_set_password(old_password); }
+            cJSON_AddStringToObject(errors, "wifi", "persistence_failed_rollback_attempted"); ok = false; wifi_result = "failed";
+        } else wifi_result = "applied_after_reboot";
+        memset(old_password, 0, sizeof(old_password));
+    }
+    if (ok && want_dataset) {
+        esp_openthread_lock_acquire(portMAX_DELAY);
+        if (restore_dataset(ins, &tlvs, &dataset_result) != OT_ERROR_NONE) ok = false;
+        esp_openthread_lock_release();
+    }
     cJSON_AddStringToObject(result, "dataset", dataset_result);
     cJSON_AddStringToObject(result, "wifi", wifi_result);
     cJSON_AddStringToObject(result, "device", device_result);
     cJSON_AddItemToObject(result, "settings", changes);
     cJSON_AddItemToObject(result, "warnings", warnings);
-    if (!ok) {
-        cJSON_AddItemToObject(result, "errors", errors);
-        return send_json(req, settings_valid ? "409 Conflict" : "400 Bad Request",
-                         envelope(OT_ERROR_FAILED, result, "Restore: Failure"));
-    }
-    cJSON_Delete(errors);
-    return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Restore: Success"));
+    if (!ok) cJSON_AddItemToObject(result, "errors", errors); else cJSON_Delete(errors);
+    cJSON_Delete(request); cJSON_Delete(filtered); cJSON_Delete(device_changes);
+    return send_json(req, ok ? "200 OK" : "409 Conflict", envelope(ok ? OT_ERROR_NONE : OT_ERROR_FAILED, result,
+                                                                       ok ? "Restore: Success" : "Restore: partial failure"));
 }
 
 static esp_err_t send_page(httpd_req_t *req, const char *start, const char *end)
@@ -1773,6 +1941,17 @@ esp_err_t esp_br_settings_register_device_handlers(esp_br_settings_device_backup
     return ESP_OK;
 }
 
+esp_err_t esp_br_settings_register_device_settings(esp_br_settings_device_describe_fn describe,
+                                                    esp_br_settings_device_update_fn update)
+{
+    if (s_device_describe || s_device_update || !describe || !update) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_device_describe = describe;
+    s_device_update = update;
+    return ESP_OK;
+}
+
 static void console_print_json(cJSON *json)
 {
     char *text = cJSON_PrintUnformatted(json);
@@ -1831,13 +2010,25 @@ esp_err_t esp_br_settings_console_set(const char *key, const char *value)
     if (!item) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (strncmp(key, "device.", 7) == 0 && s_device_update) {
+        cJSON *device = cJSON_CreateObject();
+        cJSON_AddItemToObject(device, key + 7, item);
+        cJSON *errors = cJSON_CreateObject();
+        cJSON *results = cJSON_CreateObject();
+        esp_err_t err = s_device_update(device, results, errors, false);
+        if (err == ESP_OK) err = s_device_update(device, results, errors, true);
+        console_print_json(err == ESP_OK ? results : errors);
+        cJSON_Delete(err == ESP_OK ? errors : results);
+        cJSON_Delete(device);
+        return err;
+    }
     cJSON *changes = cJSON_CreateObject();
     cJSON_AddItemToObject(changes, key, item);
     cJSON *errors = cJSON_CreateObject();
     cJSON *results = cJSON_CreateObject();
     otInstance *ins = esp_openthread_get_instance();
     esp_openthread_lock_acquire(portMAX_DELAY);
-    bool ok = update_settings(ins, changes, false, errors, results);
+    bool ok = update_settings(ins, changes, false, errors, results, true);
     esp_openthread_lock_release();
     cJSON_Delete(changes);
     if (!ok) {
@@ -1857,11 +2048,24 @@ esp_err_t esp_br_settings_console_reset(const char *key)
     }
     cJSON *changes = cJSON_CreateObject();
     cJSON_AddNullToObject(changes, key);
+    if (strncmp(key, "device.", 7) == 0 && s_device_update) {
+        cJSON *device = cJSON_CreateObject();
+        cJSON_AddItemToObject(device, key + 7, cJSON_Duplicate(cJSON_GetObjectItemCaseSensitive(changes, key), true));
+        cJSON *errors = cJSON_CreateObject();
+        cJSON *results = cJSON_CreateObject();
+        esp_err_t err = s_device_update(device, results, errors, false);
+        if (err == ESP_OK) err = s_device_update(device, results, errors, true);
+        console_print_json(err == ESP_OK ? results : errors);
+        cJSON_Delete(err == ESP_OK ? errors : results);
+        cJSON_Delete(device);
+        cJSON_Delete(changes);
+        return err;
+    }
     cJSON *errors = cJSON_CreateObject();
     cJSON *results = cJSON_CreateObject();
     otInstance *ins = esp_openthread_get_instance();
     esp_openthread_lock_acquire(portMAX_DELAY);
-    bool ok = update_settings(ins, changes, false, errors, results);
+    bool ok = update_settings(ins, changes, false, errors, results, true);
     esp_openthread_lock_release();
     cJSON_Delete(changes);
     if (!ok) {
@@ -1872,4 +2076,62 @@ esp_err_t esp_br_settings_console_reset(const char *key)
     console_print_json(results);
     cJSON_Delete(errors);
     return ESP_OK;
+}
+
+esp_err_t esp_br_settings_console_wifi(const char *operation, const char *ssid, const char *password)
+{
+    cJSON *result = cJSON_CreateObject();
+    esp_err_t err = ESP_OK;
+    if (strcmp(operation, "show") == 0) {
+        wifi_read_metadata(result);
+    } else if (strcmp(operation, "set") == 0) {
+        if (!ssid || strlen(ssid) == 0 || strlen(ssid) > WIFI_SSID_MAX_LEN || !password ||
+            strlen(password) > WIFI_PASSWORD_MAX_LEN) {
+            err = ESP_ERR_INVALID_ARG;
+        } else {
+            err = esp_ot_wifi_config_init();
+            if (err == ESP_OK) err = esp_ot_wifi_config_set_ssid(ssid);
+            if (err == ESP_OK) err = esp_ot_wifi_config_set_password(password);
+            cJSON_AddStringToObject(result, "status", err == ESP_OK ? "saved_restart_required" : "failed");
+        }
+    } else if (strcmp(operation, "clear") == 0) {
+        err = esp_ot_wifi_config_init();
+        if (err == ESP_OK) err = esp_ot_wifi_config_clear();
+        cJSON_AddStringToObject(result, "status", err == ESP_OK ? "cleared_restart_required" : "failed");
+    } else {
+        err = ESP_ERR_INVALID_ARG;
+    }
+    console_print_json(result);
+    return err;
+}
+
+esp_err_t esp_br_settings_console_dataset(const char *operation, const char *tlvs_hex)
+{
+    otInstance *ins = esp_openthread_get_instance();
+    if (!ins) return ESP_ERR_INVALID_STATE;
+    cJSON *result = cJSON_CreateObject();
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    otOperationalDatasetTlvs tlvs;
+    otOperationalDataset parsed;
+    esp_err_t err = ESP_OK;
+    if (strcmp(operation, "show") == 0 || strcmp(operation, "show-sensitive") == 0) {
+        otError error = otDatasetGetActiveTlvs(ins, &tlvs);
+        if (error != OT_ERROR_NONE) err = ESP_ERR_NOT_FOUND;
+        else {
+            cJSON_AddNumberToObject(result, "length", tlvs.mLength);
+            cJSON_AddBoolToObject(result, "present", true);
+            if (strcmp(operation, "show-sensitive") == 0) add_hex(result, "tlvs", tlvs.mTlvs, tlvs.mLength);
+        }
+    } else if (strcmp(operation, "set") == 0 && tlvs_hex && hex_to_dataset(tlvs_hex, &tlvs) &&
+               otDatasetParseTlvs(&tlvs, &parsed) == OT_ERROR_NONE && parsed.mComponents.mIsNetworkKeyPresent &&
+               parsed.mComponents.mIsChannelPresent && parsed.mComponents.mIsPanIdPresent &&
+               parsed.mComponents.mIsExtendedPanIdPresent && parsed.mComponents.mIsActiveTimestampPresent) {
+        err = otDatasetSetActiveTlvs(ins, &tlvs) == OT_ERROR_NONE ? ESP_OK : ESP_FAIL;
+        cJSON_AddStringToObject(result, "status", err == ESP_OK ? "saved" : "failed");
+    } else {
+        err = ESP_ERR_INVALID_ARG;
+    }
+    esp_openthread_lock_release();
+    console_print_json(result);
+    return err;
 }

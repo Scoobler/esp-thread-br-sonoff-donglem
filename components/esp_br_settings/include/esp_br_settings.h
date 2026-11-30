@@ -25,10 +25,17 @@ esp_err_t esp_br_settings_init(void);
 
 typedef esp_err_t (*esp_br_settings_device_backup_fn)(cJSON *section);
 typedef esp_err_t (*esp_br_settings_device_restore_fn)(const cJSON *section, cJSON *warnings);
+typedef esp_err_t (*esp_br_settings_device_describe_fn)(cJSON *settings);
+typedef esp_err_t (*esp_br_settings_device_update_fn)(const cJSON *changes, cJSON *results,
+                                                     cJSON *errors, bool apply);
 
 /** Register the board-owned device settings used by the portable backup format. */
 esp_err_t esp_br_settings_register_device_handlers(esp_br_settings_device_backup_fn backup,
                                                     esp_br_settings_device_restore_fn restore);
+
+/** Register board-owned settings for the unified settings catalogue and update path. */
+esp_err_t esp_br_settings_register_device_settings(esp_br_settings_device_describe_fn describe,
+                                                    esp_br_settings_device_update_fn update);
 
 /**
  * @brief Record the stack defaults and apply persisted settings.
@@ -48,6 +55,10 @@ esp_err_t esp_br_settings_console_set(const char *key, const char *value);
 
 /** Reset one non-sensitive setting to its firmware default. */
 esp_err_t esp_br_settings_console_reset(const char *key);
+
+/** Print or update explicit sensitive configuration over the serial console. */
+esp_err_t esp_br_settings_console_wifi(const char *operation, const char *ssid, const char *password);
+esp_err_t esp_br_settings_console_dataset(const char *operation, const char *tlvs_hex);
 
 #ifdef __cplusplus
 }

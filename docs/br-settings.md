@@ -6,8 +6,8 @@ to the border router web server. It registers its routes through
 `esp_br_web_register_extension()`, ahead of the static-file catch-all, and serves two
 embedded pages: `/settings.html` and `/radio.html`.
 
-Status: v2.4.0 release candidate. PR #31 was integrated without squashing its contributor commits;
-maintainer hardware acceptance is still required.
+Status: v2.4.0 RC2 candidate. PR #31 was integrated without squashing its contributor commits;
+the correction candidate still requires maintainer hardware acceptance.
 
 Like the rest of the Web UI, these endpoints have no authentication. Sensitive dataset export is
 opt-in; browser-side encrypted backups keep credentials out of ordinary settings responses.
@@ -83,8 +83,18 @@ per changed key. Invalid input returns HTTP 400 with per-key reasons in `result`
 
 ### `POST /br/settings/reset`
 
-`{"keys": ["trel.enabled"]}` resets the listed keys; an empty body resets all. TX power and
-CCA threshold are intentionally absent from this writable service and are only diagnostics.
+The settings reset endpoint accepts {"keys": ["trel.enabled"]}; an empty body resets all. TX power
+and CCA threshold are intentionally absent from this writable service and are only diagnostics.
+
+### Device settings
+
+The same catalogue includes the board-owned device.netmode and device.hostname entries.
+device.netmode accepts auto, ethernet or wifi; device.hostname accepts one lowercase DNS label
+of up to 32 characters. Both are persisted in the existing br NVS namespace and marked
+requires_restart; hostname mDNS application is attempted immediately. Device updates are
+validated before any advanced setting is written, and persistence failures attempt rollback.
+The device entries remain available through GET /br/settings and the serial dongle get/set/reset
+commands even when the Thread instance is not running.
 
 ## Status
 
@@ -116,15 +126,16 @@ Downloads a non-sensitive `dongle-m-backup` JSON document. The ordinary request 
  "firmware": {"project": "esp_ot_br", "version": "...", "idf": "v5.5.6"},
  "sections": {
    "device": {"netmode": "auto", "hostname": "esp-ot-br"},
-   "advanced_thread": {"trel.enabled": true},
-   "wifi": {"included": false, "sensitive": true},
-   "active_thread_dataset": {"included": false, "sensitive": true}}}
+   "advanced_thread": {"trel.enabled": true}}}
 ```
 
-`GET /br/backup?include=wifi&include=dataset` is an explicit sensitive read and includes
-the saved Wi-Fi SSID/password and `sections.active_thread_dataset.tlvs`, the same value as
-`ot dataset active -x`. The Web UI encrypts those values locally before downloading an encrypted
-backup. The ordinary endpoint never returns the Wi-Fi password.
+The ordinary endpoint is configuration-only and includes the device and advanced sections.
+Sensitive sections are absent unless explicitly requested with repeated query parameters, for
+example GET /br/backup?include=wifi&include=dataset. That request includes the saved Wi-Fi
+SSID/password and sections.active_thread_dataset.tlvs, the same value as ot dataset active -x.
+There is no sensitive placeholder or plaintext credential in an ordinary export. The Web UI
+fetches only the selected sensitive sections, encrypts them locally by default, and never sends
+the backup password to the device.
 
 The browser encryption envelope uses Noble Ciphers 2.4.0 and Noble Hashes 2.4.0 (MIT),
 AES-256-GCM, PBKDF2-HMAC-SHA256 with 600,000 iterations, a fresh 16-byte salt, 12-byte nonce,
@@ -134,11 +145,14 @@ never sent to the device, and the format does not claim to secure the HTTP manag
 
 ### `POST /br/restore`
 
-Body: a backup file, optionally with `"restore": {"wifi": true, "dataset": true, "settings": true}`. Only
-sections actually present in the selected file are offered by the Web UI; absent sections are retained.
+Body: a backup file, optionally with `"restore": {"device": true, "wifi": true, "dataset": true,
+"settings": true}`. Only sections actually present and marked `included` in the selected file
+are offered by the Web UI; absent or excluded sections are retained.
 
 - **Settings** restore the selected `advanced_thread` section. Recognised missing settings use current
   defaults; unknown, obsolete, TX-power and CCA fields are ignored with warnings.
+- **Device** restores the selected `device` section. Unknown device keys and invalid values are
+  rejected before mutation; persistence failures attempt rollback.
 - **Dataset**: must contain at least the network key, channel, PAN ID, extended PAN ID
   and active timestamp. If it differs from the current Active Dataset, Thread is
   stopped, the dataset is written and Thread is restarted if it was running. No reboot
@@ -152,16 +166,28 @@ OpenThread error.
 unchanged and provides a separate explicit clear action.
 The response also identifies ignored fields and any reboot/reconnect implications. Invalid known
 values, malformed files, unsupported versions and authentication failures are rejected before any
-configuration mutation. The legacy `esp-br-backup` version 1 shape is accepted for dataset and
-supported settings import.
+configuration mutation. Dataset replacement captures the prior active dataset and Thread state;
+on failure it attempts to restore the dataset, IPv6 state and running state. Wi-Fi and advanced
+settings persistence likewise attempt rollback and report partial failures. The legacy
+`esp-br-backup` version 1 shape is accepted for dataset and supported settings import.
 
 ## Serial console
 
 The existing `dongle`, `dongle show`, `dongle netmode ...`, `dongle hostname ...` and `dongle reboot`
 commands remain available. `dongle get` prints the non-sensitive settings catalogue as JSON;
 `dongle get <key>`, `dongle set <key> <value>` and `dongle reset <key>` operate on one setting and
-are usable while the network is unavailable. Wi-Fi credentials are only accepted through the explicit
-Web UI Wi-Fi form or a selected backup restore; credentials are not echoed by generic discovery.
+are usable while the network is unavailable. Explicit sensitive commands are:
+
+    dongle wifi show
+    dongle wifi set <ssid> <password>
+    dongle wifi clear
+    dongle dataset show
+    dongle dataset show-sensitive
+    dongle dataset set <tlvs-hex>
+
+dongle wifi show reports metadata only; passwords are not printed. Dataset TLVs are likewise
+metadata-only unless show-sensitive is explicitly requested. Generic discovery never echoes
+credentials.
 
 ## TREL notes
 

@@ -115,6 +115,39 @@ class BackupContractTests(unittest.TestCase):
         self.assertEqual(sections["wifi"]["ssid"], "test-network")
         self.assertEqual(sections["wifi"]["password"], "test-password")
 
+    def test_restore_validates_before_production_writes(self):
+        source = SOURCE.read_text()
+        validation = source.index('update_settings(ins, filtered, true, errors, changes, false)')
+        device_validation = source.index('s_device_update(device_changes, changes, errors, false)')
+        advanced_apply = source.index('update_settings(ins, filtered, true, errors, changes, true)')
+        wifi_write = source.index('esp_ot_wifi_config_set_ssid(wifi_ssid)')
+        dataset_write = source.index('restore_dataset(ins, &tlvs, &dataset_result)')
+        self.assertLess(validation, advanced_apply)
+        self.assertLess(device_validation, advanced_apply)
+        self.assertLess(advanced_apply, wifi_write)
+        self.assertLess(wifi_write, dataset_write)
+        self.assertIn('persistence_failed_rollback_attempted', source)
+        self.assertIn('failed_rollback_succeeded', source)
+
+    def test_device_and_sensitive_console_contract_is_registered(self):
+        source = SOURCE.read_text()
+        dongle = (ROOT.parents[1] / 'examples' / 'common' / 'thread_border_router' / 'src' /
+                  'dongle_m_settings.c').read_text()
+        self.assertIn('esp_br_settings_register_device_settings', source)
+        self.assertIn('esp_br_settings_console_wifi', source)
+        self.assertIn('esp_br_settings_console_dataset', source)
+        self.assertIn('device.netmode', dongle)
+        self.assertIn('dongle wifi show', dongle)
+        self.assertIn('dataset show|show-sensitive', dongle)
+
+    def test_bundled_licenses_are_complete_mit_notices(self):
+        web = ROOT / 'web' / 'crypto'
+        for package in ('noble-ciphers', 'noble-hashes'):
+            license_text = (web / package / 'LICENSE').read_text()
+            self.assertIn('The MIT License (MIT)', license_text)
+            self.assertIn('Permission is hereby granted', license_text)
+            self.assertIn('THE SOFTWARE IS PROVIDED', license_text)
+
 
 if __name__ == "__main__":
     unittest.main()

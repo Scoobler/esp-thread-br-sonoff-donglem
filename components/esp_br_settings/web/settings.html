@@ -17,6 +17,15 @@
         .setting-meta { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
         .setting-row .form-input { width: 100%; }
         .setting-changed .form-input, .setting-changed select { border-color: var(--primary); }
+        .hidden { display: none !important; }
+        .modal-backdrop { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center;
+                          justify-content: center; padding: 16px; background: rgba(0,0,0,.55); }
+        .modal-card { width: min(560px, 100%); max-height: 90vh; overflow: auto; background: var(--card-bg, #fff);
+                      color: var(--text, #222); border-radius: 8px; padding: 20px; box-shadow: 0 12px 40px rgba(0,0,0,.3); }
+        .modal-card h2 { margin-top: 0; }
+        .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+        .backup-option { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; }
+        .restore-settings { max-height: 180px; overflow: auto; padding: 8px; border: 1px solid var(--border); }
         @media (max-width: 700px) { .setting-row { grid-template-columns: 1fr; } }
     </style>
 </head>
@@ -63,9 +72,7 @@
                 Export ordinary settings as portable JSON. Sensitive values are fetched only after you explicitly
                 request them and are encrypted locally in this browser by default.
             </p>
-            <button type="button" class="btn btn-primary" onclick="downloadBackup(false)">Download settings-only</button>
-            <button type="button" class="btn btn-secondary" onclick="downloadBackup(true)">Download sensitive (encrypted)</button>
-            <button type="button" class="btn btn-secondary" onclick="downloadPlainBackup()">Download sensitive (plaintext)</button>
+            <button type="button" class="btn btn-primary" onclick="openExportDialog()">Create backup</button>
             <div class="form-hint">Encryption protects the downloaded file, not this HTTP management connection.</div>
         </div>
         <div class="card">
@@ -73,25 +80,33 @@
             <div class="form-group">
                 <input class="form-input" type="file" id="restoreFile" accept="application/json,.json" onchange="inspectBackup()">
             </div>
-            <div class="form-group form-check">
+            <div class="form-group form-check hidden" id="restoreChoices">
                 <input type="checkbox" id="restoreDevice" disabled>
                 <label for="restoreDevice">Device settings (backbone and hostname)</label>
             </div>
-            <div class="form-group form-check">
+            <div class="form-group form-check hidden" id="restoreDatasetChoice">
                 <input type="checkbox" id="restoreDataset" disabled>
                 <label for="restoreDataset">Thread network (Active Dataset)</label>
             </div>
-            <div class="form-group form-check">
+            <div class="form-group form-check hidden" id="restoreWifiChoice">
                 <input type="checkbox" id="restoreWifi" disabled>
                 <label for="restoreWifi">Wi-Fi configuration</label>
             </div>
-            <div class="form-group form-check">
+            <div class="form-group form-check hidden" id="restoreSettingsChoice">
                 <input type="checkbox" id="restoreSettings" disabled>
                 <label for="restoreSettings">Settings (replaces all saved settings)</label>
             </div>
-            <button type="button" class="btn btn-danger" id="restoreBtn" onclick="restoreBackup()">Restore</button>
+            <div id="restoreSettingList" class="restore-settings hidden"></div>
+            <button type="button" class="btn btn-danger hidden" id="restoreBtn" onclick="restoreBackup()">Restore</button>
             <div class="form-hint" id="restoreStatus"></div>
         </div>
+    </div>
+</div>
+<div id="modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card">
+        <h2 id="modalTitle"></h2><div id="modalBody"></div>
+        <div class="modal-actions"><button type="button" class="btn btn-secondary" id="modalCancel">Cancel</button>
+            <button type="button" class="btn btn-primary" id="modalConfirm">Continue</button></div>
     </div>
 </div>
 <div class="footer">Copyright &copy; 2026 Espressif Systems. All rights reserved.</div>
@@ -122,6 +137,8 @@ function inputHtml(s, i) {
         }
         return html + '</select>';
     }
+    if (s.type === 'string') return '<input class="form-input" type="text" id="' + id + '" maxlength="32" value="' + escapeHtml(v) +
+        '" placeholder="Default (' + escapeHtml(valueText(s, s['default'])) + ')" oninput="markChanged(' + i + ')">';
     return '<input class="form-input" type="number" id="' + id + '" min="' + s.min + '" max="' + s.max +
         '" step="1" value="' + escapeHtml(v) + '" placeholder="Default (' + escapeHtml(valueText(s, s['default'])) +
         ')" oninput="markChanged(' + i + ')">';
@@ -175,6 +192,7 @@ function readInput(s, i) {
     if (raw === '') return null;
     if (s.type === 'bool') return raw === 'true';
     if (s.type === 'enum') return raw;
+    if (s.type === 'string') return raw;
     return parseInt(raw, 10);
 }
 
@@ -211,12 +229,46 @@ function resetOne(i) {
 }
 
 function resetAll() {
-    if (!confirm('Reset all saved settings to their firmware defaults?')) return;
-    apiPost('/br/settings/reset', {}).then(function(d) { handleResult(d, 'All settings reset'); })
-        .catch(function() { showToast('Connection error', 'error'); });
+    askModal('Reset settings', '<p>Reset all saved advanced settings to their firmware defaults?</p>', false).then(function(ok) {
+        if (!ok) return;
+        apiPost('/br/settings/reset', {}).then(function(d) { handleResult(d, 'All settings reset'); })
+            .catch(function() { showToast('Connection error', 'error'); });
+    });
 }
 
-var inspectedBackup = null;
+var inspectedBackup = null, restoreInspectionToken = 0, modalPreviousFocus = null;
+
+function openModal(title, body, confirmLabel) {
+    var modal = document.getElementById('modal');
+    document.getElementById('modalTitle').textContent = title;
+    document.getElementById('modalBody').innerHTML = body;
+    document.getElementById('modalConfirm').textContent = confirmLabel || 'Continue';
+    modalPreviousFocus = document.activeElement;
+    modal.classList.remove('hidden');
+    document.getElementById('modalConfirm').focus();
+}
+
+function closeModal() {
+    document.getElementById('modal').classList.add('hidden');
+    document.getElementById('modalBody').textContent = '';
+    if (modalPreviousFocus && modalPreviousFocus.focus) modalPreviousFocus.focus();
+}
+
+function askModal(title, body, readValue) {
+    return new Promise(function(resolve) {
+        openModal(title, body, readValue ? 'Continue' : 'Confirm');
+        var done = function(value) { closeModal(); resolve(value); };
+        document.getElementById('modalCancel').onclick = function() { done(false); };
+        document.getElementById('modalConfirm').onclick = function() {
+            done(readValue ? readValue() : true);
+        };
+    });
+}
+
+document.getElementById('modalCancel').addEventListener('click', closeModal);
+document.getElementById('modal').addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') { e.preventDefault(); closeModal(); }
+});
 
 function downloadBlob(backup, name) {
     var blob = new Blob([JSON.stringify(backup, null, 2)], {type: 'application/json'});
@@ -225,162 +277,169 @@ function downloadBlob(backup, name) {
     setTimeout(function() { URL.revokeObjectURL(url); }, 0);
 }
 
-async function fetchBackup(includeSensitive, encrypt) {
-    var response = await fetch('/br/backup' + (includeSensitive ? '?include=wifi&include=dataset' : ''), {cache: 'no-store'});
+function revealPassword(id, button) {
+    var input = document.getElementById(id);
+    input.type = input.type === 'password' ? 'text' : 'password';
+    button.textContent = input.type === 'password' ? 'Reveal' : 'Hide';
+}
+
+async function fetchBackup(selection, encrypt, password) {
+    var names = Object.keys(selection).filter(function(k) { return selection[k]; });
+    var query = names.map(function(k) { return 'include=' + encodeURIComponent(k); }).join('&');
+    var response = await fetch('/br/backup' + (query ? '?' + query : ''), {cache: 'no-store'});
     var backup = await response.json();
     if (!response.ok || backup.error) throw new Error(backup.message || 'Backup failed');
-    if (includeSensitive) {
-        var dataset = backup.sections && backup.sections.active_thread_dataset;
-        var wifi = backup.sections && backup.sections.wifi;
-        var sensitive = {};
-        if (dataset && dataset.tlvs) sensitive.dataset = dataset.tlvs;
-        if (wifi && wifi.included && wifi.ssid !== undefined && wifi.password !== undefined) {
-            sensitive.wifi = {ssid: wifi.ssid, password: wifi.password};
-        }
-        if (!sensitive.dataset && !sensitive.wifi) throw new Error('No sensitive configuration is available');
-        var password = prompt('Your Wi-Fi credentials and Thread dataset will be password-protected. Keep your password and backup file safe. Lost passwords cannot be recovered.\n\nEnter a strong password or passphrase:');
-        if (!password) throw new Error('Backup cancelled');
-        var confirmation = prompt('Re-enter the encryption password:');
-        if (password !== confirmation) throw new Error('Passwords did not match');
+    var sections = backup.sections || {}, sensitive = {}, hasSensitive = false;
+    if (selection.dataset) {
+        if (!sections.active_thread_dataset || !sections.active_thread_dataset.tlvs) throw new Error('Active dataset unavailable');
+        sensitive.dataset = sections.active_thread_dataset.tlvs; hasSensitive = true;
+    }
+    if (selection.wifi) {
+        var wifi = sections.wifi;
+        if (!wifi || wifi.ssid === undefined || wifi.password === undefined) throw new Error('Wi-Fi configuration unavailable');
+        sensitive.wifi = {ssid: wifi.ssid, password: wifi.password}; hasSensitive = true;
+    }
+    if (hasSensitive && encrypt) {
         if (!window.DongleBackupCrypto) throw new Error('Encryption module is not ready; retry');
         backup.encrypted_credentials = await window.DongleBackupCrypto.encryptCredentials(sensitive, password);
-        if (dataset) delete dataset.tlvs;
-        if (wifi) { delete wifi.ssid; delete wifi.password; }
+        if (sections.active_thread_dataset) delete sections.active_thread_dataset.tlvs;
+        if (sections.wifi) { delete sections.wifi.ssid; delete sections.wifi.password; }
     }
+    sensitive = null;
     return backup;
 }
 
-async function downloadBackup(includeSensitive) {
-    try {
-        var backup = await fetchBackup(includeSensitive, true);
-        downloadBlob(backup, includeSensitive ? 'dongle-m-backup-encrypted.json' : 'dongle-m-backup.json');
-    } catch (e) { showToast(e.message || 'Backup failed', 'error'); }
+function openExportDialog() {
+    var body = '<p>Select the sections to include. Sensitive sections are fetched only when selected.</p>' +
+        '<label class="backup-option"><input type="checkbox" id="exportDevice" checked> Device settings</label>' +
+        '<label class="backup-option"><input type="checkbox" id="exportSettings" checked> Advanced Thread settings</label>' +
+        '<label class="backup-option"><input type="checkbox" id="exportWifi"> Wi-Fi configuration</label>' +
+        '<label class="backup-option"><input type="checkbox" id="exportDataset"> Active Thread dataset</label>' +
+        '<hr><label class="backup-option"><input type="checkbox" id="exportEncrypt" checked> Encrypt selected sensitive sections</label>' +
+        '<div id="exportPasswordFields" class="hidden"><label class="form-label" for="exportPassword">Backup password</label>' +
+        '<input class="form-input" id="exportPassword" type="password" autocomplete="new-password">' +
+        '<label class="form-label" for="exportPasswordConfirm">Confirm password</label>' +
+        '<input class="form-input" id="exportPasswordConfirm" type="password" autocomplete="new-password">' +
+        '<button type="button" class="btn btn-secondary btn-sm" onclick="revealPassword(\'exportPassword\', this)">Reveal</button></div>' +
+        '<label class="backup-option hidden" id="exportPlainAck"><input type="checkbox" id="exportAcknowledge"> I understand this file contains unencrypted credentials.</label>';
+    openModal('Create backup', body, 'Create');
+    document.getElementById('modalCancel').onclick = closeModal;
+    document.getElementById('exportEncrypt').onchange = function() {
+        var sensitive = document.getElementById('exportWifi').checked || document.getElementById('exportDataset').checked;
+        document.getElementById('exportPasswordFields').classList.toggle('hidden', !this.checked || !sensitive);
+        document.getElementById('exportPlainAck').classList.toggle('hidden', this.checked || !sensitive);
+    };
+    ['exportWifi', 'exportDataset'].forEach(function(id) { document.getElementById(id).onchange = document.getElementById('exportEncrypt').onchange; });
+    document.getElementById('modalConfirm').onclick = async function() {
+        var value = document.getElementById('exportEncrypt').checked;
+        var sensitive = document.getElementById('exportWifi').checked || document.getElementById('exportDataset').checked;
+        if (sensitive && value && (!document.getElementById('exportPassword').value || document.getElementById('exportPassword').value !== document.getElementById('exportPasswordConfirm').value)) { showToast('Matching backup passwords are required', 'error'); return; }
+        if (sensitive && !value && !document.getElementById('exportAcknowledge').checked) { showToast('Acknowledge the plaintext credential warning first', 'error'); return; }
+        var selection = {device: document.getElementById('exportDevice').checked, settings: document.getElementById('exportSettings').checked, wifi: document.getElementById('exportWifi').checked, dataset: document.getElementById('exportDataset').checked};
+        var password = value && sensitive ? document.getElementById('exportPassword').value : '';
+        closeModal();
+        try {
+            document.getElementById('restoreStatus').textContent = 'Creating backup…';
+            var backup = await fetchBackup(selection, value && sensitive, password);
+            downloadBlob(backup, value && sensitive ? 'dongle-m-backup-encrypted.json' : (sensitive ? 'dongle-m-backup-plaintext.json' : 'dongle-m-backup.json'));
+            password = ''; document.getElementById('restoreStatus').textContent = 'Backup created.';
+        } catch (e) { showToast(e.message || 'Backup failed', 'error'); }
+    };
 }
 
-async function downloadPlainBackup() {
-    if (!confirm('This backup contains unencrypted network credentials. Anyone with access to the file may be able to retrieve them. Encryption is recommended, particularly when storing backups in cloud storage. Continue?')) return;
-    try {
-        var backup = await fetchBackup(true, false);
-        downloadBlob(backup, 'dongle-m-backup-plaintext.json');
-    } catch (e) { showToast(e.message || 'Backup failed', 'error'); }
+function clearRestoreState() {
+    inspectedBackup = null;
+    ['restoreChoices', 'restoreDatasetChoice', 'restoreWifiChoice', 'restoreSettingsChoice', 'restoreSettingList', 'restoreBtn'].forEach(function(id) { document.getElementById(id).classList.add('hidden'); });
+    ['restoreDevice', 'restoreDataset', 'restoreWifi', 'restoreSettings'].forEach(function(id) { var box = document.getElementById(id); box.checked = false; box.disabled = true; });
 }
 
 function setRestoreAvailability(backup) {
-    var sections = backup.sections || {};
-    var hasDataset = !!(sections.active_thread_dataset && sections.active_thread_dataset.tlvs) ||
-        !!(backup.dataset && backup.dataset.active);
-    var hasSettings = !!((sections.advanced_thread && sections.advanced_thread.included !== false) || backup.settings);
-    var device = sections.device || backup.device;
-    var hasDevice = !!(device && (device.netmode !== undefined || device.hostname !== undefined));
-    var wifi = sections.wifi || backup.wifi;
-    var hasWifi = !!(wifi && wifi.included !== false && wifi.ssid !== undefined && wifi.password !== undefined);
-    var deviceBox = document.getElementById('restoreDevice'), datasetBox = document.getElementById('restoreDataset'), wifiBox = document.getElementById('restoreWifi'), settingsBox = document.getElementById('restoreSettings');
-    deviceBox.disabled = !hasDevice; deviceBox.checked = hasDevice;
-    datasetBox.disabled = !hasDataset; datasetBox.checked = hasDataset;
-    wifiBox.disabled = !hasWifi; wifiBox.checked = hasWifi;
-    settingsBox.disabled = !hasSettings; settingsBox.checked = hasSettings;
-    document.getElementById('restoreStatus').textContent =
-        (hasDevice ? 'Device settings available. ' : 'Device settings not included — existing configuration retained. ') +
-        (hasDataset ? 'Active dataset available. ' : 'Active dataset not included — existing configuration retained. ') +
-        (hasWifi ? 'Wi-Fi configuration available. ' : 'Wi-Fi configuration not included — existing configuration retained. ') +
-        (hasSettings ? 'Settings available.' : 'Settings not included — existing configuration retained.');
+    var sections = backup.sections || {}, settingsSection = sections.advanced_thread || backup.settings;
+    var device = sections.device || backup.device, wifi = sections.wifi || backup.wifi, dataset = sections.active_thread_dataset || backup.dataset;
+    var available = {device: !!(device && (device.netmode !== undefined || device.hostname !== undefined)),
+        dataset: !!(dataset && (dataset.tlvs || dataset.active)), wifi: !!(wifi && wifi.included !== false && wifi.ssid !== undefined && wifi.password !== undefined),
+        settings: !!(settingsSection && settingsSection.included !== false)};
+    var map = {device: 'restoreDevice', dataset: 'restoreDataset', wifi: 'restoreWifi', settings: 'restoreSettings'};
+    Object.keys(map).forEach(function(key) { var box = document.getElementById(map[key]); box.disabled = !available[key]; box.checked = available[key]; });
+    ['restoreChoices', 'restoreDatasetChoice', 'restoreWifiChoice', 'restoreSettingsChoice', 'restoreBtn'].forEach(function(id) { document.getElementById(id).classList.remove('hidden'); });
+    var list = document.getElementById('restoreSettingList'); list.innerHTML = '';
+    var keys = settingsSection ? Object.keys(settingsSection).filter(function(k) { return k !== 'included' && k !== 'sensitive'; }) : [];
+    if (keys.length) {
+        list.classList.remove('hidden'); list.innerHTML = '<strong>Individual advanced settings</strong>' + keys.map(function(k) { return '<label class="backup-option"><input type="checkbox" data-restore-key="' + escapeHtml(k) + '" checked> ' + escapeHtml(k) + '</label>'; }).join('');
+    }
+    document.getElementById('restoreSettings').onchange = function() { list.querySelectorAll('input').forEach(function(i) { i.disabled = !document.getElementById('restoreSettings').checked; }); };
+    var labels = {device: 'Device settings', dataset: 'Active Thread dataset', wifi: 'Wi-Fi configuration', settings: 'Advanced settings'};
+    document.getElementById('restoreStatus').textContent = Object.keys(available).map(function(k) {
+        return available[k] ? labels[k] + ' available.' : labels[k] + ': Not included in this backup — existing configuration retained.';
+    }).join(' ');
 }
 
 async function inspectBackup() {
-    inspectedBackup = null;
-    var file = document.getElementById('restoreFile').files[0];
-    var status = document.getElementById('restoreStatus');
-    document.getElementById('restoreDevice').disabled = true;
-    document.getElementById('restoreDataset').disabled = true;
-    document.getElementById('restoreWifi').disabled = true;
-    document.getElementById('restoreSettings').disabled = true;
+    var token = ++restoreInspectionToken, file = document.getElementById('restoreFile').files[0], status = document.getElementById('restoreStatus');
+    clearRestoreState();
     if (!file || file.size > 1024 * 1024) { status.textContent = 'Select a JSON backup smaller than 1 MiB.'; return; }
     try {
-        inspectedBackup = JSON.parse(await file.text());
-        if (inspectedBackup.format !== 'dongle-m-backup' && inspectedBackup.format !== 'esp-br-backup') throw new Error('Unsupported backup format');
-        if (inspectedBackup.version !== 1) throw new Error('Unsupported backup version');
-        if (inspectedBackup.encrypted_credentials) {
-            var password = prompt('Enter the backup password.');
+        var parsed = JSON.parse(await file.text());
+        if (token !== restoreInspectionToken) return;
+        if ((parsed.format !== 'dongle-m-backup' && parsed.format !== 'esp-br-backup') || parsed.version !== 1) throw new Error('Unsupported backup version or format');
+        if (parsed.encrypted_credentials) {
+            var password = await askModal('Unlock backup', '<p>This backup contains encrypted sensitive sections.</p><label class="form-label" for="restorePassword">Password</label><input class="form-input" id="restorePassword" type="password" autocomplete="off">', function() { return document.getElementById('restorePassword').value; });
             if (!password) throw new Error('Restore cancelled');
-            var sensitive = await window.DongleBackupCrypto.decryptCredentials(inspectedBackup.encrypted_credentials, password);
-            if (sensitive.dataset) {
-                inspectedBackup.sections = inspectedBackup.sections || {};
-                inspectedBackup.sections.active_thread_dataset = {included: true, sensitive: true, tlvs: sensitive.dataset};
-            }
-            if (sensitive.wifi) {
-                inspectedBackup.sections = inspectedBackup.sections || {};
-                inspectedBackup.sections.wifi = {included: true, sensitive: true, ssid: sensitive.wifi.ssid, password: sensitive.wifi.password};
-            }
+            if (!window.DongleBackupCrypto) throw new Error('Decryption module is not ready; retry');
+            var sensitive = await window.DongleBackupCrypto.decryptCredentials(parsed.encrypted_credentials, password); password = '';
+            parsed.sections = parsed.sections || {};
+            if (sensitive.dataset) parsed.sections.active_thread_dataset = {included: true, sensitive: true, tlvs: sensitive.dataset};
+            if (sensitive.wifi) parsed.sections.wifi = {included: true, sensitive: true, ssid: sensitive.wifi.ssid, password: sensitive.wifi.password};
             sensitive = null;
         }
-        setRestoreAvailability(inspectedBackup);
-    } catch (e) {
-        inspectedBackup = null;
-        status.textContent = e.message || 'Invalid or corrupt backup';
-        showToast(status.textContent, 'error');
-    }
+        inspectedBackup = parsed; setRestoreAvailability(parsed);
+    } catch (e) { clearRestoreState(); status.textContent = e.message || 'Invalid or corrupt backup'; showToast(status.textContent, 'error'); }
+}
+
+function buildRestorePayload() {
+    var backup = JSON.parse(JSON.stringify(inspectedBackup)), sections = backup.sections || {};
+    var wholeSettings = document.getElementById('restoreSettings').checked, selected = {};
+    document.querySelectorAll('[data-restore-key]').forEach(function(box) { if (box.checked) selected[box.getAttribute('data-restore-key')] = (sections.advanced_thread || backup.settings)[box.getAttribute('data-restore-key')]; });
+    if (backup.format === 'dongle-m-backup' && sections.advanced_thread && wholeSettings) sections.advanced_thread = sections.advanced_thread;
+    else if (backup.format === 'dongle-m-backup' && wholeSettings) sections.advanced_thread = {included: true};
+    else if (backup.format === 'dongle-m-backup') sections.advanced_thread = Object.assign({included: true}, selected);
+    if (backup.format === 'esp-br-backup' && !wholeSettings) backup.settings = selected;
+    backup.sections = sections;
+    backup.restore = {device: document.getElementById('restoreDevice').checked, dataset: document.getElementById('restoreDataset').checked,
+        wifi: document.getElementById('restoreWifi').checked, settings: wholeSettings};
+    return backup;
 }
 
 function restoreBackup() {
-    var status = document.getElementById('restoreStatus');
     if (!inspectedBackup) { showToast('Choose and inspect a valid backup file first', 'error'); return; }
-    var wantDevice = document.getElementById('restoreDevice').checked;
-    var wantDataset = document.getElementById('restoreDataset').checked;
-    var wantWifi = document.getElementById('restoreWifi').checked;
-    var wantSettings = document.getElementById('restoreSettings').checked;
-    if (!wantDevice && !wantDataset && !wantWifi && !wantSettings) { showToast('Nothing selected to restore', 'error'); return; }
-    var selected = [];
-    if (wantDevice) selected.push('the device settings');
-    if (wantDataset) selected.push('the Thread network');
-    if (wantWifi) selected.push('the Wi-Fi configuration');
-    if (wantSettings) selected.push('the selected settings');
-    var msg = 'Restore ' + selected.join(', ') + '?' +
-        (wantDataset ? '\n\nIf the dataset differs, Thread restarts and this border router joins the restored network.' : '');
-    if (!confirm(msg)) return;
-    var backup = inspectedBackup;
-    backup.restore = {device: wantDevice, dataset: wantDataset, wifi: wantWifi, settings: wantSettings};
-    status.textContent = 'Restoring...';
-    apiPost('/br/restore', backup).then(function(d) {
-            if (d.error !== 0) {
-                status.textContent = d.message + (d.result && d.result.dataset ? ' (dataset: ' + d.result.dataset + ')' : '');
-                showToast(d.message || 'Restore failed', 'error');
-                return;
-            }
-            status.textContent = 'Device: ' + d.result.device + ', Dataset: ' + d.result.dataset + ', Wi-Fi: ' + d.result.wifi + ', settings changed: ' + Object.keys(d.result.settings || {}).length;
-            if (d.result.warnings && Object.keys(d.result.warnings).length) status.textContent += ' Warnings: ' + Object.keys(d.result.warnings).join(', ');
-            showToast('Restore complete', 'success');
-            load();
-    }).catch(function() { status.textContent = 'Connection error'; showToast('Connection error', 'error'); });
-}
-
-load();
-
-function loadWifi() {
-    apiGet('/br/wifi').then(function(data) {
-        if (data.error !== 0 || !data.result) { showToast(data.message || 'Failed to load Wi-Fi configuration', 'error'); return; }
-        document.getElementById('wifiSsid').value = data.result.ssid || '';
-        document.getElementById('wifiStatus').textContent = data.result.password_set ? 'Password is saved.' : 'No password is saved.';
-    }).catch(function() { showToast('Connection error', 'error'); });
+    var selected = [], payload = buildRestorePayload();
+    if (payload.restore.device) selected.push('device settings'); if (payload.restore.dataset) selected.push('the Active Dataset');
+    if (payload.restore.wifi) selected.push('Wi-Fi'); if (payload.restore.settings) selected.push('advanced settings');
+    if (!selected.length) { showToast('Nothing selected to restore', 'error'); return; }
+    var detail = '<p>Restore ' + escapeHtml(selected.join(', ')) + '?</p><p>Thread dataset changes can disconnect commissioned devices. Missing advanced settings receive current firmware defaults; unselected sections and settings are preserved.</p>';
+    askModal('Confirm restore', detail, false).then(function(ok) {
+        if (!ok) return;
+        document.getElementById('restoreStatus').textContent = 'Restoring…';
+        apiPost('/br/restore', payload).then(function(d) {
+            if (d.error !== 0) { document.getElementById('restoreStatus').textContent = d.message || 'Restore failed'; showToast(d.message || 'Restore failed', 'error'); return; }
+            document.getElementById('restoreStatus').textContent = 'Device: ' + d.result.device + ', Dataset: ' + d.result.dataset + ', Wi-Fi: ' + d.result.wifi;
+            showToast('Restore complete; review any warnings', 'success'); clearRestoreState(); document.getElementById('restoreFile').value = ''; load();
+        }).catch(function() { document.getElementById('restoreStatus').textContent = 'Connection error'; showToast('Connection error', 'error'); });
+    });
 }
 
 function saveWifi() {
-    var ssid = document.getElementById('wifiSsid').value.trim();
-    var password = document.getElementById('wifiPassword').value;
-    var clear = document.getElementById('wifiClearPassword').checked;
+    var ssid = document.getElementById('wifiSsid').value.trim(), password = document.getElementById('wifiPassword').value, clear = document.getElementById('wifiClearPassword').checked;
     if (!ssid) { showToast('SSID is required', 'error'); return; }
-    var body = {ssid: ssid};
-    if (clear) body.clear_password = true;
-    else if (password) body.password = password;
-    apiPost('/br/wifi', body).then(function(data) {
-        if (data.error !== 0) { showToast(data.message || 'Wi-Fi save failed', 'error'); return; }
-        document.getElementById('wifiPassword').value = '';
-        document.getElementById('wifiClearPassword').checked = false;
-        document.getElementById('wifiStatus').textContent = 'Saved; reboot required.';
-        showToast('Wi-Fi configuration saved; reboot required', 'success');
-    }).catch(function() { showToast('Connection error', 'error'); });
+    var save = function() { var body = {ssid: ssid}; if (clear) body.clear_password = true; else if (password) body.password = password;
+        apiPost('/br/wifi', body).then(function(data) { if (data.error !== 0) { showToast(data.message || 'Wi-Fi save failed', 'error'); return; }
+            document.getElementById('wifiPassword').value = ''; document.getElementById('wifiClearPassword').checked = false; document.getElementById('wifiStatus').textContent = 'Saved; reboot required.'; showToast('Wi-Fi configuration saved; reboot required', 'success');
+        }).catch(function() { showToast('Connection error', 'error'); }); };
+    if (clear) askModal('Clear Wi-Fi password', '<p>Remove the saved password and use an open Wi-Fi network?</p>', false).then(function(ok) { if (ok) save(); }); else save();
 }
 
-loadWifi();
+load();
+apiGet('/br/wifi').then(function(data) { if (data.error === 0 && data.result) { document.getElementById('wifiSsid').value = data.result.ssid || ''; document.getElementById('wifiStatus').textContent = data.result.password_set ? 'Password is saved.' : 'No password is saved.'; } }).catch(function() { showToast('Connection error', 'error'); });
 </script>
 </body>
 </html>

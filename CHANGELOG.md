@@ -7,6 +7,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [2.3.1] - 2026-11-30
 
+### v2.4.0 RC2 validation status
+
+- Software validation is in progress on the dedicated release-candidate branch. The candidate
+  has not received the required physical Dongle-M `HARDWARE PASS`; no release promotion is
+  authorized. The browser JavaScript bundle remains pending execution on a Node.js runtime.
+
 ### Added
 
 - **Dongle-M device settings:** a `dongle` console command sets the network
@@ -30,6 +36,16 @@ and this project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+
+- RC2 review corrections are implemented on the v2.4.0 candidate branch: device settings are
+  exposed through the shared REST/serial catalogue, backup sections are explicit and selective,
+  and restore validation completes before configuration mutation.
+- Added rollback attempts for advanced settings, Wi-Fi persistence, device persistence and
+  Active Dataset replacement, with partial-failure reporting.
+- Added explicit dongle wifi and dongle dataset console commands, including metadata-only
+  output by default and opt-in sensitive dataset output.
+- Updated the Settings page with custom confirmation/password dialogs, masked credential
+  handling, individual restore choices and clear unavailable-section messaging.
 
 - Integrated PR #31 into the v2.3.1 baseline with contributor history preserved.
 - Corrected the local v2.4.0 RC1 packaging split: the Fresh merged image is

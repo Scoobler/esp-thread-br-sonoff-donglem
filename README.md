@@ -41,6 +41,13 @@ Both files include matching SHA-256 checksums. Neither image updates the MG24 Op
 
 Previous versions, including v2.2.0, remain available under [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases).
 
+### v2.4.0 RC2 status
+
+The v2.4.0 RC2 correction candidate adds portable device-setting metadata, selective backup
+sections, browser-local encrypted sensitive backup handling, restore validation/rollback, and
+explicit serial Wi-Fi and dataset commands. It is not a published release and remains subject
+to physical Dongle-M validation. Do not treat a successful build as a hardware pass.
+
 ---
 
 ## Overview
