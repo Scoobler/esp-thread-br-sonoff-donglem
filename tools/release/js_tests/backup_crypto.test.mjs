@@ -15,7 +15,7 @@ function installBrowserGlobals(crypto) {
 }
 
 installBrowserGlobals(webcrypto);
-const crypto = await import('./bundle/br/backup_crypto.js');
+const crypto = await import('./bundle/br/backup-crypto.js');
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -93,7 +93,7 @@ function exportHarness(fetchBackup) {
       getElementById: (id) => controls[id],
     },
     openModal: (_title, body) => {
-      for (const match of body.matchAll(/<input[^>]*\bid="([^"]+)"[^>]*>/g)) {
+      for (const match of body.matchAll(/<(?:input|div|label)[^>]*\bid="([^"]+)"[^>]*>/g)) {
         const element = match[0];
         controls[match[1]] = {
           checked: /\bchecked(?:\s|>)/.test(element), disabled: false, textContent: '', value: '',

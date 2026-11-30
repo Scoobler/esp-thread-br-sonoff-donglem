@@ -22,7 +22,7 @@
         <div>
             <label class="form-check" style="display:inline-flex;margin-right:12px"><input type="checkbox" id="auto" onchange="toggleAuto()"> Auto refresh</label>
             <button type="button" class="btn btn-secondary btn-sm" onclick="resetCounters()">Reset counters</button>
-            <button type="button" class="btn btn-primary btn-sm" onclick="load()">Refresh</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="load(true)">Refresh</button>
         </div>
     </div>
 
@@ -41,6 +41,7 @@
         <div class="card"><div class="card-header">MAC counters</div><div id="mac"></div></div>
         <div class="card"><div class="card-header">MLE counters</div><div id="mle"></div></div>
     </div>
+    <div class="card section"><div class="card-header">Network Interfaces</div><div class="table-wrap" id="netif"></div></div>
 </div>
 <div class="footer">Copyright &copy; 2026 Espressif Systems. All rights reserved.</div>
 
@@ -173,11 +174,26 @@ function render(r) {
     document.getElementById('mle').innerHTML = counters(r.mle_counters);
 }
 
-function load() {
+function renderNetworkInterfaces(interfaces) {
+    document.getElementById('netif').innerHTML = table(interfaces, [
+        ['Interface', function(x) { return '<code>' + e(x.name) + '</code>'; }],
+        ['IPv4', function(x) { return e(x.ipv4 || '-'); }],
+        ['IPv6 addresses', function(x) { return e((x.ipv6 || []).join(', ') || '-'); }]], 'No network interfaces');
+}
+
+function loadNetworkInterfaces() {
+    apiGet('/br/netif').then(function(data) {
+        if (data.error !== 0 || !data.result) { showToast(data.message || 'Failed to load network interfaces', 'error'); return; }
+        renderNetworkInterfaces(data.result.interfaces || []);
+    }).catch(function() { showToast('Connection error', 'error'); });
+}
+
+function load(refreshInterfaces) {
     apiGet('/br/status').then(function(data) {
         if (data.error !== 0 || !data.result) { showToast(data.message || 'Failed to load status', 'error'); return; }
         render(data.result);
     }).catch(function() { showToast('Connection error', 'error'); });
+    if (refreshInterfaces) loadNetworkInterfaces();
 }
 
 function toggleAuto() {
@@ -191,6 +207,7 @@ function resetCounters() {
 }
 
 load();
+loadNetworkInterfaces();
 </script>
 </body>
 </html>

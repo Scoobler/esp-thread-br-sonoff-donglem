@@ -43,7 +43,7 @@
     <div class="card section">
         <div class="card-header">Active Thread dataset</div>
         <p class="form-hint">Network name and radio identifiers are shown without retrieving the complete sensitive
-            dataset. Reveal, copy or replace the dataset only when needed.</p>
+            dataset. Retrieve, reveal or replace the dataset only when needed.</p>
         <div id="datasetSummary" class="form-hint">Loading dataset information…</div>
         <div class="form-group">
             <label class="form-label" for="datasetValue">Complete Active Dataset</label>
@@ -51,7 +51,6 @@
                    placeholder="Hidden until requested">
             <button type="button" class="btn btn-secondary btn-sm" id="datasetGetBtn" onclick="getDataset()">Get Dataset</button>
             <button type="button" class="btn btn-secondary btn-sm" id="datasetRevealBtn" onclick="toggleDatasetVisibility()" disabled>Reveal</button>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="copyDataset()">Copy</button>
         </div>
         <div class="form-group">
             <label class="form-label" for="datasetReplacement">Replacement dataset (TLV hex)</label>
@@ -537,14 +536,6 @@ function toggleDatasetVisibility() {
     if (!input.value) { showToast('Get the Active Dataset first', 'error'); return; }
     input.type = input.type === 'password' ? 'text' : 'password';
     button.textContent = input.type === 'password' ? 'Reveal' : 'Hide';
-}
-
-async function copyDataset() {
-    try {
-        var input = document.getElementById('datasetValue'), value = input.value || await getDataset();
-        await navigator.clipboard.writeText(value);
-        showToast('Active dataset copied', 'success');
-    } catch (e) { showToast(e.message || 'Could not copy the Active Dataset', 'error'); }
 }
 
 function replaceDataset() {

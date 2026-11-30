@@ -35,7 +35,7 @@ def main() -> None:
     copy_file(TESTS / "backup_crypto.test.mjs", output / "backup_crypto.test.mjs")
     # Mirror the browser URL layout: /br/backup-crypto.js imports ../crypto/...
     # and therefore resolves to /crypto/... on the device.
-    copy_file(WEB / "backup_crypto.js", output / "bundle" / "br" / "backup_crypto.js")
+    copy_file(WEB / "backup_crypto.js", output / "bundle" / "br" / "backup-crypto.js")
     copy_file(WEB / "settings.html", output / "bundle" / "settings.html")
     shutil.copytree(WEB / "crypto", output / "bundle" / "crypto")
     shutil.copytree(FIXTURES, output / "bundle" / "fixtures")

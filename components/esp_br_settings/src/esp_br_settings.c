@@ -33,6 +33,9 @@
 #include "esp_ot_wifi_cmd.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
+#include "lwip/ip4_addr.h"
+#include "lwip/inet.h"
+#include "lwip/netif.h"
 #include "nvs.h"
 
 #include "openthread/backbone_router_ftd.h"
@@ -1706,6 +1709,44 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Status: Success"));
 }
 
+/* This mirrors the lwIP netif walk used by the `ot ip print` console command,
+ * but returns structured data directly rather than capturing console output. */
+static cJSON *network_interfaces_to_json(void)
+{
+    cJSON *interfaces = cJSON_CreateArray();
+    struct netif *netif;
+    NETIF_FOREACH(netif)
+    {
+        char name[8];
+        char ipv4[IP4ADDR_STRLEN_MAX] = "";
+        snprintf(name, sizeof(name), "%c%c%" PRIu8, netif->name[0], netif->name[1], netif->num);
+        if (!ip4_addr_isany_val(*netif_ip4_addr(netif))) {
+            ip4addr_ntoa_r(netif_ip4_addr(netif), ipv4, sizeof(ipv4));
+        }
+        cJSON *entry = cJSON_CreateObject();
+        cJSON_AddStringToObject(entry, "name", name);
+        cJSON_AddStringToObject(entry, "ipv4", ipv4);
+        cJSON *ipv6 = cJSON_AddArrayToObject(entry, "ipv6");
+        for (int i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+            if (netif->ip6_addr_state[i] != IP6_ADDR_INVALID) {
+                char address[IP6ADDR_STRLEN_MAX];
+                if (ip6addr_ntoa_r(ip_2_ip6(&netif->ip6_addr[i]), address, sizeof(address))) {
+                    cJSON_AddItemToArray(ipv6, cJSON_CreateString(address));
+                }
+            }
+        }
+        cJSON_AddItemToArray(interfaces, entry);
+    }
+    return interfaces;
+}
+
+static esp_err_t netif_get_handler(httpd_req_t *req)
+{
+    cJSON *result = cJSON_CreateObject();
+    cJSON_AddItemToObject(result, "interfaces", network_interfaces_to_json());
+    return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Network interfaces: Success"));
+}
+
 static esp_err_t counters_reset_handler(httpd_req_t *req)
 {
     otInstance *ins = esp_openthread_get_instance();
@@ -2083,6 +2124,7 @@ static const httpd_uri_t s_uri_handlers[] = {
     {.uri = "/br/dataset", .method = HTTP_GET, .handler = dataset_get_handler},
     {.uri = "/br/dataset", .method = HTTP_POST, .handler = dataset_post_handler},
     {.uri = "/br/status", .method = HTTP_GET, .handler = status_get_handler},
+    {.uri = "/br/netif", .method = HTTP_GET, .handler = netif_get_handler},
     {.uri = "/br/status/counters/reset", .method = HTTP_POST, .handler = counters_reset_handler},
     {.uri = "/br/backup", .method = HTTP_GET, .handler = backup_get_handler},
     {.uri = "/br/restore", .method = HTTP_POST, .handler = restore_post_handler},

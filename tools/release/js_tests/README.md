@@ -16,7 +16,8 @@ node --version
 node --test .\backup_crypto.test.mjs
 ```
 
-The tests execute the production `backup_crypto.js` with the bundled Noble
+The tests execute the production `backup_crypto.js` at its browser URL
+`/br/backup-crypto.js`, with the bundled Noble
 modules. They cover Noble round trips, wrong passwords, tampering, strict
 envelope validation, production restore availability/parsing (including the
 legacy v1 format), native Web Crypto interoperability, operation without
