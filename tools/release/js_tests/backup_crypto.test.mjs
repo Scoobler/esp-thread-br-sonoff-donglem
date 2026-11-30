@@ -15,7 +15,7 @@ function installBrowserGlobals(crypto) {
 }
 
 installBrowserGlobals(webcrypto);
-const crypto = await import('./bundle/backup_crypto.js');
+const crypto = await import('./bundle/br/backup_crypto.js');
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -75,6 +75,58 @@ function restoreHarness(backup, decrypt = async () => ({})) {
   vm.createContext(context);
   vm.runInContext(`var inspectedBackup = null, restoreInspectionToken = 0, modalPreviousFocus = null;\n${source}`, context);
   return { context, controls };
+}
+
+function exportHarness(fetchBackup) {
+  const controls = Object.fromEntries([
+    'modalConfirm', 'modalCancel', 'restoreStatus',
+  ].map((id) => [id, {
+    disabled: false, checked: false, textContent: '', value: '', type: 'password', innerHTML: '',
+    classList: { add() {}, remove() {}, toggle() {} }, focus() {},
+    addEventListener() {}, set onclick(value) { this._onclick = value; }, get onclick() { return this._onclick; },
+  }]));
+  let downloads = 0;
+  const html = readFileSync(new URL('./bundle/settings.html', import.meta.url), 'utf8');
+  const source = html.slice(html.indexOf('var backupBusy'), html.indexOf('function clearRestoreState'));
+  const context = {
+    Object, document: {
+      getElementById: (id) => controls[id],
+    },
+    openModal: (_title, body) => {
+      for (const match of body.matchAll(/<input[^>]*\bid="([^"]+)"[^>]*>/g)) {
+        const element = match[0];
+        controls[match[1]] = {
+          checked: /\bchecked(?:\s|>)/.test(element), disabled: false, textContent: '', value: '',
+          type: (element.match(/\btype="([^"]+)"/) || [, 'text'])[1],
+          classList: { add() {}, remove() {}, toggle() {} }, focus() {},
+          addEventListener() {}, set onclick(value) { this._onclick = value; }, get onclick() { return this._onclick; },
+        };
+      }
+    },
+    closeModal: () => {}, showToast: () => {}, fetchBackup,
+    downloadBlob: () => { downloads += 1; },
+  };
+  vm.createContext(context);
+  vm.runInContext(source, context);
+  return { context, controls, downloads: () => downloads };
+}
+
+function resolveBrowserModuleGraph() {
+  const bundle = new URL('./bundle/', import.meta.url);
+  const pending = ['/br/backup-crypto.js'];
+  const resolved = new Set();
+  while (pending.length) {
+    const pathname = pending.pop();
+    if (resolved.has(pathname)) continue;
+    const source = readFileSync(new URL(pathname.slice(1), bundle), 'utf8');
+    resolved.add(pathname);
+    for (const match of source.matchAll(/^import\s+(?:[^'";]+?\s+from\s+)?['"]([^'"]+)['"]/gm)) {
+      const dependency = new URL(match[1], `http://dongle${pathname}`).pathname;
+      assert.ok(dependency.startsWith('/crypto/'), `unexpected dependency URL: ${dependency}`);
+      pending.push(dependency);
+    }
+  }
+  return resolved;
 }
 
 test('Noble encrypts and decrypts sensitive credentials', async () => {
@@ -142,6 +194,57 @@ test('Noble implementation operates without SubtleCrypto', async () => {
   installBrowserGlobals(webcrypto);
 });
 
+test('browser crypto module URLs resolve from /br into registered /crypto assets', () => {
+  const urls = resolveBrowserModuleGraph();
+  assert.deepEqual([...urls].sort(), [
+    '/br/backup-crypto.js',
+    '/crypto/noble-ciphers/_polyval.js',
+    '/crypto/noble-ciphers/aes.js',
+    '/crypto/noble-ciphers/cipher_utils.js',
+    '/crypto/noble-hashes/_md.js',
+    '/crypto/noble-hashes/_u64.js',
+    '/crypto/noble-hashes/hash_utils.js',
+    '/crypto/noble-hashes/hmac.js',
+    '/crypto/noble-hashes/pbkdf2.js',
+    '/crypto/noble-hashes/sha2.js',
+  ]);
+});
+
+test('failed backup attempts restore the create dialog state for a later attempt', async () => {
+  let attempts = 0;
+  const harness = exportHarness(async () => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('encryption unavailable');
+    return { sections: {} };
+  });
+  harness.context.openExportDialog();
+  assert.equal(harness.controls.exportDevice.checked, true);
+  assert.equal(harness.controls.exportSettings.checked, true);
+  assert.equal(harness.controls.exportWifi.checked, true);
+  assert.equal(harness.controls.exportDataset.checked, true);
+  harness.controls.exportEncrypt.checked = false;
+  harness.controls.exportAcknowledge.checked = true;
+  await harness.controls.modalConfirm.onclick();
+  assert.equal(harness.context.backupBusy, false);
+  assert.equal(harness.controls.modalConfirm.disabled, false);
+  assert.equal(harness.controls.restoreStatus.textContent, '');
+
+  harness.context.openExportDialog();
+  harness.controls.exportEncrypt.checked = false;
+  harness.controls.exportAcknowledge.checked = true;
+  await harness.controls.modalConfirm.onclick();
+  assert.equal(attempts, 2);
+  assert.equal(harness.downloads(), 1);
+  assert.equal(harness.context.backupBusy, false);
+  assert.equal(harness.controls.modalConfirm.disabled, false);
+  assert.equal(harness.controls.restoreStatus.textContent, 'Backup created.');
+
+  harness.context.openExportDialog();
+  harness.controls.modalCancel.onclick();
+  assert.equal(harness.context.backupBusy, false);
+  assert.equal(harness.controls.modalConfirm.disabled, false);
+});
+
 test('production Settings-page parser accepts v1 and legacy backups and enables only present sections', async () => {
   const fixture = JSON.parse(readFileSync(new URL('./bundle/fixtures/v1-wifi-only.json', import.meta.url), 'utf8'));
   const wifiOnly = restoreHarness(fixture);
@@ -184,6 +287,10 @@ test('production Settings page keeps unavailable sections disabled and has no na
   assert.doesNotMatch(html, /data-restore-key|restoreSettingList/);
   assert.match(html, /modalResolver/);
   assert.match(html, /fetch\('\/br\/dataset\?include=tlvs'/);
+  assert.match(html, /id="datasetGetBtn"[^>]*>Get Dataset/);
+  assert.match(html, /function toggleDatasetVisibility/);
+  assert.match(html, /function toggleExportPasswords/);
+  assert.match(html, /confirmation\.type = reveal \? 'text' : 'password'/);
 });
 
 test('reports encryption and decryption duration', async (t) => {

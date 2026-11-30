@@ -49,7 +49,8 @@
             <label class="form-label" for="datasetValue">Complete Active Dataset</label>
             <input class="form-input dataset-value" id="datasetValue" type="password" readonly autocomplete="off"
                    placeholder="Hidden until requested">
-            <button type="button" class="btn btn-secondary btn-sm" id="datasetRevealBtn" onclick="revealDataset()">Reveal</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="datasetGetBtn" onclick="getDataset()">Get Dataset</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="datasetRevealBtn" onclick="toggleDatasetVisibility()" disabled>Reveal</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="copyDataset()">Copy</button>
         </div>
         <div class="form-group">
@@ -267,7 +268,10 @@ function openModal(title, body, confirmLabel) {
     var modal = document.getElementById('modal');
     document.getElementById('modalTitle').textContent = title;
     document.getElementById('modalBody').innerHTML = body;
-    document.getElementById('modalConfirm').textContent = confirmLabel || 'Continue';
+    var confirm = document.getElementById('modalConfirm'), cancel = document.getElementById('modalCancel');
+    confirm.textContent = confirmLabel || 'Continue';
+    confirm.disabled = false;
+    cancel.disabled = false;
     modalPreviousFocus = document.activeElement;
     modal.classList.remove('hidden');
     document.getElementById('modalConfirm').focus();
@@ -315,6 +319,14 @@ function revealPassword(id, button) {
     button.textContent = input.type === 'password' ? 'Reveal' : 'Hide';
 }
 
+function toggleExportPasswords(button) {
+    var password = document.getElementById('exportPassword'), confirmation = document.getElementById('exportPasswordConfirm');
+    var reveal = password.type === 'password';
+    password.type = reveal ? 'text' : 'password';
+    confirmation.type = reveal ? 'text' : 'password';
+    button.textContent = reveal ? 'Hide' : 'Reveal';
+}
+
 async function fetchBackup(selection, encrypt, password) {
     var names = Object.keys(selection).filter(function(k) { return selection[k]; });
     if (!names.length) throw new Error('Select at least one backup section');
@@ -348,21 +360,27 @@ async function fetchBackup(selection, encrypt, password) {
 
 var backupBusy = false;
 
+function finishBackupAttempt(message) {
+    backupBusy = false;
+    document.getElementById('modalConfirm').disabled = false;
+    if (message !== undefined) document.getElementById('restoreStatus').textContent = message;
+}
+
 function openExportDialog() {
     var body = '<p>Select the sections to include. Sensitive sections are fetched only when selected.</p>' +
         '<label class="backup-option"><input type="checkbox" id="exportDevice" checked> Device settings</label>' +
         '<label class="backup-option"><input type="checkbox" id="exportSettings" checked> Advanced Thread settings</label>' +
-        '<label class="backup-option"><input type="checkbox" id="exportWifi"> Wi-Fi configuration</label>' +
-        '<label class="backup-option"><input type="checkbox" id="exportDataset"> Active Thread dataset</label>' +
+        '<label class="backup-option"><input type="checkbox" id="exportWifi" checked> Wi-Fi configuration</label>' +
+        '<label class="backup-option"><input type="checkbox" id="exportDataset" checked> Active Thread dataset</label>' +
         '<hr><label class="backup-option"><input type="checkbox" id="exportEncrypt" checked> Encrypt selected sensitive sections</label>' +
         '<div id="exportPasswordFields" class="hidden"><label class="form-label" for="exportPassword">Backup password</label>' +
         '<input class="form-input" id="exportPassword" type="password" autocomplete="new-password">' +
         '<label class="form-label" for="exportPasswordConfirm">Confirm password</label>' +
         '<input class="form-input" id="exportPasswordConfirm" type="password" autocomplete="new-password">' +
-        '<button type="button" class="btn btn-secondary btn-sm" onclick="revealPassword(\'exportPassword\', this)">Reveal</button></div>' +
+        '<button type="button" class="btn btn-secondary btn-sm" onclick="toggleExportPasswords(this)">Reveal</button></div>' +
         '<label class="backup-option hidden" id="exportPlainAck"><input type="checkbox" id="exportAcknowledge"> I understand this file contains unencrypted credentials.</label>';
     openModal('Create backup', body, 'Create');
-    document.getElementById('modalCancel').onclick = closeModal;
+    document.getElementById('modalCancel').onclick = function() { finishBackupAttempt(); closeModal(); };
     function updateEncryptionControls() {
         var encrypt = document.getElementById('exportEncrypt').checked;
         var sensitive = document.getElementById('exportWifi').checked || document.getElementById('exportDataset').checked;
@@ -388,8 +406,13 @@ function openExportDialog() {
             var backup = await fetchBackup(selection, value && sensitive, password);
             downloadBlob(backup, value && sensitive ? 'dongle-m-backup-encrypted.json' : (sensitive ? 'dongle-m-backup-plaintext.json' : 'dongle-m-backup.json'));
             document.getElementById('restoreStatus').textContent = 'Backup created.';
-        } catch (e) { showToast(e.message || 'Backup failed', 'error'); }
-        finally { password = ''; backupBusy = false; }
+        } catch (e) {
+            finishBackupAttempt('');
+            showToast(e.message || 'Backup failed', 'error');
+        } finally {
+            password = '';
+            if (backupBusy) finishBackupAttempt('Backup created.');
+        }
     };
 }
 
@@ -493,19 +516,33 @@ async function requestDataset() {
     return data.result.tlvs;
 }
 
-async function revealDataset() {
+async function getDataset() {
     var input = document.getElementById('datasetValue'), button = document.getElementById('datasetRevealBtn');
-    if (input.value) { input.value = ''; button.textContent = 'Reveal'; return; }
-    try { input.value = await requestDataset(); button.textContent = 'Hide'; }
-    catch (e) { showToast(e.message || 'Active dataset unavailable', 'error'); }
+    try {
+        input.value = await requestDataset();
+        input.type = 'password';
+        button.disabled = false;
+        button.textContent = 'Reveal';
+        document.getElementById('datasetStatus').textContent = 'Dataset loaded and masked.';
+        return input.value;
+    } catch (e) {
+        document.getElementById('datasetStatus').textContent = '';
+        showToast(e.message || 'Active dataset unavailable', 'error');
+        throw e;
+    }
+}
+
+function toggleDatasetVisibility() {
+    var input = document.getElementById('datasetValue'), button = document.getElementById('datasetRevealBtn');
+    if (!input.value) { showToast('Get the Active Dataset first', 'error'); return; }
+    input.type = input.type === 'password' ? 'text' : 'password';
+    button.textContent = input.type === 'password' ? 'Reveal' : 'Hide';
 }
 
 async function copyDataset() {
     try {
-        var value = document.getElementById('datasetValue').value || await requestDataset();
+        var input = document.getElementById('datasetValue'), value = input.value || await getDataset();
         await navigator.clipboard.writeText(value);
-        document.getElementById('datasetValue').value = value;
-        document.getElementById('datasetRevealBtn').textContent = 'Hide';
         showToast('Active dataset copied', 'success');
     } catch (e) { showToast(e.message || 'Could not copy the Active Dataset', 'error'); }
 }
@@ -520,7 +557,8 @@ function replaceDataset() {
             document.getElementById('datasetReplacement').value = ''; value = '';
             if (d.error !== 0) { document.getElementById('datasetStatus').textContent = d.message || 'Replacement failed'; showToast(d.message || 'Dataset replacement failed', 'error'); return; }
             document.getElementById('datasetStatus').textContent = 'Saved: ' + (d.result && d.result.status || 'applied');
-            document.getElementById('datasetValue').value = ''; document.getElementById('datasetRevealBtn').textContent = 'Reveal';
+            document.getElementById('datasetValue').value = ''; document.getElementById('datasetValue').type = 'password';
+            document.getElementById('datasetRevealBtn').textContent = 'Reveal'; document.getElementById('datasetRevealBtn').disabled = true;
             loadDatasetSummary(); showToast('Active Dataset replaced', 'success');
         }).catch(function() { value = ''; document.getElementById('datasetReplacement').value = ''; document.getElementById('datasetStatus').textContent = 'Connection error'; showToast('Connection error', 'error'); });
     });

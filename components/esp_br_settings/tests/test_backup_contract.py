@@ -9,6 +9,7 @@ import json
 import pathlib
 import re
 import unittest
+from urllib.parse import urljoin, urlparse
 
 
 ROOT = pathlib.Path(__file__).parents[1]
@@ -117,6 +118,7 @@ class BackupContractTests(unittest.TestCase):
     def test_sensitive_sections_are_explicit_and_separate(self):
         value = validate_backup(json.loads((pathlib.Path(__file__).parent / "fixtures" / "v1-wifi-only.json").read_text()))
         sections = value["sections"]
+        self.assertNotIn("device", sections)
         self.assertTrue(sections["wifi"]["included"])
         self.assertTrue(sections["wifi"]["sensitive"])
         self.assertFalse(sections["active_thread_dataset"]["included"])
@@ -175,6 +177,46 @@ class BackupContractTests(unittest.TestCase):
         self.assertNotIn('restoreSettingList', html)
         self.assertIn('modalResolver', html)
         self.assertNotRegex(html, r'\b(?:alert|confirm|prompt)\s*\(')
+
+    def test_browser_crypto_import_urls_map_to_extension_assets_before_spiffs(self):
+        source = SOURCE.read_text()
+        entry = CRYPTO.read_text()
+        self.assertIn("from '../crypto/noble-ciphers/aes.js'", entry)
+        self.assertIn("from '../crypto/noble-hashes/pbkdf2.js'", entry)
+        self.assertIn("from '../crypto/noble-hashes/sha2.js'", entry)
+
+        asset_block = source[source.index('static const web_asset_t s_web_assets[]'):
+                             source.index('static esp_err_t web_asset_handler')]
+        served = set(re.findall(r'\{"([^"]+)",', asset_block))
+        pending = [("/br/backup-crypto.js", entry)]
+        resolved = set()
+        while pending:
+            module_url, module_source = pending.pop()
+            if module_url in resolved:
+                continue
+            resolved.add(module_url)
+            self.assertIn(module_url, served)
+            for specifier in re.findall(r'^import\s+(?:[^\'\";]+?\s+from\s+)?[\'\"]([^\'\"]+)[\'\"]', module_source, re.MULTILINE):
+                dependency = urlparse(urljoin('http://dongle' + module_url, specifier)).path
+                self.assertTrue(dependency.startswith('/crypto/'))
+                pending.append((dependency, (ROOT / 'web' / dependency.lstrip('/')).read_text()))
+        self.assertEqual(len(resolved), 10)
+        handler_block = source[source.index('static const httpd_uri_t s_uri_handlers[]'):
+                               source.index('static esp_err_t register_uri_handlers')]
+        self.assertIn('{.uri = "/crypto/*", .method = HTTP_GET, .handler = web_asset_handler}', handler_block)
+        web_server = (ROOT.parents[1] / 'components' / 'esp_ot_br_server' / 'src' / 'esp_br_web.c').read_text()
+        self.assertLess(web_server.index('s_web_extensions[i].register_fn'),
+                        web_server.index('httpd_register_uri_handler(s_server.handle, &default_uris_get)'))
+
+    def test_export_ui_has_all_sections_defaulted_and_recoverable_state(self):
+        html = (ROOT / 'web' / 'settings.html').read_text()
+        for section in ('exportDevice', 'exportSettings', 'exportWifi', 'exportDataset'):
+            self.assertRegex(html, rf'id="{section}" checked')
+        self.assertIn('function finishBackupAttempt(message)', html)
+        self.assertIn("finishBackupAttempt('');", html)
+        self.assertIn("finishBackupAttempt('Backup created.');", html)
+        self.assertIn('function toggleExportPasswords(button)', html)
+        self.assertIn('confirmation.type = reveal ? \'text\' : \'password\';', html)
 
     def test_bundled_licenses_are_complete_mit_notices(self):
         web = ROOT / 'web' / 'crypto'

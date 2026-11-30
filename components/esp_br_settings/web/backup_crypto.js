@@ -5,9 +5,11 @@
  * under their MIT licences. No password or plaintext sensitive value is sent
  * to the device by this module.
  */
-import { gcm } from './crypto/noble-ciphers/aes.js';
-import { pbkdf2Async } from './crypto/noble-hashes/pbkdf2.js';
-import { sha256 } from './crypto/noble-hashes/sha2.js';
+/* This module is served as /br/backup-crypto.js. Keep dependencies at /crypto/,
+ * which is registered by the settings extension before the SPIFFS catch-all. */
+import { gcm } from '../crypto/noble-ciphers/aes.js';
+import { pbkdf2Async } from '../crypto/noble-hashes/pbkdf2.js';
+import { sha256 } from '../crypto/noble-hashes/sha2.js';
 
 const FORMAT = 'dongle-m-backup';
 const VERSION = 1;
