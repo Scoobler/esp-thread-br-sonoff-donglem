@@ -75,6 +75,19 @@ static esp_err_t store_netmode(dongle_m_netmode_t mode)
     return err;
 }
 
+static esp_err_t reset_netmode(void)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_erase_key(handle, NVS_NETMODE);
+        err = err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+        err = err == ESP_OK ? nvs_commit(handle) : err;
+        nvs_close(handle);
+    }
+    return err;
+}
+
 static esp_err_t store_hostname(const char *hostname)
 {
     /* NULL removes the stored hostname, so the Kconfig default applies again. */
@@ -105,16 +118,17 @@ static bool hostname_valid(const char *hostname)
     return true;
 }
 
-static void apply_mdns_hostname(const char *hostname)
+static esp_err_t apply_mdns_hostname(const char *hostname)
 {
     char current[MDNS_NAME_BUF_LEN] = {0};
     if (mdns_hostname_get(current) == ESP_OK && strcmp(current, hostname) == 0) {
-        return;
+        return ESP_OK;
     }
     esp_err_t err = mdns_hostname_set(hostname);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Failed to set mDNS hostname %s: %s", hostname, esp_err_to_name(err));
     }
+    return err;
 }
 
 static void print_settings(void)
@@ -132,17 +146,28 @@ static void print_usage(void)
 {
     printf("Usage:\n"
            "  dongle show\n"
-           "  dongle netmode auto|ethernet|wifi\n"
+           "  dongle netmode auto|ethernet|wifi|--default\n"
            "  dongle hostname <name>|--default\n"
            "  dongle reboot\n");
 }
 
 static int cmd_netmode(const char *value)
 {
+    if (strcmp(value, "--default") == 0) {
+        esp_err_t err = reset_netmode();
+        if (err != ESP_OK) {
+            printf("Failed to reset the network mode: %s\n", esp_err_to_name(err));
+            return 1;
+        }
+        printf("Network mode reset to the compiled default (%s); run 'dongle reboot' to apply\n",
+               k_netmode_names[default_netmode()]);
+        return 0;
+    }
     for (dongle_m_netmode_t mode = DONGLE_M_NETMODE_AUTO; mode <= DONGLE_M_NETMODE_WIFI; mode++) {
         if (strcmp(value, k_netmode_names[mode]) == 0) {
-            if (store_netmode(mode) != ESP_OK) {
-                printf("Failed to store the network mode\n");
+            esp_err_t err = store_netmode(mode);
+            if (err != ESP_OK) {
+                printf("Failed to store the network mode: %s\n", esp_err_to_name(err));
                 return 1;
             }
             printf("Network mode set to %s; run 'dongle reboot' to apply\n", k_netmode_names[mode]);
@@ -161,11 +186,16 @@ static int cmd_hostname(const char *value)
                HOSTNAME_MAX_LEN);
         return 1;
     }
-    if (store_hostname(reset ? NULL : value) != ESP_OK) {
-        printf("Failed to store the hostname\n");
+    esp_err_t err = store_hostname(reset ? NULL : value);
+    if (err != ESP_OK) {
+        printf("Failed to store the hostname: %s\n", esp_err_to_name(err));
         return 1;
     }
-    apply_mdns_hostname(reset ? CONFIG_ESP_BR_DONGLE_M_HOSTNAME : value);
+    err = apply_mdns_hostname(reset ? CONFIG_ESP_BR_DONGLE_M_HOSTNAME : value);
+    if (err != ESP_OK) {
+        printf("Hostname stored, but mDNS application failed: %s; retry after 'dongle reboot'\n", esp_err_to_name(err));
+        return 1;
+    }
     printf("Hostname set to %s; the mDNS name changes now, the DHCP hostname after 'dongle reboot'\n",
            reset ? CONFIG_ESP_BR_DONGLE_M_HOSTNAME : value);
     return 0;
@@ -206,7 +236,7 @@ void dongle_m_settings_init(void)
     const esp_console_cmd_t command = {
         .command = "dongle",
         .help = "Show or change Dongle-M settings: "
-                "dongle [show | netmode auto|ethernet|wifi | hostname <name>|--default | reboot]",
+                "dongle [show | netmode auto|ethernet|wifi|--default | hostname <name>|--default | reboot]",
         .func = &cmd_dongle,
     };
     esp_err_t err = esp_console_cmd_register(&command);

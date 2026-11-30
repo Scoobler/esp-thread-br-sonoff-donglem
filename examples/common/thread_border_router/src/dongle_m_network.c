@@ -117,6 +117,10 @@ static void state_set_ethernet(bool link, bool ip, bool set_link, bool set_ip)
     if (runtime_task) {
         xTaskNotifyGive(runtime_task);
     }
+    if (dongle_m_settings_netmode() == DONGLE_M_NETMODE_ETHERNET) {
+        dongle_m_network_state_t state = state_snapshot();
+        dongle_m_led_set_ethernet_fault(!state.eth_link || !state.eth_ip);
+    }
 }
 
 static esp_netif_t *netif_for_ifkey(const char *ifkey)
@@ -409,6 +413,7 @@ static bool wait_for_ethernet_only(void)
     /* Ethernet-only never starts Wi-Fi or the provisioning SoftAP, so it waits for Ethernet as long as it takes.
      * The "dongle netmode" console command stays available to switch modes. */
     ESP_LOGI(TAG, "Ethernet-only mode; waiting for Ethernet without Wi-Fi fallback");
+    dongle_m_led_set_ethernet_fault(true);
     while (!wait_for(ETH_READY, ETHERNET_ONLY_REMINDER_MS)) {
         ESP_LOGW(TAG, "Ethernet-only mode; still waiting for an Ethernet IPv4 address");
     }
@@ -580,6 +585,7 @@ esp_err_t dongle_m_network_select_backbone(esp_netif_t **backbone)
             }
         }
         state_set_selected(DONGLE_M_INFRA_ETHERNET);
+        dongle_m_led_set_ethernet_fault(false);
         dongle_m_led_set_interface(DONGLE_M_LED_INTERFACE_ETHERNET);
         ESP_LOGI(TAG, "Selected Ethernet backbone");
 #if CONFIG_ESP_BR_DONGLE_M_WEB_GATE
