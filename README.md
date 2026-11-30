@@ -41,11 +41,11 @@ Both files include matching SHA-256 checksums. Neither image updates the MG24 Op
 
 Previous versions, including v2.2.0, remain available under [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases).
 
-### v2.4.0 RC3 status
+### v2.4.0 RC4 status
 
-The local v2.4.0 RC3 candidate simplifies backup and restore to four complete sections, corrects
-defaults-only and persistent-device exports, tightens validation/rollback and serial typing, and
-adds dedicated masked Active Dataset controls. It is not a published release and remains subject
+The local v2.4.0 RC4 candidate corrects browser encryption-module routing, makes Active Dataset
+retrieval explicitly masked until Reveal, and improves backup retry behavior. It retains the
+four-section backup and restore design. It is not a published release and remains subject
 to physical Dongle-M validation. Do not treat a successful build as a hardware pass.
 
 ---

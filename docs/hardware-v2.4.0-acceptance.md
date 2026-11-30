@@ -1,4 +1,4 @@
-# v2.4.0 RC3 candidate hardware acceptance
+# v2.4.0 RC4 candidate hardware acceptance
 
 This is the hardware-validation matrix for the local v2.4.0 candidate. It is
 not a release approval record. Promotion remains blocked until the user
@@ -6,17 +6,17 @@ explicitly reports `HARDWARE PASS`.
 
 ## Candidate
 
-- Project source: `ba31a33ee72bca067c84063e2fe9e055d68678de` (v2.4.0 RC3
+- Project source: `17b948a03f56bf94867171d03b9a97af5d0260d3` (v2.4.0 RC4
   firmware-relevant candidate source)
 - Upstream baseline: `847d04f9211d37f082d660fa1f54944d496fca16`
 - ESP-IDF: v5.5.6
-- Fresh image: `sonoff-dongle-m-otbr-v2.4.0-rc3.bin`, flash at `0x0`,
-  6,946,816 bytes, SHA-256 `13f3c41c8f33bbb51c49b696e6677700f627ab2d1d6dad0f8aef6d6e4d7a6030`
-- Upgrade image: `sonoff-dongle-m-otbr-v2.4.0-rc3-upgrade.bin`, flash at
+- Fresh image: `sonoff-dongle-m-otbr-v2.4.0-rc4.bin`, flash at `0x0`,
+  6,946,816 bytes, SHA-256 `1f1080ab48e49d7bf76145bbac706316b7c0dadab040303fa2a99db2d8dc869c`
+- Upgrade image: `sonoff-dongle-m-otbr-v2.4.0-rc4-upgrade.bin`, flash at
   `0x20000` only, 6,815,744 bytes, SHA-256
-  `024f08d8a2947570af005b10ad43af0a09f16aa133fbcddbfc1f3d0c3cc3442d`
-- Portable JavaScript test ZIP: `dongle-m-backup-js-tests.zip`, 79,919 bytes,
-  SHA-256 `d13b4e970fbed73c3ab138963dddc15d9138bb02795525a258982952e33a97df`
+  `033087933e99b1302f85284a97b5b98a51a3cb79a3c5dd2d5f35ac065634a6bc`
+- Portable JavaScript test ZIP: `dongle-m-backup-js-tests.zip`, 81,431 bytes,
+  SHA-256 `67c9b357a48d8945bf268472a36767d1f95742bdac1ddd6db9fb1eee8fa60fec`
 
 ## Matrix
 
@@ -41,6 +41,8 @@ explicitly reports `HARDWARE PASS`.
 | Multiple border routers | Two Dongle-M devices on one Thread network share the expected partition; TREL peer discovery and traffic work. |
 | Matter operation | Existing Matter devices remain usable and a new Matter device can be commissioned. |
 | Backup/restore | Settings-only, Wi-Fi-only, dataset-only and complete exports restore selectively; encrypted and plaintext flows work; legacy/incomplete imports, cross-device restore, wrong passwords, corrupted files, and excluded TX power/CCA are handled safely. |
+| RC3 hardware pass scope | Upgrade, boot, connectivity, serial commands, backbone, hostname, radio diagnostics, TREL controls and serial dataset validation passed during RC3 testing. This is not an RC4 `HARDWARE PASS`. |
+| RC4 targeted retest | Encrypt/decrypt uses every `/crypto/` module successfully; Get Dataset stays masked until Reveal/Hide; all four default export sections, both password fields, repeated export after failure, and status cleanup work as expected. |
 | Backup/restore corrections | Ordinary export contains no sensitive placeholders; selected sections alone are fetched; Web UI uses custom dialogs, masked passwords, explicit plaintext acknowledgement and clear unavailable-section messages. |
 | Validation and rollback | Malformed/unsupported/unknown inputs are rejected before mutation; failed settings, device, Wi-Fi and dataset writes attempt rollback and report partial failure. |
 | Persistence and soak | Reboot/power-cycle persistence, partition/connectivity behavior, and a longer multi-border-router soak remain stable. |

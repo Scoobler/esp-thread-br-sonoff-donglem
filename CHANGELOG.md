@@ -35,6 +35,22 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### v2.4.0 RC4 local candidate
+
+- Corrected browser encryption module URLs: `/br/backup-crypto.js` now resolves
+  every Noble dependency through the registered `/crypto/` extension assets,
+  ahead of the SPIFFS catch-all.
+- Added explicit **Get Dataset** and Reveal/Hide behavior so a retrieved Active
+  Dataset stays masked until deliberately revealed.
+- Defaulted all four backup sections, made backup-password Reveal/Hide cover
+  both password fields, and restored export modal/busy/status state after
+  cancellation, failure, and success.
+- Corrected the Wi-Fi-only backup fixture and added regression coverage for
+  browser module URL resolution and a failed backup followed by a successful
+  retry.
+- Built locally with ESP-IDF v5.5.6. RC4 has not received `HARDWARE PASS`;
+  do not merge, tag, publish, or deploy it.
+
 ### v2.4.0 RC3 local candidate
 
 - Targeted functional corrections from RC2: saved device settings now back up the
