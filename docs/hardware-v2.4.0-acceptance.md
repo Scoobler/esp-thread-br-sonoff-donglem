@@ -1,4 +1,4 @@
-# v2.4.0 candidate hardware acceptance
+# v2.4.0 RC3 candidate hardware acceptance
 
 This is the hardware-validation matrix for the local v2.4.0 candidate. It is
 not a release approval record. Promotion remains blocked until the user
@@ -6,14 +6,17 @@ explicitly reports `HARDWARE PASS`.
 
 ## Candidate
 
-- Project source: `c0e6609` (v2.4.0 RC2 firmware candidate corrections)
+- Project source: `ba31a33ee72bca067c84063e2fe9e055d68678de` (v2.4.0 RC3
+  firmware-relevant candidate source)
 - Upstream baseline: `847d04f9211d37f082d660fa1f54944d496fca16`
 - ESP-IDF: v5.5.6
-- Fresh image: `sonoff-dongle-m-otbr-v2.4.0-rc2.bin`, flash at `0x0`,
-  6,946,816 bytes, SHA-256 `1d5b239cb4a41a5ae4a591115d9d89f21329814601e5e1f7d24fe4646751d375`
-- Upgrade image: `sonoff-dongle-m-otbr-v2.4.0-rc2-upgrade.bin`, flash at
+- Fresh image: `sonoff-dongle-m-otbr-v2.4.0-rc3.bin`, flash at `0x0`,
+  6,946,816 bytes, SHA-256 `13f3c41c8f33bbb51c49b696e6677700f627ab2d1d6dad0f8aef6d6e4d7a6030`
+- Upgrade image: `sonoff-dongle-m-otbr-v2.4.0-rc3-upgrade.bin`, flash at
   `0x20000` only, 6,815,744 bytes, SHA-256
-  `c27a619b3d397fc53ae1a05a51d8ae7d7716ada72a13919ca9374f81d35c102a`
+  `024f08d8a2947570af005b10ad43af0a09f16aa133fbcddbfc1f3d0c3cc3442d`
+- Portable JavaScript test ZIP: `dongle-m-backup-js-tests.zip`, 79,919 bytes,
+  SHA-256 `d13b4e970fbed73c3ab138963dddc15d9138bb02795525a258982952e33a97df`
 
 ## Matrix
 

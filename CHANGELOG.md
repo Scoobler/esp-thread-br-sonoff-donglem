@@ -35,6 +35,24 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### v2.4.0 RC3 local candidate
+
+- Targeted functional corrections from RC2: saved device settings now back up the
+  persistent network mode and hostname, selected backup sections are validated
+  before mutation, and failed multi-section restores attempt rollback.
+- Simplified backup/restore to four complete sections: device settings, Wi-Fi,
+  Active Thread dataset, and advanced Thread settings. Defaults-only device and
+  advanced sections are retained; unknown and obsolete settings are ignored
+  with warnings.
+- Added dedicated Active Dataset metadata and masked TLV controls, including
+  reveal/copy and validated replacement without browser local storage.
+- Corrected serial type handling, hostname parsing, reset-all validation, and
+  custom Web UI modal Escape handling. TX power and CCA remain read-only.
+- Built locally with ESP-IDF v5.5.6. This candidate is not hardware validated;
+  do not merge, tag, publish, or deploy it until `HARDWARE PASS` is reported.
+
+Contributed by Igor Sweet and @mRgAmEwAtCh.
+
 ### Changed
 
 - RC2 review corrections are implemented on the v2.4.0 candidate branch: device settings are
@@ -45,7 +63,7 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - Added explicit dongle wifi and dongle dataset console commands, including metadata-only
   output by default and opt-in sensitive dataset output.
 - Updated the Settings page with custom confirmation/password dialogs, masked credential
-  handling, individual restore choices and clear unavailable-section messaging.
+  handling, four complete restore sections and clear unavailable-section messaging.
 
 - Integrated PR #31 into the v2.3.1 baseline with contributor history preserved.
 - Corrected the local v2.4.0 RC1 packaging split: the Fresh merged image is
