@@ -175,7 +175,7 @@ jobs:
           dd if="${fresh}" of="${extracted_app}" bs=1 skip=$((0x20000)) status=none
 
           for image in "${extracted_app}" "${upgrade}"; do
-            actual="$(esptool.py --chip esp32 image_info --version 2 "${image}" | sed -n 's/^App version: //p')"
+            actual="$(python3 -m esptool --chip esp32 image_info --version 2 "${image}" | sed -n 's/^App version: //p')"
             if [[ "${actual}" != "${expected}" ]]; then
               echo "::error::Embedded application version for ${image} is '${actual:-missing}', expected '${expected}'"
               exit 1
