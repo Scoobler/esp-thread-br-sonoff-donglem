@@ -1,6 +1,7 @@
 import { ESPLoader, Transport } from "https://unpkg.com/esptool-js@0.7.1/bundle.js";
 import { isDmpkg1, parseDmpkg1, parseLegacyRaw, selectPublishedPackage, sha256 } from "./dmpkg.mjs";
 import { programAfterPreflight } from "./flash-preflight.mjs";
+import { createFlashProgress } from "./flash-progress.mjs";
 
 const $ = (id) => document.getElementById(id);
 const modeInputs = [...document.querySelectorAll('input[name="mode"]')];
@@ -118,8 +119,7 @@ async function flash() {
       throw Error(`Unsupported chip ${chip}. Dongle-M requires the original ESP32.`);
     }
     const fileArray = firmware.segments.map(segment => ({ data: segment.data, address: segment.address }));
-    const writtenBySegment = new Array(fileArray.length).fill(0);
-    const totalBytes = fileArray.reduce((sum, segment) => sum + segment.data.length, 0);
+    const flashProgress = createFlashProgress(fileArray);
     await programAfterPreflight({
       loader, segments: fileArray, destructive: mode.destructive, status,
       writeOptions: {
@@ -129,12 +129,14 @@ async function flash() {
         flashMode: mode.destructive ? "dio" : "keep",
         flashFreq: mode.destructive ? "40m" : "keep",
         flashSize: mode.destructive ? "16MB" : "keep",
-        reportProgress(index, written) {
-          writtenBySegment[index] = written;
-          $("progress").value = Math.min(100, 100 * writtenBySegment.reduce((sum, value) => sum + value, 0) / totalBytes);
+        reportProgress(index, written, total) {
+          $("progress").value = flashProgress.report(index, written, total);
         }
       }
     });
+    // writeFlash resolves only after esptool-js has completed its post-write
+    // verification.  Do not present a transfer-only completion as success.
+    $("progress").value = flashProgress.verified();
     // esptool-js v0.7.1 after("hard_reset") only deasserts RTS; it does
     // not pulse EN/reset. The Dongle-M can remain in ROM download mode.
     // Release GPIO0 (DTR=0), pulse EN low (RTS=1), then release EN.

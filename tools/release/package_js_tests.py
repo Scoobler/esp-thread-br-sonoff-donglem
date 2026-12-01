@@ -37,9 +37,12 @@ def main() -> None:
     copy_file(TESTS / "backup_crypto.test.mjs", output / "backup_crypto.test.mjs")
     copy_file(FLASHER / "dmpkg.mjs", output / "flasher" / "dmpkg.mjs")
     copy_file(FLASHER / "flash-preflight.mjs", output / "flasher" / "flash-preflight.mjs")
+    copy_file(FLASHER / "flash-progress.mjs", output / "flasher" / "flash-progress.mjs")
     copy_file(FLASHER / "tests" / "dmpkg.test.mjs", output / "flasher" / "tests" / "dmpkg.test.mjs")
     copy_file(FLASHER / "tests" / "flash-preflight.test.mjs",
               output / "flasher" / "tests" / "flash-preflight.test.mjs")
+    copy_file(FLASHER / "tests" / "flash-progress.test.mjs",
+              output / "flasher" / "tests" / "flash-progress.test.mjs")
     # Mirror the browser URL layout: /br/backup-crypto.js imports ../crypto/...
     # and therefore resolves to /crypto/... on the device.
     copy_file(WEB / "backup_crypto.js", output / "bundle" / "br" / "backup-crypto.js")
