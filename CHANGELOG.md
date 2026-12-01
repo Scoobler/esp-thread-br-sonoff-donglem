@@ -37,6 +37,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### v2.4.0 RC5 local candidate
 
+- Corrected Network Interfaces labels on Newlib Nano (`nt0`, `ot0`, `st0`, `en0`, `lo0`) and
+  now enumerate the lwIP list through `esp_netif_tcpip_exec()` to make reconnect, creation, and
+  removal safe. The HTTP response is sent only after that snapshot returns.
+- Independent execution of the portable JavaScript bundle passed all 11 tests without harness
+  modifications. RC4 overnight stability also passed. RC5 hardware testing passed 12 of 14 checks;
+  this candidate corrects the remaining network-diagnostics finding.
 - Removed the unreliable Dataset Copy action and all clipboard access. **Get Dataset**, Reveal/Hide,
   and manual selection/copy of the revealed read-only field remain available.
 - Corrected the portable browser-test bundle’s hyphenated `/br/backup-crypto.js` filename and the

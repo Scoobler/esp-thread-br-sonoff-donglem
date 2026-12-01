@@ -1,4 +1,4 @@
-# v2.4.0 RC5 candidate hardware acceptance
+# v2.4.0 RC5 network-diagnostics correction acceptance
 
 This is the hardware-validation matrix for the local v2.4.0 candidate. It is
 not a release approval record. Promotion remains blocked until the user
@@ -7,7 +7,8 @@ explicitly reports `HARDWARE PASS`.
 ## Candidate
 
 - Firmware-relevant source: `3b55c7983bfad1e23aa7fbe31456be0a0ff043a8` (RC5 implementation);
-  candidate documentation source: `3f7a1d1c1517865436bd7c74cc64268d32cb2997`
+  candidate documentation source: `3e1c763e69360bfb3c0eb5bd2c1f42ea9a8e6f2d`; network-diagnostics
+  correction: `9151d3e6ee39fb7fdfdf4ee8532edcf171cf145d`
 - Upstream baseline: `847d04f9211d37f082d660fa1f54944d496fca16`
 - ESP-IDF: v5.5.6
 - Fresh image: `sonoff-dongle-m-otbr-v2.4.0-rc5.bin`, flash at `0x0`,
@@ -44,7 +45,8 @@ explicitly reports `HARDWARE PASS`.
 | Matter operation | Existing Matter devices remain usable and a new Matter device can be commissioned. |
 | Backup/restore | Settings-only, Wi-Fi-only, dataset-only and complete exports restore selectively; encrypted and plaintext flows work; legacy/incomplete imports, cross-device restore, wrong passwords, corrupted files, and excluded TX power/CCA are handled safely. |
 | RC3 hardware pass scope | Upgrade, boot, connectivity, serial commands, backbone, hostname, radio diagnostics, TREL controls and serial dataset validation passed during RC3 testing. This is not an RC4 `HARDWARE PASS`. |
-| RC4 result and RC5 scope | RC4 passed fresh install, backup restoration, both supported RCP baud rates, new Matter commissioning and multi-router TREL traffic. Dataset Copy was the sole failed functional check; RC5 removes it, corrects the JavaScript harness, and adds read-only Network Interfaces. Stability soak remains in progress. |
+| RC4 result and RC5 scope | RC4 passed fresh install, backup restoration, both supported RCP baud rates, new Matter commissioning and multi-router TREL traffic. Dataset Copy was the sole failed functional check; RC5 removes it, corrects the JavaScript harness, and adds read-only Network Interfaces. RC4 overnight stability passed. |
+| RC5 hardware result | 12 of 14 checks passed. The remaining network-diagnostics finding is corrected here: interface labels use Nano-safe formatting and enumeration now runs in the ESP-IDF TCP/IP context. |
 | Backup/restore corrections | Ordinary export contains no sensitive placeholders; selected sections alone are fetched; Web UI uses custom dialogs, masked passwords, explicit plaintext acknowledgement and clear unavailable-section messages. |
 | Validation and rollback | Malformed/unsupported/unknown inputs are rejected before mutation; failed settings, device, Wi-Fi and dataset writes attempt rollback and report partial failure. |
 | Persistence and soak | Reboot/power-cycle persistence, partition/connectivity behavior, and a longer multi-border-router soak remain stable. |
@@ -53,7 +55,7 @@ explicitly reports `HARDWARE PASS`.
 
 - ESP-IDF v5.5.6 build completed successfully; the `/br/netif` endpoint, Radio page, and Settings page linked into the candidate.
 - Python backup-contract and upgrade-image regressions: 21 passed.
-- The portable JavaScript ZIP contains the corrected hyphenated module path and retry-dialog mocks. Node.js is not installed in this environment, so execution of that ZIP remains a host-runtime check.
+- Independent Node.js execution of the portable JavaScript ZIP passed all 11 tests without harness modifications.
 - The release remains blocked pending the explicit `HARDWARE PASS`; no merge, tag, push, or publication is authorized.
 
 ## Rollback
