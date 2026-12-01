@@ -238,6 +238,10 @@ On Linux/macOS, use `python3 -m esptool` instead of `py -m esptool`, and use the
 
 # First boot and network behaviour
 
+## OpenThread console availability
+
+OpenThread only starts after a usable Ethernet or Wi-Fi backbone connection has been established. While the device is waiting for network connectivity or operating in SoftAP provisioning mode, `ot` commands are unavailable. Complete network provisioning and allow OpenThread to initialise before issuing these commands. Reflashing is not necessary in this situation.
+
 ## MG24 RCP detection
 
 Before selecting Ethernet or Wi-Fi, the ESP32 probes the MG24 for a compatible
