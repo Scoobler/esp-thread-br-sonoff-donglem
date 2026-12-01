@@ -68,6 +68,14 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Configure Git safe directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The ESP-IDF container runs as a different user from checkout.
+          # Permit Git metadata reads only for this checked-out workspace.
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+
       - name: Validate approved GitHub Actions workflows
         shell: bash
         run: |
@@ -94,6 +102,19 @@ jobs:
 
           echo "Approved GitHub Actions workflow allowlist validated."
 
+      - name: Configure Git and determine project version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            PROJECT_VER="${GITHUB_REF_NAME}"
+          else
+            PROJECT_VER="$(git -C "${GITHUB_WORKSPACE}" describe --tags --always --dirty)"
+          fi
+
+          echo "PROJECT_VER=${PROJECT_VER}" >> "${GITHUB_ENV}"
+          echo "Building with PROJECT_VER=${PROJECT_VER}"
+
       - name: Build Dongle-M firmware
         shell: bash
         run: |
@@ -102,6 +123,7 @@ jobs:
           idf.py -B build-sonoff-dongle-m \
             -D SDKCONFIG=sdkconfig.sonoff_dongle_m \
             -D SDKCONFIG_DEFAULTS=sdkconfig.defaults.sonoff_dongle_m \
+            -D PROJECT_VER="${PROJECT_VER}" \
             build
 
       - name: Create merged flash image
@@ -131,6 +153,36 @@ jobs:
           python3 tools/release/create_upgrade_image.py \
             examples/basic_thread_border_router/build-sonoff-dongle-m \
             --output "artifacts/${UPGRADE_NAME}"
+
+      - name: Validate packaged image version metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          source /opt/esp/idf/export.sh
+
+          expected="${PROJECT_VER}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            fresh="artifacts/sonoff-dongle-m-otbr-${GITHUB_REF_NAME}.bin"
+            upgrade="artifacts/sonoff-dongle-m-otbr-${GITHUB_REF_NAME}-upgrade.bin"
+          else
+            fresh="artifacts/sonoff-dongle-m-otbr-ci.bin"
+            upgrade="artifacts/sonoff-dongle-m-otbr-ci-upgrade.bin"
+          fi
+          extracted_app="$(mktemp)"
+          trap 'rm -f "${extracted_app}"' EXIT
+
+          # The merged Fresh image contains the OTA application at its
+          # ESP-IDF-generated flash address; Upgrade begins at that address.
+          dd if="${fresh}" of="${extracted_app}" bs=1 skip=$((0x20000)) status=none
+
+          for image in "${extracted_app}" "${upgrade}"; do
+            actual="$(python3 -m esptool --chip esp32 image_info --version 2 "${image}" | sed -n 's/^App version: //p')"
+            if [[ "${actual}" != "${expected}" ]]; then
+              echo "::error::Embedded application version for ${image} is '${actual:-missing}', expected '${expected}'"
+              exit 1
+            fi
+            echo "Verified embedded application version ${actual} in ${image}"
+          done
 
       - name: Show firmware checksums
         shell: bash
