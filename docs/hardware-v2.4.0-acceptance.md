@@ -11,14 +11,14 @@ explicitly reports `HARDWARE PASS`.
   correction: `9151d3e6ee39fb7fdfdf4ee8532edcf171cf145d`
 - Upstream baseline: `847d04f9211d37f082d660fa1f54944d496fca16`
 - ESP-IDF: v5.5.6
-- Fresh image: `sonoff-dongle-m-otbr-v2.4.0-rc5.bin`, flash at `0x0`,
-  6,946,816 bytes, SHA-256 `14089a387f42fbc17330c513ba5c9ee13a4a301cf7ddab6e019474156833e0fc`
-- Upgrade image: `sonoff-dongle-m-otbr-v2.4.0-rc5-upgrade.bin`, flash at
+- Fresh image: `sonoff-dongle-m-otbr-v2.4.0-network-diagnostics.bin`, flash at `0x0`,
+  6,946,816 bytes, SHA-256 `0c7077ea5bb6035977e3e9bfb83ec16bda5e7cf0f303b04d309dc02598a51d46`
+- Upgrade image: `sonoff-dongle-m-otbr-v2.4.0-network-diagnostics-upgrade.bin`, flash at
   `0x20000` only, 6,815,744 bytes, SHA-256
-  `90a5677cf4159c93bd437260b6c54ca6f0a4eb0472cf2d24005af0c2cb5c2a63`
+  `c0d4b326e03914189945d98c4c90d9f985003095c70fc8e46f80c803aba73a65`
 - Portable JavaScript test ZIP: `dongle-m-backup-js-tests.zip`, 81,363 bytes,
-  SHA-256 `207b41cb36676079b62164defa324dc5704d49ca7418fd7d12b8c111b6f40fc4`
-- Build metadata: ESP-IDF project version `v2.3.1-29-g3f7a1d1`; this is a clean
+  SHA-256 `dfc886ae08b331e86f42e6c2f13b1db8b1e66f3fd13c6d855a3c06687a1eb257`
+- Build metadata: ESP-IDF project version `v2.3.1-32-ge23da8f`; this is a clean
   candidate-branch describe value and becomes `v2.4.0` when this exact source is tagged.
 
 ## Matrix
@@ -53,7 +53,7 @@ explicitly reports `HARDWARE PASS`.
 
 ## RC5 software validation
 
-- ESP-IDF v5.5.6 build completed successfully; the `/br/netif` endpoint, Radio page, and Settings page linked into the candidate.
+- ESP-IDF v5.5.6 build completed successfully; the synchronized `/br/netif` endpoint, Radio page, and Settings page linked into the candidate.
 - Python backup-contract and upgrade-image regressions: 21 passed.
 - Independent Node.js execution of the portable JavaScript ZIP passed all 11 tests without harness modifications.
 - The release remains blocked pending the explicit `HARDWARE PASS`; no merge, tag, push, or publication is authorized.
