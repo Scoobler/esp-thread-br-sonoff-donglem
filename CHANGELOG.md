@@ -12,6 +12,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - Creating a backup no longer fails on devices without Wi-Fi credentials or an active dataset:
   the backup dialog now unchecks and disables unavailable sections, and the error names any
   section that is still unavailable.
+- Saving an invalid hostname or network mode on the Settings page now explains why it was
+  rejected instead of only reporting "Settings: Invalid".
 
 ## [2.4.0] - 2026-12-01
 

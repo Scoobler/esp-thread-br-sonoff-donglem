@@ -148,6 +148,10 @@ static esp_err_t describe_device_settings(cJSON *array)
     return ESP_OK;
 }
 
+#define NETMODE_HINT "use auto, ethernet or wifi"
+#define HOSTNAME_HINT "use a single name (1-32 lowercase letters, digits or '-', no dots, not starting or ending " \
+                      "with '-'); the domain is added by your DHCP/DNS server"
+
 static esp_err_t update_device_settings(const cJSON *changes, cJSON *results, cJSON *errors, bool apply)
 {
     if (!cJSON_IsObject(changes)) return ESP_ERR_INVALID_ARG;
@@ -167,13 +171,14 @@ static esp_err_t update_device_settings(const cJSON *changes, cJSON *results, cJ
                 for (dongle_m_netmode_t mode = DONGLE_M_NETMODE_AUTO; mode <= DONGLE_M_NETMODE_WIFI; mode++) {
                     if (strcmp(item->valuestring, k_netmode_names[mode]) == 0) { new_mode = mode; found = true; break; }
                 }
-                if (!found) valid = false; else mode_changed = true;
-            } else valid = false;
+                if (found) mode_changed = true;
+                else { cJSON_AddStringToObject(errors, "device.netmode", NETMODE_HINT); valid = false; }
+            } else { cJSON_AddStringToObject(errors, "device.netmode", NETMODE_HINT); valid = false; }
         } else if (strcmp(item->string, "hostname") == 0) {
             if (cJSON_IsNull(item)) { new_hostname[0] = '\0'; hostname_changed = true; }
             else if (cJSON_IsString(item) && hostname_valid(item->valuestring)) {
                 snprintf(new_hostname, sizeof(new_hostname), "%s", item->valuestring); hostname_changed = true;
-            } else valid = false;
+            } else { cJSON_AddStringToObject(errors, "device.hostname", HOSTNAME_HINT); valid = false; }
         } else {
             cJSON_AddStringToObject(errors, item->string, "unknown or obsolete device setting"); valid = false;
         }
