@@ -154,15 +154,19 @@ jobs:
             examples/basic_thread_border_router/build-sonoff-dongle-m \
             --output "artifacts/${UPGRADE_NAME}"
 
-      - name: Validate tagged image version metadata
-        if: github.ref_type == 'tag'
+      - name: Validate packaged image version metadata
         shell: bash
         run: |
           set -euo pipefail
 
-          expected="${GITHUB_REF_NAME}"
-          fresh="artifacts/sonoff-dongle-m-otbr-${expected}.bin"
-          upgrade="artifacts/sonoff-dongle-m-otbr-${expected}-upgrade.bin"
+          expected="${PROJECT_VER}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            fresh="artifacts/sonoff-dongle-m-otbr-${GITHUB_REF_NAME}.bin"
+            upgrade="artifacts/sonoff-dongle-m-otbr-${GITHUB_REF_NAME}-upgrade.bin"
+          else
+            fresh="artifacts/sonoff-dongle-m-otbr-ci.bin"
+            upgrade="artifacts/sonoff-dongle-m-otbr-ci-upgrade.bin"
+          fi
           extracted_app="$(mktemp)"
           trap 'rm -f "${extracted_app}"' EXIT
 
