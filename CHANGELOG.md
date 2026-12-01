@@ -5,6 +5,16 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Creating a backup no longer fails on devices without Wi-Fi credentials or an active dataset:
+  the backup dialog now unchecks and disables unavailable sections, and the error names any
+  section that is still unavailable.
+- Saving an invalid hostname or network mode on the Settings page now explains why it was
+  rejected instead of only reporting "Settings: Invalid".
+
 ## [2.4.0] - 2026-12-01
 
 ### Added
