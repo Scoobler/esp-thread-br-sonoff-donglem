@@ -6,6 +6,7 @@ cmake_minimum_required(VERSION 3.5)
 # without changing Espressif's shared build system.  Tagged releases will
 # replace this development designation as part of the normal release flow.
 find_package(Git QUIET)
+if(NOT DEFINED PROJECT_VER)
 set(PROJECT_VER "v3.0.0-dev")
 if(GIT_FOUND)
     execute_process(
@@ -17,6 +18,7 @@ if(GIT_FOUND)
     if(DONGLE_M_SOURCE_REVISION_RESULT EQUAL 0 AND DONGLE_M_SOURCE_REVISION)
         set(PROJECT_VER "v3.0.0-dev-g${DONGLE_M_SOURCE_REVISION}")
     endif()
+endif()
 endif()
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)

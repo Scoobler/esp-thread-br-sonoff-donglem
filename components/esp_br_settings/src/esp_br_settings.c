@@ -1806,11 +1806,19 @@ static esp_err_t backup_get_handler(httpd_req_t *req)
 
     const cJSON *sections = cJSON_GetObjectItemCaseSensitive(backup, "sections");
     const char *section_names[] = {"device", "advanced_thread", "active_thread_dataset", "wifi"};
+    const char *section_labels[] = {"Device settings", "Advanced Thread settings", "Active Thread dataset",
+                                    "Wi-Fi configuration"};
+    char message[160] = "Selected configuration is unavailable: ";
+    size_t prefix_len = strlen(message);
     for (size_t i = 0; i < sizeof(section_names) / sizeof(section_names[0]); i++) {
         if (backup_section_unavailable(cJSON_GetObjectItemCaseSensitive(sections, section_names[i]))) {
-            cJSON_Delete(backup);
-            return send_error(req, "409 Conflict", "Selected configuration is unavailable", NULL);
+            size_t len = strlen(message);
+            snprintf(message + len, sizeof(message) - len, "%s%s", len > prefix_len ? ", " : "", section_labels[i]);
         }
+    }
+    if (strlen(message) > prefix_len) {
+        cJSON_Delete(backup);
+        return send_error(req, "409 Conflict", message, NULL);
     }
 
     snprintf(disposition, sizeof(disposition), "attachment; filename=\"dongle-m-backup-%02x%02x%02x%02x.json\"",

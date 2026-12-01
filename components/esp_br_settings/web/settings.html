@@ -25,7 +25,7 @@
         .modal-card h2 { margin-top: 0; }
         .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
         .backup-option { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0; }
-        .restore-choice.unavailable { opacity: .55; }
+        .restore-choice.unavailable, .backup-option.unavailable { opacity: .55; }
         .dataset-value { font-family: monospace; word-break: break-all; }
         @media (max-width: 700px) { .setting-row { grid-template-columns: 1fr; } }
     </style>
@@ -389,6 +389,20 @@ function openExportDialog() {
     document.getElementById('exportEncrypt').onchange = updateEncryptionControls;
     ['exportWifi', 'exportDataset'].forEach(function(id) { document.getElementById(id).onchange = updateEncryptionControls; });
     updateEncryptionControls();
+    function markExportUnavailable(id, note) {
+        var box = document.getElementById(id);
+        if (!box || box.disabled) return;
+        box.checked = false; box.disabled = true;
+        box.parentElement.classList.add('unavailable');
+        box.parentElement.appendChild(document.createTextNode(' (' + note + ')'));
+        updateEncryptionControls();
+    }
+    fetch('/br/wifi', {cache: 'no-store'}).then(function(r) { return r.json(); }).then(function(d) {
+        if (d.error === 0 && d.result && !d.result.configured) markExportUnavailable('exportWifi', 'not configured');
+    }).catch(function() {});
+    fetch('/br/dataset', {cache: 'no-store'}).then(function(r) {
+        if (r.status === 404) markExportUnavailable('exportDataset', 'no active dataset');
+    }).catch(function() {});
     document.getElementById('modalConfirm').onclick = async function() {
         if (backupBusy) return;
         var value = document.getElementById('exportEncrypt').checked;

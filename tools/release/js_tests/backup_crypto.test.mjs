@@ -77,7 +77,7 @@ function restoreHarness(backup, decrypt = async () => ({})) {
   return { context, controls };
 }
 
-function exportHarness(fetchBackup) {
+function exportHarness(fetchBackup, { wifiConfigured = true, datasetStatus = 200 } = {}) {
   const controls = Object.fromEntries([
     'modalConfirm', 'modalCancel', 'restoreStatus',
   ].map((id) => [id, {
@@ -100,11 +100,15 @@ function exportHarness(fetchBackup) {
           type: (element.match(/\btype="([^"]+)"/) || [, 'text'])[1],
           classList: { add() {}, remove() {}, toggle() {} }, focus() {},
           addEventListener() {}, set onclick(value) { this._onclick = value; }, get onclick() { return this._onclick; },
+          parentElement: { classList: { add() {} }, appendChild() {} },
         };
       }
     },
     closeModal: () => {}, showToast: () => {}, fetchBackup,
     downloadBlob: () => { downloads += 1; },
+    fetch: async (url) => url === '/br/wifi'
+      ? { status: 200, json: async () => ({ error: 0, result: { configured: wifiConfigured } }) }
+      : { status: datasetStatus, json: async () => ({}) },
   };
   vm.createContext(context);
   vm.runInContext(source, context);
@@ -210,6 +214,18 @@ test('browser crypto module URLs resolve from /br into registered /crypto assets
   ]);
 });
 
+test('backup dialog unchecks and disables sections the device does not have', async () => {
+  const harness = exportHarness(async () => ({ sections: {} }), { wifiConfigured: false, datasetStatus: 404 });
+  harness.context.openExportDialog();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(harness.controls.exportWifi.checked, false);
+  assert.equal(harness.controls.exportWifi.disabled, true);
+  assert.equal(harness.controls.exportDataset.checked, false);
+  assert.equal(harness.controls.exportDataset.disabled, true);
+  assert.equal(harness.controls.exportDevice.checked, true);
+  assert.equal(harness.controls.exportSettings.checked, true);
+});
+
 test('failed backup attempts restore the create dialog state for a later attempt', async () => {
   let attempts = 0;
   const harness = exportHarness(async () => {
@@ -290,6 +306,8 @@ test('production Settings page keeps unavailable sections disabled and has no na
   assert.match(html, /id="datasetGetBtn"[^>]*>Get Dataset/);
   assert.match(html, /function toggleDatasetVisibility/);
   assert.match(html, /function toggleExportPasswords/);
+  assert.match(html, /markExportUnavailable\('exportWifi', 'not configured'\)/);
+  assert.match(html, /markExportUnavailable\('exportDataset', 'no active dataset'\)/);
   assert.match(html, /confirmation\.type = reveal \? 'text' : 'password'/);
 });
 

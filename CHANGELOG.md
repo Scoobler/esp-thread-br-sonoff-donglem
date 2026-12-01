@@ -77,6 +77,16 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - Checkpoint 4 rev2 corrects the staged GBL integrity check to hash and count
   the complete file, including the Gecko header.
 
+## [2.4.1] - 2026-12-01
+
+### Fixed
+
+- The backup dialog detects devices without Wi-Fi credentials or an active dataset:
+  the backup dialog now unchecks and disables unavailable sections, and the error names any
+  section that is still unavailable.
+- Saving an invalid hostname or network mode on the Settings page now explains why it was
+  rejected instead of only reporting "Settings: Invalid".
+
 ## [2.4.0] - 2026-12-01
 
 ### Added
