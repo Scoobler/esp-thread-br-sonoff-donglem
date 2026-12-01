@@ -8,6 +8,7 @@
 #include "border_router_launch.h"
 #include "dongle_m_led.h"
 #include "dongle_m_network.h"
+#include "dongle_m_settings.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -30,6 +31,9 @@
 #include "freertos/task.h"
 #if CONFIG_OPENTHREAD_BR_SOFTAP_SETUP
 #include "esp_br_wifi_config.h"
+#endif
+#if CONFIG_ESP_BR_SETTINGS
+#include "esp_br_settings.h"
 #endif
 #include "openthread/backbone_router_ftd.h"
 #include "openthread/border_router.h"
@@ -186,6 +190,9 @@ static void ot_br_init(void *ctx)
         otDatasetConvertToTlvs(&new_dataset, &dataset);
         ESP_LOGI(TAG, "Created new random Thread dataset");
     }
+#if CONFIG_ESP_BR_SETTINGS
+    esp_br_settings_apply_boot();
+#endif
     ESP_ERROR_CHECK(esp_openthread_auto_start(&dataset));
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     dongle_m_led_set_thread_ready(true);
@@ -206,6 +213,10 @@ void launch_openthread_border_router(const esp_openthread_config_t *config,
     ot_console_start();
 #endif
 
+#if CONFIG_ESP_BR_SETTINGS
+    ESP_ERROR_CHECK(esp_br_settings_init());
+#endif
+
 #if CONFIG_ESP_COEX_EXTERNAL_COEXIST_ENABLE
     ot_external_coexist_init();
 #endif
@@ -221,6 +232,7 @@ void launch_openthread_border_router(const esp_openthread_config_t *config,
     /* Network selection may block, so register the selected backbone before
      * esp_openthread_start() calls esp_openthread_init(). */
     dongle_m_led_init();
+    dongle_m_settings_init();
 #if CONFIG_OPENTHREAD_CLI_WIFI
     ESP_ERROR_CHECK(esp_ot_wifi_config_init());
 #endif

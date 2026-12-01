@@ -69,49 +69,69 @@ and this project uses [Semantic Versioning](https://semver.org/).
   yet verified. The browser flasher must also reject an invalid flash ID before
   any erase operation.
 
-### Documentation
+### Fixed
 
-- Rework the README for the published v2.3.0 release: make the installation
-  options easier to follow, clarify that the official Sonoff flasher accepts
-  only the full image, and remove obsolete vNEXT release text.
-- Distinguish the current Espressif Web UI from the original custom Web UI;
-  Active Dataset import/export remains available via the USB console, not
-  the current Web UI.
-- Clarify MG24 GPIO reset wiring versus the disabled automatic RCP recovery
-  handler, and fold the optional MG24 firmware procedure into a collapsible
-  section matching the dataset backup procedure.
-- Rename the project-specific browser interface to **Dongle-M Web Flasher**
-  and explicitly credit Espressif's esptool-js implementation.
+- Checkpoint 4 rev3 corrects recovery-controller stack corruption found in
+  rev2 by moving metadata and GBL-hash buffers to checked heap allocations,
+  preventing inlining into the startup path, and adding stack/heap diagnostics.
+- Checkpoint 4 rev2 corrects the staged GBL integrity check to hash and count
+  the complete file, including the Gecko header.
+
+## [2.4.0] - 2026-12-01
+
+### Added
+
+- Added the read-only **Network Interfaces** section at the bottom of the Radio page. It shows
+  interface names, IPv4 addresses, and all assigned IPv6 addresses, including link-local and ULA
+  addresses, from `GET /br/netif` on page load and the existing manual Refresh action. Resolves
+  [Issue #9](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/9).
+- Added persistent Dongle-M device and advanced Thread settings, a Settings page, Radio
+  diagnostics, encrypted browser-local backup/restore, and runtime TREL configuration through
+  the integrated [PR #31](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/pull/31).
+
+### Changed
+
+- Kept [Issue #30](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/30) open for
+  the remaining USB Web Flasher backup/restore workflow planned for v3.
 
 ### Fixed
 
-- Checkpoint 4 rev3: correct recovery-controller stack corruption exposed by
-  rev2 hardware testing. Move the metadata and GBL hash buffers to checked heap
-  allocations, keep their validators out of the startup/update stack frame, use
-  explicit heap-buffer capacities, and add engineering stack-high-water and
-  heap-integrity diagnostics. The corrected rev3 implementation was physically
-  exercised in the recorded recovery/retention stages, but is not released.
-- Checkpoint 4 rev2: fix automatic recovery's staged GBL integrity check to
-  hash and count the complete file, including the four-byte Gecko header. The
-  package producer already recorded the complete-file length and SHA-256; the
-  recovery consumer had consumed the header before hashing the remainder,
-  causing standard-package Zigbee recovery to stop with `ESP_ERR_INVALID_CRC`.
-  Add specific runtime diagnostics for metadata, package identity, GBL header,
-  length and SHA-256 failures, and avoid starting the RCP fault LED twice.
-- GitHub Pages deployment now uploads its website artifact in a separate job
-  before invoking `deploy-pages`, avoiding an artifact-discovery race observed
-  during the v2.3.0 tag deployment. A manual workflow-dispatch option can
-  redeploy the exact existing published release files without rebuilding or
-  moving an already-published version tag.
-- Fix the Pages deploy job's implicit success condition, which skipped
-  deployment when the firmware-build and release jobs were intentionally
-  skipped during manual redeployment.
-- Correct the hosted flasher's JavaScript syntax error that prevented release
-  manifest loading. Validate JavaScript syntax in CI and before Pages upload.
-- During manual Pages redeployment, deploy the current website source from
-  `main` alongside unmodified firmware and checksums from the specified release.
-- Update README and technical guidance to describe the published v2.3.0 release
-  rather than the previous prerelease state.
+- Use Newlib Nano-safe network-interface labels and take the lwIP interface snapshot in the TCP/IP
+  context, without holding a network lock while sending the HTTP response.
+- Network-interface diagnostics use a safe TCP/IP-context snapshot and Nano-safe labels.
+
+### Validation
+
+- Final hardware smoke testing passed 7/7 checks; interface labels were correct and TREL operated
+  bidirectionally. Validation covered fresh installation, backup restoration, both supported RCP
+  baud rates, new Matter commissioning, multi-router TREL traffic, and a completed overnight soak.
+- Independent JavaScript execution passed 11/11 tests; Python backup-contract and upgrade-image
+  regressions passed 22/22.
+
+Contributors: Igor Sweet and @mRgAmEwAtCh. The five original PR #31 commits and their authorship
+are retained in the release history.
+
+## [2.3.1] - 2026-11-30
+
+### Added
+
+- **Dongle-M device settings:** a `dongle` console command sets the network
+  mode (`auto`, `ethernet`, `wifi`) and the hostname. Ethernet-only never
+  starts Wi-Fi or the provisioning SoftAP; Wi-Fi-only skips Ethernet. A set
+  hostname is used for mDNS and as DHCP hostname. Settings are stored in NVS
+  and survive the Upgrade image; Kconfig provides the defaults. Proposed in
+  [#27](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/27),
+  implemented by Igor Sweet in
+  [PR #28](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/pull/28).
+- `dongle netmode --default` removes only the saved network-mode override so
+  the compiled default applies on reboot. It preserves all other NVS state.
+- Ethernet-only mode fast-flashes blue while Ethernet link or IPv4 is absent,
+  and returns to the normal Ethernet indication when connectivity returns.
+
+### Fixed
+
+- Report an immediate mDNS hostname-application failure separately from
+  successful hostname storage on the serial console.
 
 
 ## [2.3.0] - 2026-11-25
