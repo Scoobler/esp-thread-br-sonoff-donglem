@@ -1,0 +1,10 @@
+{
+  "format": "dongle-m-backup",
+  "version": 1,
+  "firmware": {"version": "2.4.0-rc1"},
+  "sections": {
+    "advanced_thread": {"included": false},
+    "wifi": {"included": true, "sensitive": true, "ssid": "test-network", "password": "test-password"},
+    "active_thread_dataset": {"included": false, "sensitive": true}
+  }
+}

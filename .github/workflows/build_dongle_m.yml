@@ -22,17 +22,40 @@ permissions:
 
 jobs:
   web_syntax:
-    name: Validate browser flasher JavaScript
+    name: Validate web JavaScript and host regressions
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Check JavaScript module syntax
         run: node --check site/flasher/flasher.js
+      - name: Validate browser backup JavaScript
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/release/package_js_tests.py \
+            --output /tmp/dongle-m-backup-js-tests
+          node --test /tmp/dongle-m-backup-js-tests/backup_crypto.test.mjs
+      - name: Run backup-contract regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover \
+            -s components/esp_br_settings/tests -p 'test_*.py' -v
+      - name: Run release-packaging regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tools/release/tests -p 'test_*.py' -v
 
   build:
     name: Build Dongle-M firmware
     if: github.event_name != 'workflow_dispatch' || inputs.pages_release_tag == ''
+    needs: web_syntax
     runs-on: ubuntu-latest
 
     container:
@@ -70,12 +93,6 @@ jobs:
           fi
 
           echo "Approved GitHub Actions workflow allowlist validated."
-
-      - name: Validate non-destructive upgrade packager
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -m unittest discover -s tools/release/tests -p 'test_*.py' -v
 
       - name: Build Dongle-M firmware
         shell: bash

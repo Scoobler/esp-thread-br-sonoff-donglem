@@ -9,9 +9,10 @@ This project provides a practical, self-contained OTBR solution with:
 - Ethernet and Wi-Fi networking
 - Ethernet-first connection policy with Wi-Fi fallback
 - OpenThread Border Router functionality
-- Thread network setup and a serial console for dataset backup/restore
-- Live Thread topology view
-- Persistent Thread network state
+- Persistent device and advanced Thread settings
+- Runtime TREL (Thread over Ethernet/Wi-Fi) configuration
+- Settings and Radio pages with live Thread, radio and network-interface diagnostics
+- Encrypted browser-local backup/restore plus serial dataset recovery
 - Home Assistant integration
 - Multiple Border Router support
 - RGB status indication, including a flashing-red RCP fault alarm
@@ -32,14 +33,20 @@ This project provides a practical, self-contained OTBR solution with:
 
 **[View the latest published GitHub Release](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases/latest)**
 
-The published **v2.3.1** release includes two ESP32 firmware files:
+The **v2.4.0** release includes two ESP32 firmware files:
 
-- `sonoff-dongle-m-otbr-v2.3.1.bin` — full merged firmware, written at `0x0` for Fresh installation (with full-chip erase).
-- `sonoff-dongle-m-otbr-v2.3.1-upgrade.bin` — settings-preserving Upgrade image, written at `0x20000` **only for compatible existing installations of this project's firmware**.
+- `sonoff-dongle-m-otbr-v2.4.0.bin` — full merged firmware, written at `0x0` for Fresh installation (with full-chip erase).
+- `sonoff-dongle-m-otbr-v2.4.0-upgrade.bin` — settings-preserving Upgrade image, written at `0x20000` **only for compatible existing installations of this project's firmware**.
 
 Both files include matching SHA-256 checksums. Neither image updates the MG24 OpenThread RCP.
 
 Previous versions, including v2.2.0, remain available under [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases).
+
+### v2.4.0 validation
+
+Hardware validation is complete: final smoke testing passed 7/7 checks, including correct Network
+Interfaces labels and bidirectional TREL operation. Independent JavaScript testing passed 11/11
+tests and Python regressions passed 22/22. Tagged-release firmware and checksums are built by CI.
 
 ---
 
@@ -95,6 +102,8 @@ In the Sonoff Web UI, open **EFR32MG24 → Operation Mode** and select **Thread 
 ## Dataset Backup & Upgrade Notes
 
 If the Dongle-M already belongs to a Thread network, keep a secure copy of its Active Operational Dataset before flashing or upgrading. **Fresh installation erases the ESP32 settings; the settings-preserving Upgrade option does not deliberately erase NVS.** Keep a backup even when using Upgrade.
+
+In v2.4.0, the onboard **Management → Settings** page can create an encrypted backup containing selected device settings, Wi-Fi configuration, the Active Thread Dataset and advanced Thread settings. Use it before an upgrade whenever the current firmware provides that page. The serial procedure below remains the recovery path for older firmware and for users who prefer a manual dataset backup.
 
 <details>
 <summary><strong>How to back up and restore your Thread network</strong></summary>
@@ -196,7 +205,7 @@ Back up an existing [Thread dataset](#dataset-backup--upgrade-notes) before flas
 
 The [official Sonoff Dongle Flasher](https://dongle.sonoff.tech/sonoff-dongle-flasher/) can flash this project's **full merged ESP32 image** as an alternative installation or recovery method.
 
-1. From [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases/latest), download the **full** firmware file, for example `sonoff-dongle-m-otbr-v2.3.1.bin`.
+1. From [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases/latest), download the **full** firmware file, for example `sonoff-dongle-m-otbr-v2.4.0.bin`.
 2. Connect the Dongle-M via USB-C, open the Sonoff Dongle Flasher, select the serial port and choose **Customize**.
 3. Select the full `.bin` file and flash it. Treat this as a fresh installation: **saved Wi-Fi and Thread settings may be overwritten**.
 
@@ -212,13 +221,13 @@ For command-line flashing, install [Espressif's esptool](https://github.com/espr
 
 ```powershell
 py -m esptool --chip esp32 --port COM3 erase_flash
-py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x0 sonoff-dongle-m-otbr-v2.3.1.bin
+py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x0 sonoff-dongle-m-otbr-v2.4.0.bin
 ```
 
 **Upgrade — preserves settings on compatible existing installations:**
 
 ```powershell
-py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x20000 sonoff-dongle-m-otbr-v2.3.1-upgrade.bin
+py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x20000 sonoff-dongle-m-otbr-v2.4.0-upgrade.bin
 ```
 
 On Linux/macOS, use `python3 -m esptool` instead of `py -m esptool`, and use the appropriate serial port (for example `/dev/ttyUSB0`). The command-line `--baud 460800` is the **ESP32 USB flashing speed**, not the MG24 RCP's normal UART rate.
@@ -288,13 +297,18 @@ This avoids repeatedly switching interfaces during unstable network conditions. 
 
 ---
 
-## Network mode and hostname
+## Device Settings
 
-Two device settings can be changed on the USB serial console (115200 baud) with the `dongle` command:
+Persistent device and advanced Thread settings are stored in NVS and are
+preserved by the settings-preserving Upgrade image; a Fresh installation restores firmware defaults. Use the
+USB serial console (115200 baud) with the `dongle` command:
 
 | Command | Effect |
 |---|---|
 | `dongle` | Show the current settings |
+| `dongle get [key]` | Discover or read one non-sensitive border-router setting as JSON |
+| `dongle set <key> <value>` | Validate, save and apply one setting |
+| `dongle reset <key>` | Remove one saved override |
 | `dongle netmode auto` | Ethernet first, Wi-Fi fallback (default, as described above) |
 | `dongle netmode ethernet` | Ethernet only: Wi-Fi and the provisioning SoftAP are never started; without Ethernet the device keeps waiting and logs a reminder every 60 seconds |
 | `dongle netmode wifi` | Wi-Fi only: Ethernet is not started |
@@ -308,6 +322,23 @@ A new network mode applies after `dongle reboot`; resetting it leaves all other 
 The settings are stored in NVS, so the Upgrade image keeps them, while a fresh installation resets them to the defaults. The `dongle` command is available while the device waits for Ethernet, so an Ethernet-only device without a cable can be switched back with `dongle netmode auto`.
 
 Builds from source can change the defaults with `ESP_BR_DONGLE_M_NETMODE_DEFAULT` and `ESP_BR_DONGLE_M_HOSTNAME`.
+The onboard **Management → Settings** page exposes the same table-driven border-router settings and supports
+partial updates and selective resets. The **Radio** page is diagnostic-only: TX power and CCA threshold are
+read-only measurements and are not configurable or included in backups. TREL is enabled by default in the
+Dongle-M profile and can be changed from Settings.
+
+The Settings page supports selective, versioned JSON backup and restore using exactly four complete sections:
+Device settings (saved backbone selection and hostname), Wi-Fi configuration, the Active Thread Dataset, and
+Advanced Thread settings. Individual settings remain independently configurable and resettable through the normal
+settings service, but individual-setting backup restoration is not supported. Encryption is recommended for exports
+containing sensitive values; password-based AES-256-GCM encryption happens locally in the browser. Older supported
+backups are accepted, missing settings within a selected section receive current defaults, and absent, excluded or
+unselected sections are retained. Review the configuration and create a fresh backup after restoring an older file.
+If network access is lost, use the serial console to inspect or reset settings.
+
+The Dongle-M management interface is intended for use on trusted networks. Optional backup encryption protects
+sensitive information within downloaded backup files but does not encrypt the device's HTTP management interface.
+Users are responsible for storing their backup files and passwords securely.
 
 > When several dongles share a network, give each one its own hostname. Otherwise mDNS renames one of them (for example to `esp-ot-br-2`), which can confuse integrations that use the `.local` name.
 
@@ -366,7 +397,7 @@ the attempted rates and the detection result.
 
 Once the Dongle-M is connected to Ethernet or Wi-Fi, open its IP address in a browser.
 
-**v2.3.1 uses Espressif's upstream Web UI**, rather than the custom interface from the project's early proof-of-concept versions. Its pages provide:
+The firmware uses Espressif's upstream Web UI, extended with Dongle-M Settings and Radio pages. Its pages provide:
 
 - **Dashboard:** Thread role, channel, network identifiers, IPv6 addresses and system information.
 - **Management → Network:** scan for nearby Thread networks or form a new network.
@@ -376,9 +407,30 @@ Once the Dongle-M is connected to Ethernet or Wi-Fi, open its IP address in a br
 - **Topology:** view the Thread mesh, routers and child devices.
 - **About:** view the ESP-IDF, OpenThread and RCP versions.
 
-**The current Web UI does not provide Active Operational Dataset TLV export/import or dataset backup/restore.** Those functions were part of the earlier custom UI. To back up or restore an existing network, use the [USB serial console instructions](#dataset-backup--upgrade-notes).
+The upstream Web UI remains authoritative for its existing pages. The v2.4.0
+Dongle-M extension adds Settings, Radio and selective backup/restore without
+replacing the upstream REST API.
 
 If your Dongle-M is already on the correct Thread network, avoid **Form Network** unless you deliberately want to create a different network.
+
+## Settings, Radio status and backup/restore
+
+Builds from the current source add three things to the Web UI and a REST API below `/br/`:
+
+- **Management → Settings:** persistent overrides, stored in NVS, for MAC frame retries, TREL, Thread router/leader tuning, border routing (RIO and route preference, DHCPv6-PD, NAT64), the Backbone Router and log levels, plus Wi-Fi SSID/password configuration using the existing Wi-Fi namespace. Changes are applied immediately unless marked as needing a restart; Wi-Fi changes apply after reboot. Settings survive reboots and settings-preserving upgrades; a fresh installation resets them.
+- **Radio:** link quality per neighbor (RSSI, link quality, frame and message error rates), router and child tables, MAC and MLE counters, CCA failure rate, TREL peers and border-routing prefixes.
+- **Backup & Restore** (on the Settings page): select any combination of the four complete sections—Device settings, Wi-Fi configuration, Active Thread Dataset, and Advanced Thread settings. Missing settings inside selected Device or Advanced sections reset to current firmware defaults; absent and unselected sections remain unchanged. Individual settings are still editable/resettable through Settings and serial, but are not backup-restore selection units. Encrypted sensitive exports are recommended; unencrypted export requires an explicit acknowledgement.
+- **Active Thread Dataset**: network identifiers are visible without retrieving the complete dataset. Get Dataset and replacement retrieve or submit the complete TLV value only after an explicit user action. A retrieved read-only value stays masked until Reveal and may then be selected and copied manually.
+- **Network Interfaces** (at the bottom of the Radio page): the current interface names, IPv4 addresses and assigned IPv6 addresses, including link-local and ULA addresses. It is retrieved on page load and with the existing Refresh button; automatic radio polling does not refresh it.
+
+**TREL** (Thread Radio Encapsulation Link) is built in and enabled by default. Border routers on the same LAN then also exchange Thread frames over Ethernet/Wi-Fi, so the mesh stays connected even when they cannot hear each other over the radio. Other border routers need TREL as well for this to help.
+
+TX power and CCA threshold are read-only diagnostics; this project does not
+provide a configuration path for changing either value. The settings and
+backup endpoints have no authentication, like the rest of the Web UI, so only
+expose the Web UI to trusted networks.
+
+See [docs/br-settings.md](docs/br-settings.md) for the REST API reference.
 
 ---
 
@@ -499,7 +551,7 @@ The onboard RGB LED is active-high PWM controlled.
 | Reset (active low) | GPIO15 |
 | Bootloader selection | GPIO12 |
 
-These GPIO assignments are defined in the board configuration, but **v2.3.1 does not use GPIO15 to automatically reset a failed MG24**. Espressif has a GPIO reset handler in the codebase, but it is registered only when automatic RCP updating is enabled; the Dongle-M release deliberately disables that feature.
+These GPIO assignments are defined in the board configuration, but the release firmware does not use GPIO15 to automatically reset a failed MG24. Espressif has a GPIO reset handler in the codebase, but it is registered only when automatic RCP updating is enabled; the Dongle-M release deliberately disables that feature.
 
 OpenThread can also request an **RCP software reset over the Spinel/UART connection**. That is different from physically pulsing the MG24 reset pin and may not recover an unresponsive RCP. Automatic MG24 firmware flashing is not supported.
 
@@ -610,13 +662,13 @@ sonoff-dongle-m-otbr-ci-upgrade.bin.sha256
 
 Tagged releases use the tag name in the output filename.
 
-For example, the published `v2.3.1` release contains:
+For example, the published `v2.4.0` release contains:
 
 ```text
-sonoff-dongle-m-otbr-v2.3.1.bin
-sonoff-dongle-m-otbr-v2.3.1.bin.sha256
-sonoff-dongle-m-otbr-v2.3.1-upgrade.bin
-sonoff-dongle-m-otbr-v2.3.1-upgrade.bin.sha256
+sonoff-dongle-m-otbr-v2.4.0.bin
+sonoff-dongle-m-otbr-v2.4.0.bin.sha256
+sonoff-dongle-m-otbr-v2.4.0-upgrade.bin
+sonoff-dongle-m-otbr-v2.4.0-upgrade.bin.sha256
 ```
 
 The same files are attached automatically to the corresponding GitHub Release.

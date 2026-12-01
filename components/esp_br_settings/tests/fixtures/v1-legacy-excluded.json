@@ -1,0 +1,7 @@
+{
+  "format": "esp-br-backup",
+  "version": 1,
+  "firmware": {"version": "2.3.1"},
+  "dataset": {"active": "0e080000000000010000000300001235"},
+  "settings": {"radio.tx_power": 20, "radio.cca_threshold": -80, "trel.enabled": true, "obsolete.key": 1}
+}

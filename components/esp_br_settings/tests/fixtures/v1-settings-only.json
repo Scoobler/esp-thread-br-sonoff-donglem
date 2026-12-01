@@ -1,0 +1,5 @@
+{
+  "format": "dongle-m-backup",
+  "version": 1,
+  "sections": {"device": {"netmode": "auto", "hostname": "esp-ot-br"}, "advanced_thread": {"trel.enabled": false}}
+}

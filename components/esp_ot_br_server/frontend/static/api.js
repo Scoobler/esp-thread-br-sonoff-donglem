@@ -22,13 +22,7 @@ function escapeHtml(str) {
 }
 
 function apiGet(url) {
-  return fetch(url).then(function(r) { return r.json(); }).then(function(data) {
-    try {
-      sessionStorage.setItem('cache:' + url, JSON.stringify(data));
-    } catch (e) {
-    }
-    return data;
-  });
+  return fetch(url, {cache : 'no-store'}).then(function(r) { return r.json(); });
 }
 
 function apiPost(url, data) {
@@ -45,12 +39,7 @@ function apiPost(url, data) {
  * Use this to render immediately on page load before the live fetch completes.
  */
 function getCached(url) {
-  try {
-    var raw = sessionStorage.getItem('cache:' + url);
-    return raw ? JSON.parse(raw) : null;
-  } catch (e) {
-    return null;
-  }
+  return null;
 }
 
 function showToast(msg, type) {

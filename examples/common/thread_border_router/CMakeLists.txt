@@ -1,4 +1,4 @@
-set(requires esp_ot_cli_extension openthread protocol_examples_common vfs esp_wifi esp_eth esp_rcp_update ot_examples_common nvs_flash driver console mdns)
+set(requires esp_ot_cli_extension openthread protocol_examples_common vfs esp_wifi esp_eth esp_rcp_update ot_examples_common nvs_flash driver console mdns json)
 
 if(CONFIG_OPENTHREAD_CLI_OTA)
     list(APPEND requires esp_http_client esp_br_http_ota)
@@ -15,4 +15,8 @@ endif()
 
 if(CONFIG_ESP_BR_DONGLE_M_WEB_GATE)
     idf_component_optional_requires(PRIVATE esp_ot_br_server spiffs)
+endif()
+
+if(CONFIG_ESP_BR_SETTINGS)
+    idf_component_optional_requires(PRIVATE esp_br_settings)
 endif()
