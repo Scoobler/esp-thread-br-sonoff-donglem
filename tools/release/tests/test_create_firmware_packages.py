@@ -54,7 +54,7 @@ class FirmwarePackageTests(unittest.TestCase):
 
     def create(self, directory):
         return PACKAGES.create_packages(self.build, directory, "v3.0.0-test", "82e0b18", "v3.0.0-test",
-                                        self.rcp, "2.4.5", 460800, self.spiffsgen)
+                                        self.rcp, "2.4.4", 115200, self.spiffsgen)
 
     @staticmethod
     def segment(manifest, payload, role):
@@ -118,11 +118,11 @@ class FirmwarePackageTests(unittest.TestCase):
         self.assertNotEqual(manifests["full"]["package_id"], manifests["full+rcp"]["package_id"])
         normal_metadata = PACKAGES._rcp_storage_metadata(
             manifests["full"]["package_id"], manifests["full"]["rcp"]["update_id"], False,
-            "2.4.5", 460800, self.rcp.read_bytes()
+            "2.4.4", 115200, self.rcp.read_bytes()
         )
         forced_metadata = PACKAGES._rcp_storage_metadata(
             manifests["full+rcp"]["package_id"], manifests["full+rcp"]["rcp"]["update_id"], True,
-            "2.4.5", 460800, self.rcp.read_bytes()
+            "2.4.4", 115200, self.rcp.read_bytes()
         )
         self.assertTrue(PACKAGES._contains_sampled_file_data(
             storage_images["full"], PACKAGES._canonical_json(normal_metadata) + b"\n"
@@ -144,8 +144,8 @@ class FirmwarePackageTests(unittest.TestCase):
             self.assertEqual(rcp["image_path"], "/dongle_rcp/mg24.gbl")
             self.assertEqual(rcp["image_length"], len(source_image))
             self.assertEqual(rcp["image_sha256"], PACKAGES._sha256(source_image))
-            self.assertEqual(rcp["expected_uart_baud"], 460800)
-            self.assertEqual(rcp["firmware_version"], "2.4.5")
+            self.assertEqual(rcp["expected_uart_baud"], 115200)
+            self.assertEqual(rcp["firmware_version"], "2.4.4")
             self.assertIn(PACKAGES.RCP_IMAGE_PATH.encode(), storage)
             self.assertIn(PACKAGES.RCP_METADATA_PATH.encode(), storage)
             self.assertTrue(PACKAGES._contains_sampled_file_data(storage, source_image))

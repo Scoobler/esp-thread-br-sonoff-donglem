@@ -5,8 +5,8 @@ import json
 import unittest
 
 
-EXPECTED_VERSION = "2.4.5"
-EXPECTED_BAUD = 460800
+EXPECTED_VERSION = "2.4.4"
+EXPECTED_BAUD = 115200
 GBL_TAG = bytes((0xEB, 0x17, 0xA6, 0x03))
 
 
@@ -88,11 +88,11 @@ class StagingValidationTests(unittest.TestCase):
             validate(self.encoded(), broken)
 
     def test_rejects_wrong_version_baud_and_header(self):
-        self.metadata["firmware_version"] = "2.4.4"
+        self.metadata["firmware_version"] = "2.4.5"
         with self.assertRaises(ValueError):
             validate(self.encoded(), self.image)
         self.metadata["firmware_version"] = EXPECTED_VERSION
-        self.metadata["expected_uart_baud"] = 115200
+        self.metadata["expected_uart_baud"] = 460800
         with self.assertRaises(ValueError):
             validate(self.encoded(), self.image)
         self.metadata["expected_uart_baud"] = EXPECTED_BAUD
@@ -105,14 +105,14 @@ class StagingValidationTests(unittest.TestCase):
                                               "SL-OPENTHREAD/2.4.5.0 build 2026-11-01"))
         self.assertTrue(post_update_verified("complete", EXPECTED_BAUD, EXPECTED_BAUD,
                                               "SL-OPENTHREAD/2.4.4.0 build 2026-09-15"))
-        self.assertFalse(post_update_verified("complete", 115200, EXPECTED_BAUD,
+        self.assertFalse(post_update_verified("complete", 460800, EXPECTED_BAUD,
                                                "SL-OPENTHREAD/2.4.4.0 build 2026-09-15"))
         self.assertFalse(post_update_verified("complete", EXPECTED_BAUD, EXPECTED_BAUD, ""))
 
     def test_provisional_eot_requires_successful_spinel_verification(self):
         self.assertTrue(post_update_verified("provisional", EXPECTED_BAUD, EXPECTED_BAUD,
                                              "SL-OPENTHREAD/2.4.5.0_GitHub-797150858; EFR32; Aug 3 2026 18:24:07"))
-        self.assertFalse(post_update_verified("provisional", 115200, EXPECTED_BAUD,
+        self.assertFalse(post_update_verified("provisional", 460800, EXPECTED_BAUD,
                                               "SL-OPENTHREAD/2.4.5.0"))
         self.assertFalse(post_update_verified("provisional", EXPECTED_BAUD, EXPECTED_BAUD, ""))
         self.assertFalse(post_update_verified("error", EXPECTED_BAUD, EXPECTED_BAUD,

@@ -20,9 +20,9 @@ _STAGING = importlib.util.module_from_spec(_STAGING_SPEC)
 _STAGING_SPEC.loader.exec_module(_STAGING)
 
 
-TARGET = ("SL-OPENTHREAD/2.4.5.0", 460800)
-STOCK = ("SL-OPENTHREAD/2.4.4.0", 115200)
-NEWER = ("SL-OPENTHREAD/2.4.6.0", 460800)
+TARGET = ("SL-OPENTHREAD/2.4.4.0", 115200)
+STOCK = ("SL-OPENTHREAD/2.4.3.0", 115200)
+NEWER = ("SL-OPENTHREAD/2.4.5.0", 460800)
 CUSTOM = ("CUSTOM/2.4.4.0", 460800)
 MAX_ATTEMPTS = 3
 
@@ -40,8 +40,8 @@ class RecoveryExecution:
         self.image = bytes(image)
         self.metadata = {
             "schema_version": 1,
-            "firmware_version": "2.4.5",
-            "expected_uart_baud": 460800,
+            "firmware_version": "2.4.4",
+            "expected_uart_baud": 115200,
             "image_path": "/dongle_rcp/mg24.gbl",
             "image_length": len(self.image),
             "image_sha256": hashlib.sha256(self.image).hexdigest(),
@@ -105,7 +105,7 @@ class Controller:
 
         if self.current:
             exact = self.current == TARGET
-            eligible_older = self.current[0].startswith("SL-OPENTHREAD/2.4.4")
+            eligible_older = self.current[0].startswith("SL-OPENTHREAD/2.4.3")
             if self.package.forced and eligible_older and self.state.attempts < MAX_ATTEMPTS:
                 if not self.nvs_writable:
                     return "retain"
@@ -160,7 +160,7 @@ class RecoveryPolicyTests(unittest.TestCase):
         self.assertEqual(controller.start(), "retain")
         self.assertEqual(controller.flashes, 0)
 
-    def test_standard_target_460800_is_retained(self):
+    def test_standard_target_115200_is_retained(self):
         controller = Controller(current=TARGET)
         self.assertEqual(controller.start(), "retain")
         self.assertEqual(controller.flashes, 0)

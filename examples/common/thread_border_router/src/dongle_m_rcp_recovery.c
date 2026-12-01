@@ -30,8 +30,8 @@
 #define METADATA_MAX 2048
 #define HASH_BUFFER_SIZE 512
 #define GBL_HEADER_TAG 0x03a617ebU
-#define TARGET_VERSION "2.4.5"
-#define TARGET_BAUD 460800
+#define TARGET_VERSION "2.4.4"
+#define TARGET_BAUD 115200
 #define MAX_ATTEMPTS 3
 
 #define NVS_NAMESPACE "dongle_m_rcp"
