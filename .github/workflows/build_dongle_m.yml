@@ -158,6 +158,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          source /opt/esp/idf/export.sh
 
           expected="${PROJECT_VER}"
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
