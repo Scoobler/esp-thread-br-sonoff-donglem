@@ -32,21 +32,20 @@ This project provides a practical, self-contained OTBR solution with:
 
 **[View the latest published GitHub Release](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases/latest)**
 
-The published **v2.3.1** release includes two ESP32 firmware files:
+The **v2.4.0** release includes two ESP32 firmware files:
 
-- `sonoff-dongle-m-otbr-v2.3.1.bin` — full merged firmware, written at `0x0` for Fresh installation (with full-chip erase).
-- `sonoff-dongle-m-otbr-v2.3.1-upgrade.bin` — settings-preserving Upgrade image, written at `0x20000` **only for compatible existing installations of this project's firmware**.
+- `sonoff-dongle-m-otbr-v2.4.0.bin` — full merged firmware, written at `0x0` for Fresh installation (with full-chip erase).
+- `sonoff-dongle-m-otbr-v2.4.0-upgrade.bin` — settings-preserving Upgrade image, written at `0x20000` **only for compatible existing installations of this project's firmware**.
 
 Both files include matching SHA-256 checksums. Neither image updates the MG24 OpenThread RCP.
 
 Previous versions, including v2.2.0, remain available under [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases).
 
-### v2.4.0 RC5 status
+### v2.4.0 validation
 
-The local v2.4.0 RC5 candidate removes the unreliable Dataset Copy action while retaining manual
-selection and copy from the revealed read-only field. It also adds a read-only Network Interfaces
-view to the Radio page. It is not a published release and remains subject to physical Dongle-M
-validation. Do not treat a successful build as a hardware pass.
+Hardware validation is complete: final smoke testing passed 7/7 checks, including correct Network
+Interfaces labels and bidirectional TREL operation. Independent JavaScript testing passed 11/11
+tests and Python regressions passed 22/22. Tagged-release firmware and checksums are built by CI.
 
 ---
 
@@ -411,9 +410,7 @@ replacing the upstream REST API.
 
 If your Dongle-M is already on the correct Thread network, avoid **Form Network** unless you deliberately want to create a different network.
 
-## Settings, Radio status and backup/restore (unreleased)
-
-> Unreleased. Tested by the contributor on two Dongle-M units (2026-11-27); not yet validated by the maintainer.
+## Settings, Radio status and backup/restore
 
 Builds from the current source add three things to the Web UI and a REST API below `/br/`:
 

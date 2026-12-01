@@ -5,13 +5,44 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] - 2026-12-01
+
+### Added
+
+- Added the read-only **Network Interfaces** section at the bottom of the Radio page. It shows
+  interface names, IPv4 addresses, and all assigned IPv6 addresses, including link-local and ULA
+  addresses, from `GET /br/netif` on page load and the existing manual Refresh action. Resolves
+  [Issue #9](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/9).
+- Added persistent Dongle-M device and advanced Thread settings, a Settings page, Radio
+  diagnostics, encrypted browser-local backup/restore, and runtime TREL configuration through
+  the integrated [PR #31](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/pull/31).
+
+### Changed
+
+- Removed the unreliable Dataset Copy action and its clipboard access. **Get Dataset**,
+  Reveal/Hide, and manual selection/copy of the revealed read-only field remain available.
+- Kept [Issue #30](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/30) open for
+  the remaining USB Web Flasher backup/restore workflow planned for v3.
+
+### Fixed
+
+- Use Newlib Nano-safe network-interface labels and take the lwIP interface snapshot in the TCP/IP
+  context, without holding a network lock while sending the HTTP response.
+- Corrected the portable backup JavaScript test bundle's hyphenated module path and retry-dialog
+  mocks.
+
+### Validation
+
+- Final hardware smoke testing passed 7/7 checks; interface labels were correct and TREL operated
+  bidirectionally. Prior validation covered fresh installation, backup restoration, both supported
+  RCP baud rates, new Matter commissioning, multi-router TREL traffic, and overnight stability.
+- Independent JavaScript execution passed 11/11 tests; Python backup-contract and upgrade-image
+  regressions passed 22/22.
+
+Contributors: Igor Sweet and @mRgAmEwAtCh. The five original PR #31 commits and their authorship
+are retained in the release history.
+
 ## [2.3.1] - 2026-11-30
-
-### v2.4.0 RC2 validation status
-
-- Software validation is in progress on the dedicated release-candidate branch. The candidate
-  has not received the required physical Dongle-M `HARDWARE PASS`; no release promotion is
-  authorized. The browser JavaScript bundle remains pending execution on a Node.js runtime.
 
 ### Added
 
@@ -32,164 +63,6 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 - Report an immediate mDNS hostname-application failure separately from
   successful hostname storage on the serial console.
-
-## [Unreleased]
-
-### v2.4.0 RC5 local candidate
-
-- Corrected Network Interfaces labels on Newlib Nano (`nt0`, `ot0`, `st0`, `en0`, `lo0`) and
-  now enumerate the lwIP list through `esp_netif_tcpip_exec()` to make reconnect, creation, and
-  removal safe. The HTTP response is sent only after that snapshot returns.
-- Independent execution of the portable JavaScript bundle passed all 11 tests without harness
-  modifications. RC4 overnight stability also passed. RC5 hardware testing passed 12 of 14 checks;
-  this candidate corrects the remaining network-diagnostics finding.
-- Removed the unreliable Dataset Copy action and all clipboard access. **Get Dataset**, Reveal/Hide,
-  and manual selection/copy of the revealed read-only field remain available.
-- Corrected the portable browser-test bundle’s hyphenated `/br/backup-crypto.js` filename and the
-  export-retry dialog mock’s non-input elements.
-- Added the read-only **Network Interfaces** section to the bottom of the Radio page. It obtains
-  interface names, IPv4, and assigned IPv6 addresses (including link-local and ULA) from the
-  lightweight `/br/netif` endpoint on page load and the existing manual Refresh only.
-- RC4 hardware testing passed fresh install, backup restoration, 115200 and 460800 RCP baud rates,
-  new Matter commissioning, and multi-router TREL traffic. Dataset Copy was the sole failed
-  functional check and is removed in RC5; stability soak remains in progress.
-- Keeps [Issue #30](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/30) open for
-  planned v3 USB-flasher backup/restore work. [PR #31](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/pull/31)
-  remains integrated with its contributor history intact.
-
-Contributed by Igor Sweet and @mRgAmEwAtCh.
-
-### v2.4.0 RC4 local candidate
-
-- Corrected browser encryption module URLs: `/br/backup-crypto.js` now resolves
-  every Noble dependency through the registered `/crypto/` extension assets,
-  ahead of the SPIFFS catch-all.
-- Added explicit **Get Dataset** and Reveal/Hide behavior so a retrieved Active
-  Dataset stays masked until deliberately revealed.
-- Defaulted all four backup sections, made backup-password Reveal/Hide cover
-  both password fields, and restored export modal/busy/status state after
-  cancellation, failure, and success.
-- Corrected the Wi-Fi-only backup fixture and added regression coverage for
-  browser module URL resolution and a failed backup followed by a successful
-  retry.
-- Built locally with ESP-IDF v5.5.6. RC4 has not received `HARDWARE PASS`;
-  do not merge, tag, publish, or deploy it.
-
-### v2.4.0 RC3 local candidate
-
-- Targeted functional corrections from RC2: saved device settings now back up the
-  persistent network mode and hostname, selected backup sections are validated
-  before mutation, and failed multi-section restores attempt rollback.
-- Simplified backup/restore to four complete sections: device settings, Wi-Fi,
-  Active Thread dataset, and advanced Thread settings. Defaults-only device and
-  advanced sections are retained; unknown and obsolete settings are ignored
-  with warnings.
-- Added dedicated Active Dataset metadata and masked TLV controls, including
-  reveal/copy and validated replacement without browser local storage.
-- Corrected serial type handling, hostname parsing, reset-all validation, and
-  custom Web UI modal Escape handling. TX power and CCA remain read-only.
-- Built locally with ESP-IDF v5.5.6. This candidate is not hardware validated;
-  do not merge, tag, publish, or deploy it until `HARDWARE PASS` is reported.
-
-Contributed by Igor Sweet and @mRgAmEwAtCh.
-
-### Changed
-
-- RC2 review corrections are implemented on the v2.4.0 candidate branch: device settings are
-  exposed through the shared REST/serial catalogue, backup sections are explicit and selective,
-  and restore validation completes before configuration mutation.
-- Added rollback attempts for advanced settings, Wi-Fi persistence, device persistence and
-  Active Dataset replacement, with partial-failure reporting.
-- Added explicit dongle wifi and dongle dataset console commands, including metadata-only
-  output by default and opt-in sensitive dataset output.
-- Updated the Settings page with custom confirmation/password dialogs, masked credential
-  handling, four complete restore sections and clear unavailable-section messaging.
-
-- Integrated PR #31 into the v2.3.1 baseline with contributor history preserved.
-- Corrected the local v2.4.0 RC1 packaging split: the Fresh merged image is
-  written at `0x0`, while the distinct settings-preserving Upgrade image is
-  written at `0x20000` and carries both OTA slots plus Web UI storage.
-- Unified the advanced settings table across the WebUI REST API and the serial
-  `dongle get/set/reset` commands, with validate-before-mutate updates.
-- Replaced the legacy backup export shape with portable `dongle-m-backup` v1
-  sections, while retaining legacy `esp-br-backup` v1 import support.
-- Added browser-local Noble AES-256-GCM/PBKDF2 encrypted sensitive backup
-  handling and an application-owned WebUI navigation compatibility hook for
-  application-only upgrades.
-
-### Security
-
-- TX power and CCA threshold are read-only radio diagnostics. They are absent
-  from writable settings and backup export, and restore imports ignore obsolete
-  overrides with warnings.
-
-### Added
-
-- Upgrade-packager regression coverage verifies the dedicated CI packaging
-  path and rejects treating a Fresh merged image as an Upgrade artifact. Added
-  a transfer-ready, dependency-free Node.js backup crypto test bundle for
-  execution on Windows; its results are pending execution there.
-- Persistent border router settings (`esp_br_settings` component), enabled for
-  the Dongle-M build: MAC frame
-  retries, TREL, Thread router/leader tuning, border routing (RIO and route
-  preference, DHCPv6-PD, NAT64), Backbone Router and log levels. Stored in NVS,
-  applied at boot before Thread starts and immediately when changed. Exposed as
-  a REST API below `/br/` and as a **Settings** page in the Web UI. TX power and
-  CCA remain diagnostics only in the v2.4.0 integration.
-- **Radio** page and `GET /br/status`: neighbor link quality (RSSI, link
-  quality, error rates), router and child tables, MAC/MLE counters, CCA
-  failure rate, TREL peers and counters, border-routing prefixes and
-  Backbone Router/SRP/NAT64 state.
-- JSON backup and restore of the Active Operational Dataset and all saved
-  settings (`GET /br/backup`, `POST /br/restore`) from the Settings page.
-- TREL (`CONFIG_OPENTHREAD_RADIO_TREL`) in the Dongle-M build, enabled by
-  default and switchable at runtime, so border routers on the same LAN stay
-  connected over the backbone.
-- `esp_br_web_register_extension()` in `esp_ot_br_server`, which lets a
-  component register extra URI handlers ahead of the static-file catch-all.
-
-Contributed by @mRgAmEwAtCh; the code was written with an AI assistant. Tested
-by the contributor on two Dongle-M units (2026-11-27), the Radio page display
-fix on one of them; not yet validated by the maintainer.
-
-### Documentation
-
-- Rework the README for the published v2.3.0 release: make the installation
-  options easier to follow, clarify that the official Sonoff flasher accepts
-  only the full image, and remove obsolete vNEXT release text.
-- Distinguish the current Espressif Web UI from the original custom Web UI;
-  Active Dataset import/export remains available via the USB console, not
-  the current Web UI.
-- Clarify MG24 GPIO reset wiring versus the disabled automatic RCP recovery
-  handler, and fold the optional MG24 firmware procedure into a collapsible
-  section matching the dataset backup procedure.
-- Rename the project-specific browser interface to **Dongle-M Web Flasher**
-  and explicitly credit Espressif's esptool-js implementation.
-
-### Fixed
-
-- GitHub Pages deployment now uploads its website artifact in a separate job
-  before invoking `deploy-pages`, avoiding an artifact-discovery race observed
-  during the v2.3.0 tag deployment. A manual workflow-dispatch option can
-  redeploy the exact existing published release files without rebuilding or
-  moving an already-published version tag.
-- Fix the Pages deploy job's implicit success condition, which skipped
-  deployment when the firmware-build and release jobs were intentionally
-  skipped during manual redeployment.
-- Correct the hosted flasher's JavaScript syntax error that prevented release
-  manifest loading. Validate JavaScript syntax in CI and before Pages upload.
-- During manual Pages redeployment, deploy the current website source from
-  `main` alongside unmodified firmware and checksums from the specified release.
-- Update README and technical guidance to describe the published v2.3.0 release
-  rather than the previous prerelease state.
-
-### Validation (2026-11-30)
-
-- **HARDWARE PASS — 45/45 checks passed.** The original hardware acceptance
-  matrix passed 36/36 checks, followed by 9/9 successful published-v2.3.0 to
-  v2.3.1 RC1 Upgrade checks. Wi-Fi credentials and the Thread dataset were
-  retained; Home Assistant discovery, Matter operation, dongle console
-  commands, and reboot operation were confirmed.
 
 
 ## [2.3.0] - 2026-11-25

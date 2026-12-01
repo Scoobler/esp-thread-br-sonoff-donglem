@@ -1,25 +1,22 @@
-# v2.4.0 RC5 network-diagnostics correction acceptance
+# v2.4.0 release acceptance
 
-This is the hardware-validation matrix for the local v2.4.0 candidate. It is
-not a release approval record. Promotion remains blocked until the user
-explicitly reports `HARDWARE PASS`.
+Hardware validation is complete. Promotion remains subject to explicit release authorization.
 
-## Candidate
+## Release source and pre-tag package verification
 
-- Firmware-relevant source: `3b55c7983bfad1e23aa7fbe31456be0a0ff043a8` (RC5 implementation);
-  candidate documentation source: `3e1c763e69360bfb3c0eb5bd2c1f42ea9a8e6f2d`; network-diagnostics
-  correction: `9151d3e6ee39fb7fdfdf4ee8532edcf171cf145d`
+- Firmware-relevant source: `9151d3e6ee39fb7fdfdf4ee8532edcf171cf145d`
 - Upstream baseline: `847d04f9211d37f082d660fa1f54944d496fca16`
 - ESP-IDF: v5.5.6
-- Fresh image: `sonoff-dongle-m-otbr-v2.4.0-network-diagnostics.bin`, flash at `0x0`,
+- Pre-tag Fresh image: `sonoff-dongle-m-otbr-v2.4.0-network-diagnostics.bin`, flash at `0x0`,
   6,946,816 bytes, SHA-256 `0c7077ea5bb6035977e3e9bfb83ec16bda5e7cf0f303b04d309dc02598a51d46`
-- Upgrade image: `sonoff-dongle-m-otbr-v2.4.0-network-diagnostics-upgrade.bin`, flash at
+- Pre-tag Upgrade image: `sonoff-dongle-m-otbr-v2.4.0-network-diagnostics-upgrade.bin`, flash at
   `0x20000` only, 6,815,744 bytes, SHA-256
   `c0d4b326e03914189945d98c4c90d9f985003095c70fc8e46f80c803aba73a65`
 - Portable JavaScript test ZIP: `dongle-m-backup-js-tests.zip`, 81,363 bytes,
   SHA-256 `dfc886ae08b331e86f42e6c2f13b1db8b1e66f3fd13c6d855a3c06687a1eb257`
-- Build metadata: ESP-IDF project version `v2.3.1-32-ge23da8f`; this is a clean
-  candidate-branch describe value and becomes `v2.4.0` when this exact source is tagged.
+- The local pre-tag build reported `v2.3.1-32-ge23da8f`. The release workflow checks out the
+  exact `v2.4.0` tag, so ESP-IDF's standard `git describe` version is `v2.4.0`. The tagged CI
+  build produces the authoritative release checksums.
 
 ## Matrix
 
@@ -44,26 +41,24 @@ explicitly reports `HARDWARE PASS`.
 | Multiple border routers | Two Dongle-M devices on one Thread network share the expected partition; TREL peer discovery and traffic work. |
 | Matter operation | Existing Matter devices remain usable and a new Matter device can be commissioned. |
 | Backup/restore | Settings-only, Wi-Fi-only, dataset-only and complete exports restore selectively; encrypted and plaintext flows work; legacy/incomplete imports, cross-device restore, wrong passwords, corrupted files, and excluded TX power/CCA are handled safely. |
-| RC3 hardware pass scope | Upgrade, boot, connectivity, serial commands, backbone, hostname, radio diagnostics, TREL controls and serial dataset validation passed during RC3 testing. This is not an RC4 `HARDWARE PASS`. |
-| RC4 result and RC5 scope | RC4 passed fresh install, backup restoration, both supported RCP baud rates, new Matter commissioning and multi-router TREL traffic. Dataset Copy was the sole failed functional check; RC5 removes it, corrects the JavaScript harness, and adds read-only Network Interfaces. RC4 overnight stability passed. |
-| RC5 hardware result | 12 of 14 checks passed. The remaining network-diagnostics finding is corrected here: interface labels use Nano-safe formatting and enumeration now runs in the ESP-IDF TCP/IP context. |
+| Prior validation | Fresh install, backup restoration, both supported RCP baud rates, new Matter commissioning, multi-router TREL traffic, and overnight stability passed. Dataset Copy was removed; Network Interfaces use Nano-safe labels and TCP/IP-context enumeration. |
+| Final smoke | 7/7 checks passed, including correct interface labels and bidirectional TREL operation. |
 | Backup/restore corrections | Ordinary export contains no sensitive placeholders; selected sections alone are fetched; Web UI uses custom dialogs, masked passwords, explicit plaintext acknowledgement and clear unavailable-section messages. |
 | Validation and rollback | Malformed/unsupported/unknown inputs are rejected before mutation; failed settings, device, Wi-Fi and dataset writes attempt rollback and report partial failure. |
 | Persistence and soak | Reboot/power-cycle persistence, partition/connectivity behavior, and a longer multi-border-router soak remain stable. |
 
-## RC5 software validation
+## Software validation
 
-- ESP-IDF v5.5.6 build completed successfully; the synchronized `/br/netif` endpoint, Radio page, and Settings page linked into the candidate.
-- Python backup-contract and upgrade-image regressions: 21 passed.
+- ESP-IDF v5.5.6 build completed successfully; the synchronized `/br/netif` endpoint, Radio page, and Settings page linked successfully.
+- Python backup-contract and upgrade-image regressions: 22 passed.
 - Independent Node.js execution of the portable JavaScript ZIP passed all 11 tests without harness modifications.
-- The release remains blocked pending the explicit `HARDWARE PASS`; no merge, tag, push, or publication is authorized.
+- Final hardware smoke testing passed 7/7 checks. No remote promotion has been performed.
 
 ## Rollback
 
-Before testing, retain the previously validated release image and its
-checksum. If the candidate fails, restore that image and record the exact
-scenario, serial output, network state, and candidate checksum. Do not merge,
-tag, or publish a failed candidate.
+Retain the previously validated release image and its checksum for rollback.
+If a production issue is found, restore it and record the exact scenario,
+serial output, network state, and release checksum.
 
 For every dataset/TREL check, capture before/after peer information, link
 quality, relevant counters, Thread partition IDs, and Matter device
