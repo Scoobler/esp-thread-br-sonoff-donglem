@@ -27,6 +27,7 @@
 #include "esp_http_server.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
+#include "esp_netif.h"
 #include "esp_openthread.h"
 #include "esp_openthread_lock.h"
 #include "esp_openthread_types.h"
@@ -1709,17 +1710,26 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Status: Success"));
 }
 
+typedef struct {
+    cJSON *interfaces;
+} network_interfaces_snapshot_t;
+
 /* This mirrors the lwIP netif walk used by the `ot ip print` console command,
- * but returns structured data directly rather than capturing console output. */
-static cJSON *network_interfaces_to_json(void)
+ * but returns structured data directly rather than capturing console output.
+ * esp_netif_tcpip_exec() runs this while the TCP/IP core owns the netif list. */
+static esp_err_t network_interfaces_to_json_tcpip(void *ctx)
 {
+    network_interfaces_snapshot_t *snapshot = ctx;
     cJSON *interfaces = cJSON_CreateArray();
+    if (!interfaces) {
+        return ESP_ERR_NO_MEM;
+    }
     struct netif *netif;
     NETIF_FOREACH(netif)
     {
         char name[8];
         char ipv4[IP4ADDR_STRLEN_MAX] = "";
-        snprintf(name, sizeof(name), "%c%c%" PRIu8, netif->name[0], netif->name[1], netif->num);
+        snprintf(name, sizeof(name), "%c%c%u", netif->name[0], netif->name[1], (unsigned int)netif->num);
         if (!ip4_addr_isany_val(*netif_ip4_addr(netif))) {
             ip4addr_ntoa_r(netif_ip4_addr(netif), ipv4, sizeof(ipv4));
         }
@@ -1737,13 +1747,20 @@ static cJSON *network_interfaces_to_json(void)
         }
         cJSON_AddItemToArray(interfaces, entry);
     }
-    return interfaces;
+    snapshot->interfaces = interfaces;
+    return ESP_OK;
 }
 
 static esp_err_t netif_get_handler(httpd_req_t *req)
 {
+    network_interfaces_snapshot_t snapshot = {0};
+    esp_err_t err = esp_netif_tcpip_exec(network_interfaces_to_json_tcpip, &snapshot);
+    if (err != ESP_OK || !snapshot.interfaces) {
+        cJSON_Delete(snapshot.interfaces);
+        return send_error(req, "503 Service Unavailable", "Network interfaces are unavailable", NULL);
+    }
     cJSON *result = cJSON_CreateObject();
-    cJSON_AddItemToObject(result, "interfaces", network_interfaces_to_json());
+    cJSON_AddItemToObject(result, "interfaces", snapshot.interfaces);
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Network interfaces: Success"));
 }
 

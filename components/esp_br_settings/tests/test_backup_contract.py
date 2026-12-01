@@ -178,6 +178,16 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn('modalResolver', html)
         self.assertNotRegex(html, r'\b(?:alert|confirm|prompt)\s*\(')
 
+    def test_network_interface_snapshot_uses_tcpip_context_and_nano_safe_names(self):
+        source = SOURCE.read_text()
+        start = source.index('static esp_err_t network_interfaces_to_json_tcpip')
+        end = source.index('static esp_err_t counters_reset_handler', start)
+        snapshot = source[start:end]
+        self.assertIn('esp_netif_tcpip_exec(network_interfaces_to_json_tcpip, &snapshot)', snapshot)
+        self.assertIn('"%c%c%u", netif->name[0], netif->name[1], (unsigned int)netif->num', snapshot)
+        self.assertNotIn('PRIu8', snapshot)
+        self.assertLess(snapshot.index('esp_netif_tcpip_exec'), snapshot.index('return send_json'))
+
     def test_browser_crypto_import_urls_map_to_extension_assets_before_spiffs(self):
         source = SOURCE.read_text()
         entry = CRYPTO.read_text()
