@@ -421,7 +421,7 @@ def validate_package(manifest, payload):
 
 
 def create_packages(build_dir, output_dir, release_id, source_id, esp32_version, rcp_image_path, rcp_version, rcp_baud,
-                    spiffsgen_path=None):
+                    spiffsgen_path=None, variants=VARIANTS):
     if not release_id or not source_id or not esp32_version or not rcp_version:
         raise PackageFormatError("release, source, ESP32, and MG24 identities are required")
     if rcp_baud <= 0:
@@ -432,7 +432,9 @@ def create_packages(build_dir, output_dir, release_id, source_id, esp32_version,
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     outputs = {}
-    for variant in VARIANTS:
+    for variant in variants:
+        if variant not in VARIANTS:
+            raise PackageFormatError(f"unsupported package variant: {variant}")
         data = _build_variant(variant, files, rcp_image, spiffsgen, release_id, source_id,
                               esp32_version, rcp_version, rcp_baud)
         path = output_dir / f"dongle-m-{variant.replace('+', '-')}.dmpkg"
@@ -453,6 +455,8 @@ def main():
     parser.add_argument("--mg24-image", type=Path)
     parser.add_argument("--mg24-version")
     parser.add_argument("--mg24-baud", type=int, default=115200)
+    parser.add_argument("--variants", nargs="+", choices=tuple(VARIANTS), default=tuple(VARIANTS),
+                        help="package variants to create; development candidates normally use full upgrade")
     parser.add_argument("--spiffsgen", type=Path, help="ESP-IDF components/spiffs/spiffsgen.py")
     parser.add_argument("--verify", type=Path, help="verify one existing package instead of creating packages")
     args = parser.parse_args()
@@ -466,7 +470,7 @@ def main():
         parser.error("build_dir and all package identity and MG24 image arguments are required")
     for variant, path in create_packages(args.build_dir, args.output_dir, args.release_id, args.source_id,
                                          args.esp32_version, args.mg24_image, args.mg24_version, args.mg24_baud,
-                                         args.spiffsgen).items():
+                                         args.spiffsgen, args.variants).items():
         print(f"{variant}: {path}")
 
 
