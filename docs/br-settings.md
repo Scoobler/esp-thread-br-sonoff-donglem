@@ -6,9 +6,6 @@ to the border router web server. It registers its routes through
 `esp_br_web_register_extension()`, ahead of the static-file catch-all, and serves two
 embedded pages: `/settings.html` and `/radio.html`.
 
-Status: v2.4.0 RC5 local candidate. PR #31 was integrated without squashing its contributor commits;
-the correction candidate still requires maintainer hardware acceptance.
-
 Like the rest of the Web UI, these endpoints have no authentication. Sensitive dataset export is
 opt-in; browser-side encrypted backups keep credentials out of ordinary settings responses.
 

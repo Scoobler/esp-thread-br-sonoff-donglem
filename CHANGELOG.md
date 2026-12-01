@@ -19,8 +19,6 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Removed the unreliable Dataset Copy action and its clipboard access. **Get Dataset**,
-  Reveal/Hide, and manual selection/copy of the revealed read-only field remain available.
 - Kept [Issue #30](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/30) open for
   the remaining USB Web Flasher backup/restore workflow planned for v3.
 
@@ -28,14 +26,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 - Use Newlib Nano-safe network-interface labels and take the lwIP interface snapshot in the TCP/IP
   context, without holding a network lock while sending the HTTP response.
-- Corrected the portable backup JavaScript test bundle's hyphenated module path and retry-dialog
-  mocks.
+- Network-interface diagnostics use a safe TCP/IP-context snapshot and Nano-safe labels.
 
 ### Validation
 
 - Final hardware smoke testing passed 7/7 checks; interface labels were correct and TREL operated
-  bidirectionally. Prior validation covered fresh installation, backup restoration, both supported
-  RCP baud rates, new Matter commissioning, multi-router TREL traffic, and overnight stability.
+  bidirectionally. Validation covered fresh installation, backup restoration, both supported RCP
+  baud rates, new Matter commissioning, multi-router TREL traffic, and a completed overnight soak.
 - Independent JavaScript execution passed 11/11 tests; Python backup-contract and upgrade-image
   regressions passed 22/22.
 

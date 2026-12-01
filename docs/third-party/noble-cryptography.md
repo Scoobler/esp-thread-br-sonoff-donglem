@@ -1,6 +1,6 @@
 # Noble browser cryptography
 
-The v2.4.0 candidate vendors the minimum browser modules needed by the optional
+v2.4.0 vendors the minimum browser modules needed by the optional
 encrypted backup flow from the official Noble projects:
 
 | Package | Version | Source commit | License |
@@ -20,6 +20,6 @@ is `dongle-m-backup\\0credentials\\0v1`. Noble returns the tag appended to the
 ciphertext; the wrapper splits the final 16 bytes into the exported `tag` field.
 
 Security advisories should be checked against the upstream project security
-policies before changing either pinned version. This candidate was not hardware
-validated and the browser crypto performance measurement remains a host/browser
-review item because the available build environment has no JavaScript runtime.
+policies before changing either pinned version. Browser encryption is validated
+with the project's Node.js test suite; device and browser performance remain
+dependent on the user's hardware and browser.

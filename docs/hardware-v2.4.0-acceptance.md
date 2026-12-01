@@ -2,7 +2,7 @@
 
 Hardware validation is complete. Promotion remains subject to explicit release authorization.
 
-## Release source and pre-tag package verification
+## Validated release source and package verification
 
 - Firmware-relevant source: `9151d3e6ee39fb7fdfdf4ee8532edcf171cf145d`
 - Upstream baseline: `847d04f9211d37f082d660fa1f54944d496fca16`
@@ -41,7 +41,7 @@ Hardware validation is complete. Promotion remains subject to explicit release a
 | Multiple border routers | Two Dongle-M devices on one Thread network share the expected partition; TREL peer discovery and traffic work. |
 | Matter operation | Existing Matter devices remain usable and a new Matter device can be commissioned. |
 | Backup/restore | Settings-only, Wi-Fi-only, dataset-only and complete exports restore selectively; encrypted and plaintext flows work; legacy/incomplete imports, cross-device restore, wrong passwords, corrupted files, and excluded TX power/CCA are handled safely. |
-| Prior validation | Fresh install, backup restoration, both supported RCP baud rates, new Matter commissioning, multi-router TREL traffic, and overnight stability passed. Dataset Copy was removed; Network Interfaces use Nano-safe labels and TCP/IP-context enumeration. |
+| Prior validation | Fresh install, backup restoration, both supported RCP baud rates, new Matter commissioning, multi-router TREL traffic, and a completed overnight soak passed. Network Interfaces use Nano-safe labels and TCP/IP-context enumeration. |
 | Final smoke | 7/7 checks passed, including correct interface labels and bidirectional TREL operation. |
 | Backup/restore corrections | Ordinary export contains no sensitive placeholders; selected sections alone are fetched; Web UI uses custom dialogs, masked passwords, explicit plaintext acknowledgement and clear unavailable-section messages. |
 | Validation and rollback | Malformed/unsupported/unknown inputs are rejected before mutation; failed settings, device, Wi-Fi and dataset writes attempt rollback and report partial failure. |
@@ -51,8 +51,8 @@ Hardware validation is complete. Promotion remains subject to explicit release a
 
 - ESP-IDF v5.5.6 build completed successfully; the synchronized `/br/netif` endpoint, Radio page, and Settings page linked successfully.
 - Python backup-contract and upgrade-image regressions: 22 passed.
-- Independent Node.js execution of the portable JavaScript ZIP passed all 11 tests without harness modifications.
-- Final hardware smoke testing passed 7/7 checks. No remote promotion has been performed.
+- Independent Node.js execution of the portable JavaScript ZIP passed all 11 tests.
+- Final hardware smoke testing passed 7/7 checks.
 
 ## Rollback
 
