@@ -62,6 +62,14 @@ that requires a major redesign rather than a reasonable incremental merge.
   validation; it does not grant a project-wide third-party-firmware licence.
 - Keep upstream changes and Dongle-M-specific changes understandable from Git history.
 - Do not rewrite published `main` history to catch up with upstream.
+- Treat v3 as an extension of the released v2 firmware, never as permission to
+  discard released functionality. Unless explicitly approved, preserve every
+  v2.3.0, v2.3.1, v2.4.0 and v2.4.1 feature in source, effective build
+  configuration, runtime/UI availability, persisted defaults and settings, and
+  supported direct-upgrade paths. Host-only tests do not establish that
+  preservation; maintain traceable runtime and hardware acceptance coverage.
+- Superseding the v3 DMPKG/RCP-distribution architecture does not supersede
+  any stable v2 feature or the upstream-isolation requirements.
 
 ---
 
@@ -139,14 +147,20 @@ When incorporating newer Espressif upstream changes:
 
 ## Dongle-M build
 
-From `examples/basic_thread_border_router`:
+From the repository root, create each clean candidate with a new build
+directory. The wrapper writes the generated SDK configuration inside that
+candidate directory (not into the source tree), then validates all mandatory
+Dongle-M effective symbols, including TREL:
 
 ```sh
-idf.py -B build-sonoff-dongle-m \
-  -D SDKCONFIG=sdkconfig.sonoff_dongle_m \
-  -D SDKCONFIG_DEFAULTS=sdkconfig.defaults.sonoff_dongle_m \
-  build
+python3 tools/release/build_dongle_m.py \
+  --build-dir examples/basic_thread_border_router/build-sonoff-dongle-m-<candidate> \
+  --project-ver <official-project-version>
 ```
+
+The build directory must not already contain `sdkconfig.dongle_m`; choose a
+new candidate path instead of reusing an effective configuration. The wrapper
+keeps the normal `PROJECT_VER` override supported by official builds.
 
 A successful build is not hardware validation.
 

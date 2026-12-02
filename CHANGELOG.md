@@ -9,6 +9,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add a fail-closed Dongle-M effective-SDK-configuration validator and clean
+  candidate-build wrapper. They preserve released board features, including
+  TREL, settings, console, networking and the board Web-UI gate, from stale
+  generated configuration reuse. This remains development work pending
+  hardware validation.
+
 - Checkpoint 4 rev3: add an always-enabled, Dongle-M-specific MG24 RCP
   recovery controller. It validates the staged DMPKG1 package and bundled GBL,
   persists package identity and installation state in a board-scoped NVS
