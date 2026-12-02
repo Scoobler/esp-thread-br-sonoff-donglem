@@ -55,7 +55,7 @@ static esp_err_t init_spiffs(void)
                                          .max_files = 10,
                                          .format_if_mount_failed = false};
     ESP_RETURN_ON_ERROR(esp_vfs_spiffs_register(&rcp_fw_conf), TAG, "Failed to mount rcp firmware storage");
-#elif CONFIG_ESP_BR_DONGLE_M_RCP_RECOVERY
+#elif CONFIG_ESP_BR_DONGLE_M_RCP_RECOVERY && CONFIG_ESP_BR_DONGLE_M_RCP_RECOVERY_RUNTIME
     ESP_RETURN_ON_ERROR(dongle_m_rcp_storage_mount(), TAG, "Failed to mount Dongle-M RCP recovery storage");
 #endif
 #if CONFIG_OPENTHREAD_BR_START_WEB && !CONFIG_ESP_BR_DONGLE_M_WEB_GATE

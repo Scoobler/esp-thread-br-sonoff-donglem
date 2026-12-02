@@ -446,17 +446,29 @@ esp_err_t dongle_m_rcp_startup(uint32_t *baud_rate)
     esp_err_t reset_error = dongle_m_rcp_recovery_reset();
     if (reset_error != ESP_OK) return reset_error;
 #endif
+    char version[96] = {0};
+    uint32_t detected_baud = 0;
+    esp_err_t probe_error = dongle_m_rcp_probe_version(&detected_baud, version, sizeof(version));
+    log_recovery_runtime("after initial Spinel detection");
+#if !CONFIG_ESP_BR_DONGLE_M_RCP_RECOVERY_RUNTIME
+    /* New candidates are upgraded from public v2.4.1 (or earlier), which has
+     * no staged RCP partition or transaction state. Preserve the historical
+     * recovery implementation below, but do not read staged metadata or enter
+     * the MG24 bootloader in this candidate. */
+    if (probe_error == ESP_OK) {
+        *baud_rate = detected_baud;
+        ESP_LOGI(TAG, "Retaining detected MG24 RCP at %" PRIu32 "; staged recovery is inactive", detected_baud);
+        return ESP_OK;
+    }
+    dongle_m_led_start_rcp_fault();
+    return probe_error;
+#endif
     recovery_state_t state;
     esp_err_t state_error = load_state(&state);
     recovery_metadata_t metadata;
     esp_err_t metadata_error = read_metadata(&metadata);
     if (metadata_error == ESP_OK) metadata_error = validate_staged_image(&metadata);
     log_recovery_runtime("after staged package validation");
-    char version[96] = {0};
-    uint32_t detected_baud = 0;
-    esp_err_t probe_error = dongle_m_rcp_probe_version(&detected_baud, version, sizeof(version));
-    log_recovery_runtime("after initial Spinel detection");
-
     if (probe_error == ESP_OK) {
         *baud_rate = detected_baud;
         if (metadata_error != ESP_OK || state_error != ESP_OK) {

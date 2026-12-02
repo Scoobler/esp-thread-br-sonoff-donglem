@@ -107,6 +107,16 @@ indiscriminately delete other upstream configuration files.
 
 ## Current upstream baseline
 
+### Public-release upgrade boundary
+
+v2.4.1 is the latest publicly released Dongle-M firmware. No v3 or DMPKG
+development firmware has been distributed. New development candidates must
+support upgrades from v2.4.1 or earlier supported releases without assuming an
+existing `rcp_fw` partition, staged RCP payload, DMPKG metadata or v3
+transaction state. Compatibility with unpublished v3 candidates is optional
+and must not drive migration logic or weaken the established public-release
+upgrade commitments.
+
 The v2 codebase currently contains Espressif upstream through:
 
 ```text

@@ -26,6 +26,16 @@ menu "Sonoff Dongle-M Development Diagnostics"
             compatible RCP is retained unless the staged package explicitly
             authorizes an eligible upgrade.
 
+    config ESP_BR_DONGLE_M_RCP_RECOVERY_RUNTIME
+        bool "Enable staged RCP recovery at runtime"
+        default n
+        help
+            Keep the historical staged recovery implementation compiled for
+            development and regression tests, but leave it inactive for new
+            candidates unless explicitly authorised. The default candidate
+            retains a detected RCP and enters the bounded fault state without
+            mounting or flashing staged MG24 storage.
+
     config ESP_BR_DONGLE_M_RCP_RECOVERY_RESET
         bool "Reset exhausted MG24 recovery state once"
         default n
