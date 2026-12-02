@@ -20,7 +20,6 @@ esp_err_t dongle_m_rcp_manager_nvs_load(void *context, dongle_m_rcp_transaction_
 {
     const dongle_m_rcp_manager_nvs_t *storage = context;
     nvs_handle_t handle;
-    bool opened = false;
     size_t length = sizeof(*transaction);
     uint8_t legacy_schema;
     if (!valid_context(storage) || transaction == NULL) return ESP_ERR_INVALID_ARG;
@@ -44,6 +43,7 @@ esp_err_t dongle_m_rcp_manager_nvs_save(void *context, const dongle_m_rcp_transa
 {
     const dongle_m_rcp_manager_nvs_t *storage = context;
     nvs_handle_t handle;
+    bool opened = false;
     if (!valid_context(storage) || transaction == NULL) return ESP_ERR_INVALID_ARG;
     esp_err_t error = nvs_open(storage->namespace_name, NVS_READWRITE, &handle);
     opened = error == ESP_OK;
