@@ -33,18 +33,25 @@ This project provides a practical, self-contained OTBR solution with:
 
 **[View the latest published GitHub Release](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases/latest)**
 
-The **v2.4.0** release includes two ESP32 firmware files:
+The **v2.4.1** release includes two ESP32 firmware files:
 
-- `sonoff-dongle-m-otbr-v2.4.0.bin` — full merged firmware, written at `0x0` for Fresh installation (with full-chip erase).
-- `sonoff-dongle-m-otbr-v2.4.0-upgrade.bin` — settings-preserving Upgrade image, written at `0x20000` **only for compatible existing installations of this project's firmware**.
+- `sonoff-dongle-m-otbr-v2.4.1.bin` — full merged firmware, written at `0x0` for Fresh installation (with full-chip erase).
+- `sonoff-dongle-m-otbr-v2.4.1-upgrade.bin` — settings-preserving Upgrade image, written at `0x20000` **only for compatible existing installations of this project's firmware**.
 
 Both files include matching SHA-256 checksums. Neither image updates the MG24 OpenThread RCP.
 
 Previous versions, including v2.2.0, remain available under [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases).
 
-### v2.4.0 validation
+### v2.4.1 maintenance release
 
-Hardware validation is complete: final smoke testing passed 7/7 checks, including correct Network
+This release fixes the Settings backup dialog when Wi-Fi credentials or an active Thread dataset
+are missing, and improves validation messages for invalid hostname and backbone mode values.
+Backup format and encryption are unchanged. See the [v2.4.1 release notes](docs/releases/v2.4.1.md)
+for the fix, contributor hardware validation, automated test results and remaining test limitations.
+
+### v2.4.0 baseline validation
+
+For the v2.4.0 baseline, final hardware smoke testing passed 7/7 checks, including correct Network
 Interfaces labels and bidirectional TREL operation. Independent JavaScript testing passed 11/11
 tests and Python regressions passed 22/22. Tagged-release firmware and checksums are built by CI.
 
@@ -103,7 +110,7 @@ In the Sonoff Web UI, open **EFR32MG24 → Operation Mode** and select **Thread 
 
 If the Dongle-M already belongs to a Thread network, keep a secure copy of its Active Operational Dataset before flashing or upgrading. **Fresh installation erases the ESP32 settings; the settings-preserving Upgrade option does not deliberately erase NVS.** Keep a backup even when using Upgrade.
 
-In v2.4.0, the onboard **Management → Settings** page can create an encrypted backup containing selected device settings, Wi-Fi configuration, the Active Thread Dataset and advanced Thread settings. Use it before an upgrade whenever the current firmware provides that page. The serial procedure below remains the recovery path for older firmware and for users who prefer a manual dataset backup.
+From v2.4.0 onward, the onboard **Management → Settings** page can create an encrypted backup containing selected device settings, Wi-Fi configuration, the Active Thread Dataset and advanced Thread settings. Use it before an upgrade whenever the current firmware provides that page. The serial procedure below remains the recovery path for older firmware and for users who prefer a manual dataset backup.
 
 <details>
 <summary><strong>How to back up and restore your Thread network</strong></summary>
@@ -205,7 +212,7 @@ Back up an existing [Thread dataset](#dataset-backup--upgrade-notes) before flas
 
 The [official Sonoff Dongle Flasher](https://dongle.sonoff.tech/sonoff-dongle-flasher/) can flash this project's **full merged ESP32 image** as an alternative installation or recovery method.
 
-1. From [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases/latest), download the **full** firmware file, for example `sonoff-dongle-m-otbr-v2.4.0.bin`.
+1. From [GitHub Releases](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases/latest), download the **full** firmware file, for example `sonoff-dongle-m-otbr-v2.4.1.bin`.
 2. Connect the Dongle-M via USB-C, open the Sonoff Dongle Flasher, select the serial port and choose **Customize**.
 3. Select the full `.bin` file and flash it. Treat this as a fresh installation: **saved Wi-Fi and Thread settings may be overwritten**.
 
@@ -221,13 +228,13 @@ For command-line flashing, install [Espressif's esptool](https://github.com/espr
 
 ```powershell
 py -m esptool --chip esp32 --port COM3 erase_flash
-py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x0 sonoff-dongle-m-otbr-v2.4.0.bin
+py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x0 sonoff-dongle-m-otbr-v2.4.1.bin
 ```
 
 **Upgrade — preserves settings on compatible existing installations:**
 
 ```powershell
-py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x20000 sonoff-dongle-m-otbr-v2.4.0-upgrade.bin
+py -m esptool --chip esp32 --port COM3 --baud 460800 write_flash 0x20000 sonoff-dongle-m-otbr-v2.4.1-upgrade.bin
 ```
 
 On Linux/macOS, use `python3 -m esptool` instead of `py -m esptool`, and use the appropriate serial port (for example `/dev/ttyUSB0`). The command-line `--baud 460800` is the **ESP32 USB flashing speed**, not the MG24 RCP's normal UART rate.
@@ -411,19 +418,19 @@ The firmware uses Espressif's upstream Web UI, extended with Dongle-M Settings a
 - **Topology:** view the Thread mesh, routers and child devices.
 - **About:** view the ESP-IDF, OpenThread and RCP versions.
 
-The upstream Web UI remains authoritative for its existing pages. The v2.4.0
-Dongle-M extension adds Settings, Radio and selective backup/restore without
-replacing the upstream REST API.
+The upstream Web UI remains authoritative for its existing pages. The Dongle-M
+extensions introduced in v2.4.0 add Settings, Radio and selective backup/restore
+without replacing the upstream REST API.
 
 If your Dongle-M is already on the correct Thread network, avoid **Form Network** unless you deliberately want to create a different network.
 
 ## Settings, Radio status and backup/restore
 
-Builds from the current source add three things to the Web UI and a REST API below `/br/`:
+The released firmware provides the following Dongle-M Web UI features and a REST API below `/br/`:
 
 - **Management → Settings:** persistent overrides, stored in NVS, for MAC frame retries, TREL, Thread router/leader tuning, border routing (RIO and route preference, DHCPv6-PD, NAT64), the Backbone Router and log levels, plus Wi-Fi SSID/password configuration using the existing Wi-Fi namespace. Changes are applied immediately unless marked as needing a restart; Wi-Fi changes apply after reboot. Settings survive reboots and settings-preserving upgrades; a fresh installation resets them.
 - **Radio:** link quality per neighbor (RSSI, link quality, frame and message error rates), router and child tables, MAC and MLE counters, CCA failure rate, TREL peers and border-routing prefixes.
-- **Backup & Restore** (on the Settings page): select any combination of the four complete sections—Device settings, Wi-Fi configuration, Active Thread Dataset, and Advanced Thread settings. Missing settings inside selected Device or Advanced sections reset to current firmware defaults; absent and unselected sections remain unchanged. Individual settings are still editable/resettable through Settings and serial, but are not backup-restore selection units. Encrypted sensitive exports are recommended; unencrypted export requires an explicit acknowledgement.
+- **Backup & Restore** (on the Settings page): select any combination of the four complete sections—Device settings, Wi-Fi configuration, Active Thread Dataset, and Advanced Thread settings. Missing settings inside selected Device or Advanced sections reset to current firmware defaults; absent and unselected sections remain unchanged. Individual settings are still editable/resettable through Settings and serial, but are not backup-restore selection units. From v2.4.1, unavailable Wi-Fi configuration and Active Thread Dataset sections are unchecked and disabled in the backup dialog. Encrypted sensitive exports are recommended; unencrypted export requires an explicit acknowledgement.
 - **Active Thread Dataset**: network identifiers are visible without retrieving the complete dataset. Get Dataset and replacement retrieve or submit the complete TLV value only after an explicit user action. A retrieved read-only value stays masked until Reveal and may then be selected and copied manually.
 - **Network Interfaces** (at the bottom of the Radio page): the current interface names, IPv4 addresses and assigned IPv6 addresses, including link-local and ULA addresses. It is retrieved on page load and with the existing Refresh button; automatic radio polling does not refresh it.
 
@@ -666,13 +673,13 @@ sonoff-dongle-m-otbr-ci-upgrade.bin.sha256
 
 Tagged releases use the tag name in the output filename.
 
-For example, the published `v2.4.0` release contains:
+For example, the published `v2.4.1` release contains:
 
 ```text
-sonoff-dongle-m-otbr-v2.4.0.bin
-sonoff-dongle-m-otbr-v2.4.0.bin.sha256
-sonoff-dongle-m-otbr-v2.4.0-upgrade.bin
-sonoff-dongle-m-otbr-v2.4.0-upgrade.bin.sha256
+sonoff-dongle-m-otbr-v2.4.1.bin
+sonoff-dongle-m-otbr-v2.4.1.bin.sha256
+sonoff-dongle-m-otbr-v2.4.1-upgrade.bin
+sonoff-dongle-m-otbr-v2.4.1-upgrade.bin.sha256
 ```
 
 The same files are attached automatically to the corresponding GitHub Release.
@@ -709,7 +716,7 @@ For now, the safe and validated approach is:
 
 1. install or restore the official Sonoff Dongle-M ESP32 firmware;
 2. follow the official Sonoff Web UI procedure to select **Thread RCP Mode** and install a compatible MG24 RCP (v2.4.4 / 115200 or v2.4.5 / 460800), **not Zigbee coordinator firmware**;
-3. flash this project's merged **ESP32 host** firmware using the [Dongle-M Web Flasher](#method-1--web-flasher-recommended) (Fresh installation), the [Sonoff Dongle Flasher](#method-2--sonoff-dongle-flasher-alternative) or `esptool`;
+3. flash this project's merged **ESP32 host** firmware using the [Dongle-M Web Flasher](#method-1--web-flasher-recommended) (Fresh installation), the [Sonoff Dongle Flasher](#method-2--sonoff-dongle-flasher-alternative-full-installation) or `esptool`;
 4. leave the working MG24 RCP firmware unchanged during later ESP32-only upgrades.
 
 ---
