@@ -55,7 +55,11 @@ that requires a major redesign rather than a reasonable incremental merge.
 - Do not restore the legacy custom Web UI; the current upstream Web UI is authoritative.
 - The stock Sonoff EFR32MG24 Thread RCP is the current supported radio firmware.
 - Do not enable automatic MG24/RCP flashing without explicit instruction and hardware validation.
-- Do not include an RCP image in the ESP32 merged release image.
+- Do not include an RCP image in the ESP32 merged release image, except for
+  the specifically authorised Sonoff Dongle-M MG24 GBL embedded read-only in
+  the Dongle-M application. That exception requires an immutable verified
+  source, Sonoff attribution/redistribution record, and normal hardware
+  validation; it does not grant a project-wide third-party-firmware licence.
 - Keep upstream changes and Dongle-M-specific changes understandable from Git history.
 - Do not rewrite published `main` history to catch up with upstream.
 
@@ -160,7 +164,9 @@ python3 tools/release/merge_dongle_m_image.py \
 
 The generated merged ESP32 image is flashed at offset `0x0`.
 
-The merge tool must continue to use ESP-IDF-generated flash metadata and must not include MG24/RCP firmware.
+The merge tool must continue to use ESP-IDF-generated flash metadata and must
+not add a standalone MG24/RCP flash segment. The specifically authorised
+Dongle-M application-embedded GBL exception above is permitted.
 
 Generated binaries must not be committed to the repository.
 

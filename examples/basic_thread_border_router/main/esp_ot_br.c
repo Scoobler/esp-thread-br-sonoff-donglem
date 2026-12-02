@@ -30,6 +30,7 @@
 #include "freertos/task.h"
 
 #include "border_router_launch.h"
+#include "dongle_m_embedded_rcp.h"
 #include "dongle_m_led.h"
 #include "dongle_m_rcp_update.h"
 #include "dongle_m_rcp_probe.h"
@@ -98,6 +99,11 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_vfs_eventfd_register(&eventfd_config));
 
     ESP_ERROR_CHECK(nvs_flash_init());
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    /* This validates the immutable embedded bundle only. The existing staged
+     * updater remains the sole active RCP update path until the next stage. */
+    ESP_ERROR_CHECK(dongle_m_embedded_rcp_validate());
+#endif
     ESP_ERROR_CHECK(init_spiffs());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
