@@ -54,6 +54,21 @@ esp_err_t dongle_m_rcp_manager_nvs_save(void *context, const dongle_m_rcp_transa
     return error;
 }
 
+esp_err_t dongle_m_rcp_manager_nvs_clear(void *context)
+{
+    const dongle_m_rcp_manager_nvs_t *storage = context;
+    nvs_handle_t handle;
+    bool opened = false;
+    if (!valid_context(storage)) return ESP_ERR_INVALID_ARG;
+    esp_err_t error = nvs_open(storage->namespace_name, NVS_READWRITE, &handle);
+    opened = error == ESP_OK;
+    if (error == ESP_OK) error = nvs_erase_key(handle, storage->record_key);
+    if (error == ESP_ERR_NVS_NOT_FOUND) error = ESP_OK;
+    if (error == ESP_OK) error = nvs_commit(handle);
+    if (opened) nvs_close(handle);
+    return error;
+}
+
 #else
 
 esp_err_t dongle_m_rcp_manager_nvs_load(void *context, dongle_m_rcp_transaction_t *transaction)
@@ -64,6 +79,11 @@ esp_err_t dongle_m_rcp_manager_nvs_load(void *context, dongle_m_rcp_transaction_
 esp_err_t dongle_m_rcp_manager_nvs_save(void *context, const dongle_m_rcp_transaction_t *transaction)
 {
     (void)context; (void)transaction; return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t dongle_m_rcp_manager_nvs_clear(void *context)
+{
+    (void)context; return ESP_ERR_NOT_SUPPORTED;
 }
 
 #endif

@@ -365,6 +365,11 @@ esp_err_t dongle_m_rcp_probe_version(uint32_t *baud_rate, char *ncp_version, siz
     if (baud_rate == NULL || ncp_version == NULL || ncp_version_size < 2) {
         return ESP_ERR_INVALID_ARG;
     }
+    /* OpenThread owns this UART after startup.  Never reconfigure pins,
+     * baud, buffers, or flush data from a diagnostic/status command. */
+    if (uart_is_driver_installed(CONFIG_ESP_BR_RCP_UART_PORT)) {
+        return ESP_ERR_INVALID_STATE;
+    }
     for (unsigned int cycle = 0; cycle < DONGLE_M_DETECTION_CYCLES; cycle++) {
         for (size_t index = 0; index < sizeof(candidate_bauds) / sizeof(candidate_bauds[0]); index++) {
             memset(ncp_version, 0, ncp_version_size);

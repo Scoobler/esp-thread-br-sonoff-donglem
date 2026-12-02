@@ -267,6 +267,7 @@ static void print_usage(void)
            "  dongle dataset show|show-sensitive|set <tlvs-hex>\n"
            "  dongle rcp-status\n"
            "  dongle update-rcp\n"
+           "  dongle rcp-clear\n"
            "  dongle reboot\n");
 }
 
@@ -336,6 +337,17 @@ static int cmd_update_rcp(void)
     /* Activation is intentionally absent: do not restart into or invoke an
      * embedded-RCP install until a separately authorised candidate exists. */
     printf("Embedded RCP request is persisted, but installation is inactive; no restart or RCP update was started.\n");
+    return 0;
+}
+
+static int cmd_rcp_clear(void)
+{
+    esp_err_t error = dongle_m_rcp_manager_nvs_clear((void *)&s_rcp_transaction_storage);
+    if (error != ESP_OK) {
+        printf("Inactive embedded RCP request was not cleared: %s\n", esp_err_to_name(error));
+        return 1;
+    }
+    printf("Inactive embedded RCP request cleared; historical staged recovery state was preserved.\n");
     return 0;
 }
 
@@ -458,6 +470,7 @@ static int cmd_dongle(int argc, char **argv)
     if (strcmp(argv[1], "dataset") == 0) return cmd_dataset(argc, argv);
     if (argc == 2 && strcmp(argv[1], "rcp-status") == 0) return cmd_rcp_status();
     if (argc == 2 && strcmp(argv[1], "update-rcp") == 0) return cmd_update_rcp();
+    if (argc == 2 && strcmp(argv[1], "rcp-clear") == 0) return cmd_rcp_clear();
     if (strcmp(argv[1], "get") == 0 && (argc == 2 || argc == 3)) {
         return cmd_generic_setting("get", argc == 3 ? argv[2] : NULL, NULL);
     }
@@ -493,7 +506,7 @@ void dongle_m_settings_init(void)
                 "dongle [show | get [key] | set <key> <value> | reset <key> | "
                 "netmode auto|ethernet|wifi|--default | hostname <name>|--default | "
                 "wifi show|set <ssid> <password>|clear | dataset show|show-sensitive|set <tlvs-hex> | "
-                "rcp-status | update-rcp | reboot]",
+                "rcp-status | update-rcp | rcp-clear | reboot]",
         .func = &cmd_dongle,
     };
     esp_err_t err = esp_console_cmd_register(&command);
