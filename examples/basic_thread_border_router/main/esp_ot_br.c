@@ -36,6 +36,8 @@
 #include "dongle_m_rcp_probe.h"
 #include "esp_br_board.h"
 #include "esp_br_web.h"
+#include "ot_examples_common.h"
+#include "dongle_m_settings.h"
 
 #define TAG "esp_ot_br"
 
@@ -62,6 +64,14 @@ static esp_err_t init_spiffs(void)
     ESP_RETURN_ON_ERROR(esp_vfs_spiffs_register(&web_server_conf), TAG, "Failed to mount web storage");
 #endif
     return ESP_OK;
+}
+
+static void hold_rcp_fault(void)
+{
+    /* The REPL and status LED were initialized before probing.  Deliberately
+     * never enter backbone/OpenThread setup or restart from this fault state. */
+    ESP_LOGE(TAG, "RCP fault state active; USB console remains available for 'dongle rcp-status'");
+    for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
 }
 
 void app_main(void)
@@ -100,6 +110,11 @@ void app_main(void)
 
     ESP_ERROR_CHECK(nvs_flash_init());
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    /* Essential diagnostics must survive an unavailable/exhausted RCP. */
+    dongle_m_led_init();
+#if CONFIG_OPENTHREAD_CLI
+    ot_console_start();
+#endif
     /* This validates the immutable embedded bundle only. The existing staged
      * updater remains the sole active RCP update path until the next stage. */
     ESP_ERROR_CHECK(dongle_m_embedded_rcp_validate());
@@ -115,6 +130,11 @@ void app_main(void)
 
     ESP_ERROR_CHECK(mdns_init());
     ESP_ERROR_CHECK(mdns_hostname_set("esp-ot-br"));
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    /* This registers the board command before RCP recovery.  It does not
+     * select a backbone or start OpenThread. */
+    dongle_m_settings_init();
+#endif
 #if CONFIG_OPENTHREAD_CLI_OTA
     esp_set_ota_server_cert((char *)server_cert_pem_start);
 #endif
@@ -133,7 +153,7 @@ void app_main(void)
     esp_err_t probe_error = dongle_m_rcp_startup(&detected_baud_rate);
     if (probe_error != ESP_OK) {
         ESP_LOGE(TAG, "OpenThread will not start until a compatible MG24 RCP is connected");
-        vTaskDelay(portMAX_DELAY);
+        hold_rcp_fault();
         return;
     }
     s_openthread_config.platform_config.radio_config.radio_uart_config.uart_config.baud_rate = detected_baud_rate;

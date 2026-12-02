@@ -94,6 +94,19 @@ static void test_explicit_replaces_same_or_newer(void)
     assert(observation.baud == 115200);
 }
 
+static void test_request_needs_no_install_callback(void)
+{
+    fake_t fake = {.load_error = ESP_OK};
+    dongle_m_rcp_manager_ops_t manager;
+    init_ops(&fake, &manager);
+    manager.load = NULL;
+    manager.probe = NULL;
+    manager.install = NULL;
+    assert(dongle_m_rcp_manager_request_install(&manager) == ESP_OK);
+    assert(fake.record.request == DONGLE_M_RCP_REQUEST_EXPLICIT);
+    assert(fake.record.phase == DONGLE_M_RCP_TRANSACTION_PENDING);
+}
+
 static void test_auto_recovery_and_no_repeat_after_completion(void)
 {
     fake_t fake = {.load_error = ESP_OK, .probe_error = ESP_ERR_NOT_FOUND, .become_operational_after_install = true};
@@ -166,6 +179,7 @@ int main(void)
 {
     test_retains_working_rcps();
     test_explicit_replaces_same_or_newer();
+    test_request_needs_no_install_callback();
     test_auto_recovery_and_no_repeat_after_completion();
     test_attempt_is_persisted_before_install();
     test_exhaustion_survives_reboots();

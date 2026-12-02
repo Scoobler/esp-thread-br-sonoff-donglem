@@ -10,6 +10,13 @@ static bool valid_ops(const dongle_m_rcp_manager_ops_t *ops)
            ops->probe != NULL && ops->install != NULL;
 }
 
+static bool valid_request_ops(const dongle_m_rcp_manager_ops_t *ops)
+{
+    /* Recording an inactive future request neither probes nor installs.  Keep
+     * this deliberately smaller than the activated manager contract. */
+    return ops != NULL && ops->save != NULL && ops->validate_bundle != NULL;
+}
+
 static void new_transaction(dongle_m_rcp_transaction_t *transaction, dongle_m_rcp_request_t request,
                             const char sha256[65])
 {
@@ -47,7 +54,7 @@ esp_err_t dongle_m_rcp_manager_request_install(const dongle_m_rcp_manager_ops_t 
 {
     char sha256[65];
     dongle_m_rcp_transaction_t transaction;
-    if (!valid_ops(ops)) return ESP_ERR_INVALID_ARG;
+    if (!valid_request_ops(ops)) return ESP_ERR_INVALID_ARG;
     esp_err_t error = validate(ops, sha256);
     if (error != ESP_OK) return error;
     new_transaction(&transaction, DONGLE_M_RCP_REQUEST_EXPLICIT, sha256);

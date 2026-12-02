@@ -9,6 +9,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add early Dongle-M console and fault-LED initialization with `dongle
+  rcp-status` diagnostics and a persisted `dongle update-rcp` request. The
+  embedded-RCP manager remains inactive: the command does not restart or flash
+  the MG24, and an RCP fault keeps the USB console available while blocking
+  backbone and OpenThread startup. This development work requires controlled
+  activation and hardware qualification before use.
+
 - Add a fail-closed Dongle-M effective-SDK-configuration validator and clean
   candidate-build wrapper. They preserve released board features, including
   TREL, settings, console, networking and the board Web-UI gate, from stale
