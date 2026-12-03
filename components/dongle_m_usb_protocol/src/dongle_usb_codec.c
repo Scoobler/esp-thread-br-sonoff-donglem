@@ -162,6 +162,10 @@ dongle_usb_codec_error_t dongle_usb_decode(const uint8_t *wire, size_t wire_leng
 {
     if (wire == NULL || json == NULL || out == NULL || wire_length == 0 || wire_length > DONGLE_USB_WIRE_MAX || wire[wire_length - 1] != 0) return DONGLE_USB_CODEC_ARGUMENT;
     size_t in = 0, write = 0; while (in < wire_length - 1) { uint8_t code = wire[in++]; if (code == 0 || in + code - 1 > wire_length - 1) return DONGLE_USB_CODEC_BAD_COBS; for (uint8_t i = 1; i < code; i++) { if (write >= DONGLE_USB_DECODED_MAX) return DONGLE_USB_CODEC_TOO_LARGE; json[write++] = wire[in++]; } if (code != 0xff && in < wire_length - 1) { if (write >= DONGLE_USB_DECODED_MAX) return DONGLE_USB_CODEC_TOO_LARGE; json[write++] = 0; } }
-    if (write < 4 || write - 4 > cap) return DONGLE_USB_CODEC_TOO_LARGE; uint32_t expected = 0; for (unsigned i = 0; i < 4; i++) expected |= (uint32_t)json[write - 4 + i] << (8 * i); uint32_t actual = dongle_usb_crc32(json, write - 4); if (actual != expected) return DONGLE_USB_CODEC_BAD_CRC;
+    if (write < 4 || write - 4 > cap) return DONGLE_USB_CODEC_TOO_LARGE;
+    uint32_t expected = 0;
+    for (unsigned i = 0; i < 4; i++) expected |= (uint32_t)json[write - 4 + i] << (8 * i);
+    uint32_t actual = dongle_usb_crc32(json, write - 4);
+    if (actual != expected) return DONGLE_USB_CODEC_BAD_CRC;
     dongle_usb_codec_error_t e = dongle_usb_validate_json(json, write - 4); if (e != DONGLE_USB_CODEC_OK) return e; memmove(json, json, write - 4); *out = write - 4; return DONGLE_USB_CODEC_OK;
 }

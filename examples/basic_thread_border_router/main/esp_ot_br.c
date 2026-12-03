@@ -37,6 +37,7 @@
 #include "dongle_m_rcp_fault_injection.h"
 #include "dongle_m_rcp_update.h"
 #include "dongle_m_rcp_probe.h"
+#include "dongle_m_usb_management.h"
 #include "esp_br_board.h"
 #include "esp_br_web.h"
 #include "ot_examples_common.h"
@@ -141,6 +142,9 @@ void app_main(void)
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     /* Essential diagnostics must survive an unavailable/exhausted RCP. */
     dongle_m_led_init();
+    /* Give the USB management protocol an exclusive, bounded window before
+     * the upstream REPL claims UART0. It never touches the MG24 UART. */
+    ESP_ERROR_CHECK(dongle_m_usb_management_run());
 #if CONFIG_OPENTHREAD_CLI
     ot_console_start();
 #endif
@@ -198,6 +202,7 @@ void app_main(void)
         return;
     }
     detected_baud_rate = rcp_observation.baud;
+    dongle_m_settings_cache_rcp(&rcp_observation);
     s_openthread_config.platform_config.radio_config.radio_uart_config.uart_config.baud_rate = detected_baud_rate;
 #endif
 

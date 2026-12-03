@@ -15,6 +15,7 @@
 #include "cJSON.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "driver/uart.h"
 #include "mdns.h"
 #include "nvs.h"
 #include "dongle_m_embedded_rcp.h"
@@ -40,6 +41,8 @@ static const char *const k_netmode_names[] = {"auto", "ethernet", "wifi"};
 static dongle_m_netmode_t s_netmode;
 static char s_hostname[HOSTNAME_MAX_LEN + 1];
 static bool s_custom_hostname;
+static bool s_cached_rcp_valid;
+static dongle_m_rcp_observation_t s_cached_rcp;
 
 static const dongle_m_rcp_manager_nvs_t s_rcp_transaction_storage = {
     .namespace_name = "dongle_m_rcp",
@@ -297,10 +300,17 @@ static int cmd_rcp_status(void)
 {
     const dongle_m_embedded_rcp_t *bundle = dongle_m_embedded_rcp_get();
     dongle_m_rcp_transaction_t transaction;
-    dongle_m_rcp_observation_t observation = {0};
+    dongle_m_rcp_observation_t observation = s_cached_rcp;
     esp_err_t bundle_error = bundle == NULL ? ESP_ERR_NOT_FOUND : dongle_m_embedded_rcp_validate();
     esp_err_t transaction_error = dongle_m_rcp_manager_nvs_load((void *)&s_rcp_transaction_storage, &transaction);
-    esp_err_t probe_error = dongle_m_rcp_probe_version(&observation.baud, observation.version, sizeof(observation.version));
+    esp_err_t probe_error;
+    if (s_cached_rcp_valid) {
+        probe_error = ESP_OK;
+    } else if (uart_is_driver_installed(CONFIG_ESP_BR_RCP_UART_PORT)) {
+        probe_error = ESP_ERR_INVALID_STATE;
+    } else {
+        probe_error = dongle_m_rcp_probe_version(&observation.baud, observation.version, sizeof(observation.version));
+    }
 
     if (bundle != NULL) {
         printf("bundled RCP: %s, %u bytes, SHA-256 %s, runtime/bootloader baud %u/%u (%s)\n",
@@ -311,7 +321,11 @@ static int cmd_rcp_status(void)
         printf("bundled RCP: unavailable (%s)\n", esp_err_to_name(bundle_error));
     }
     if (probe_error == ESP_OK) {
-        printf("detected RCP: working, %s at %u baud\n", observation.version, (unsigned)observation.baud);
+        printf("detected RCP: working, %s at %u baud (%s)\n", observation.version, (unsigned)observation.baud,
+               s_cached_rcp_valid ? "cached verified identity" : "probed");
+    } else if (probe_error == ESP_ERR_INVALID_STATE) {
+        printf("detected RCP: unavailable (UART%d is owned by OpenThread; no probe attempted)\n",
+               CONFIG_ESP_BR_RCP_UART_PORT);
     } else {
         printf("detected RCP: unavailable (%s)\n", esp_err_to_name(probe_error));
     }
@@ -640,6 +654,43 @@ esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings, bool 
     (void)warnings;
     return ESP_ERR_NOT_SUPPORTED;
 #endif
+}
+
+void dongle_m_settings_cache_rcp(const dongle_m_rcp_observation_t *observation)
+{
+    if (observation == NULL || !observation->operational) {
+        s_cached_rcp_valid = false;
+        memset(&s_cached_rcp, 0, sizeof(s_cached_rcp));
+        return;
+    }
+    s_cached_rcp = *observation;
+    s_cached_rcp_valid = true;
+}
+
+void dongle_m_settings_add_rcp_status(cJSON *result)
+{
+    if (result == NULL) return;
+    cJSON_AddBoolToObject(result, "available", s_cached_rcp_valid);
+    cJSON_AddStringToObject(result, "identity_source", s_cached_rcp_valid ? "cached" : "unavailable");
+    cJSON_AddStringToObject(result, "probe", "not_run");
+    cJSON_AddStringToObject(result, "uart_owner", "openthread_or_not_started");
+    if (s_cached_rcp_valid) {
+        cJSON_AddStringToObject(result, "version", s_cached_rcp.version);
+        cJSON_AddNumberToObject(result, "baud", s_cached_rcp.baud);
+    }
+}
+
+void dongle_m_settings_add_usb_readonly(cJSON *result)
+{
+    if (result == NULL) return;
+    cJSON *device = cJSON_AddObjectToObject(result, "device");
+    cJSON_AddStringToObject(device, "netmode", k_netmode_names[stored_netmode()]);
+    char hostname[HOSTNAME_MAX_LEN + 1] = {0};
+    bool custom = stored_hostname(hostname, sizeof(hostname));
+    cJSON_AddStringToObject(device, "hostname", custom ? hostname : CONFIG_ESP_BR_DONGLE_M_HOSTNAME);
+    cJSON_AddStringToObject(result, "scope", "non_sensitive_device_settings");
+    cJSON_AddBoolToObject(result, "credentials_included", false);
+    cJSON_AddBoolToObject(result, "dataset_included", false);
 }
 
 #endif
