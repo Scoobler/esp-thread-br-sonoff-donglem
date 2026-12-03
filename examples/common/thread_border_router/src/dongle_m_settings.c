@@ -281,6 +281,7 @@ static const char *rcp_phase_name(uint8_t phase)
     return phase < sizeof(names) / sizeof(names[0]) ? names[phase] : "invalid";
 }
 
+#if !CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
 static esp_err_t console_validate_embedded_bundle(void *context, char sha256[65])
 {
     (void)context;
@@ -290,6 +291,7 @@ static esp_err_t console_validate_embedded_bundle(void *context, char sha256[65]
     if (error == ESP_OK) memcpy(sha256, bundle->sha256, 65);
     return error;
 }
+#endif
 
 static int cmd_rcp_status(void)
 {
