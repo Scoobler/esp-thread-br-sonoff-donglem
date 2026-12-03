@@ -21,6 +21,9 @@
 #include "dongle_m_rcp_manager.h"
 #include "dongle_m_rcp_manager_nvs.h"
 #include "dongle_m_rcp_probe.h"
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+#include "dongle_m_rcp_fault_injection.h"
+#endif
 #if CONFIG_ESP_BR_SETTINGS
 #include "esp_br_settings.h"
 #endif
@@ -324,6 +327,10 @@ static int cmd_rcp_status(void)
 
 static int cmd_update_rcp(void)
 {
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+    printf("Fault-injection build requires 'dongle-rcp-fi recover'; direct update is denied.\n");
+    return 1;
+#else
     const dongle_m_rcp_manager_ops_t request_ops = {
         .context = (void *)&s_rcp_transaction_storage,
         .save = dongle_m_rcp_manager_nvs_save,
@@ -337,6 +344,7 @@ static int cmd_update_rcp(void)
     printf("Embedded RCP request is persisted; restarting into the controlled update path.\n");
     esp_restart();
     return 0;
+#endif
 }
 
 static int cmd_rcp_clear(void)

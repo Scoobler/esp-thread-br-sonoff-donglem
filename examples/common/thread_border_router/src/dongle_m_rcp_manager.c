@@ -4,6 +4,15 @@
 
 #include <string.h>
 
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+static esp_err_t checkpoint(const dongle_m_rcp_manager_ops_t *ops,
+                            const dongle_m_rcp_transaction_t *transaction,
+                            dongle_m_rcp_transaction_phase_t phase)
+{
+    return ops->checkpoint == NULL ? ESP_OK : ops->checkpoint(ops->context, transaction, phase);
+}
+#endif
+
 static bool valid_ops(const dongle_m_rcp_manager_ops_t *ops)
 {
     return ops != NULL && ops->load != NULL && ops->save != NULL && ops->validate_bundle != NULL &&
@@ -125,6 +134,10 @@ esp_err_t dongle_m_rcp_manager_start(const dongle_m_rcp_manager_ops_t *ops,
     transaction.attempts++;
     error = persist(ops, &transaction, DONGLE_M_RCP_TRANSACTION_ATTEMPTED, ESP_OK);
     if (error != ESP_OK) return error;
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+    error = checkpoint(ops, &transaction, DONGLE_M_RCP_TRANSACTION_ATTEMPTED);
+    if (error != ESP_OK) return error;
+#endif
     error = ops->install(ops->context);
     if (error != ESP_OK) {
         (void)persist(ops, &transaction, DONGLE_M_RCP_TRANSACTION_VERIFY_PENDING, error);
@@ -132,6 +145,10 @@ esp_err_t dongle_m_rcp_manager_start(const dongle_m_rcp_manager_ops_t *ops,
     }
     error = persist(ops, &transaction, DONGLE_M_RCP_TRANSACTION_TRANSFER_COMPLETE, ESP_OK);
     if (error != ESP_OK) return error;
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+    error = checkpoint(ops, &transaction, DONGLE_M_RCP_TRANSACTION_TRANSFER_COMPLETE);
+    if (error != ESP_OK) return error;
+#endif
     memset(observation, 0, sizeof(*observation));
     error = ops->probe(ops->context, observation);
     observation->operational = error == ESP_OK;

@@ -46,6 +46,14 @@ class DongleMSdkconfigValidationTests(unittest.TestCase):
         failures = VALIDATOR.validate_sdkconfig(self.path)
         self.assertIn("CONFIG_OPENTHREAD_BR_START_WEB: expected disabled, got y", failures)
 
+    def test_fault_injection_requires_explicit_private_mode(self):
+        self.write_valid_config()
+        self.path.write_text(self.path.read_text(encoding="utf-8") +
+                             "CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION=y\n", encoding="utf-8")
+        self.assertIn("CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION: expected disabled, got y",
+                      VALIDATOR.validate_sdkconfig(self.path))
+        self.assertEqual(VALIDATOR.validate_sdkconfig(self.path, fault_injection=True), [])
+
 
 if __name__ == "__main__":
     unittest.main()

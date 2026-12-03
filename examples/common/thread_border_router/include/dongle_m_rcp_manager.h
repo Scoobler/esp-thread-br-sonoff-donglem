@@ -61,6 +61,11 @@ typedef struct {
     /* Performs only the validated bootloader/XMODEM operation.  The manager
      * persists TRANSFER_COMPLETE and owns post-install Spinel verification. */
     esp_err_t (*install)(void *context);
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+    /* Private validation checkpoint. Production builds omit this hook. */
+    esp_err_t (*checkpoint)(void *context, const dongle_m_rcp_transaction_t *transaction,
+                            dongle_m_rcp_transaction_phase_t phase);
+#endif
 } dongle_m_rcp_manager_ops_t;
 
 /* Persist a one-shot explicit request before its caller acknowledges it or

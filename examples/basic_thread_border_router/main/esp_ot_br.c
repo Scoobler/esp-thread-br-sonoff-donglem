@@ -34,6 +34,7 @@
 #include "dongle_m_led.h"
 #include "dongle_m_rcp_manager.h"
 #include "dongle_m_rcp_manager_nvs.h"
+#include "dongle_m_rcp_fault_injection.h"
 #include "dongle_m_rcp_update.h"
 #include "dongle_m_rcp_probe.h"
 #include "esp_br_board.h"
@@ -51,7 +52,7 @@ static esp_openthread_config_t s_openthread_config;
 
 static esp_err_t init_spiffs(void)
 {
-#if CONFIG_AUTO_UPDATE_RCP
+#if CONFIG_ESP_BR_DONGLE_M_RCP_RECOVERY && CONFIG_ESP_BR_DONGLE_M_RCP_RECOVERY_RUNTIME && CONFIG_AUTO_UPDATE_RCP
     esp_vfs_spiffs_conf_t rcp_fw_conf = {.base_path = "/" CONFIG_RCP_PARTITION_NAME,
                                          .partition_label = CONFIG_RCP_PARTITION_NAME,
                                          .max_files = 10,
@@ -162,6 +163,9 @@ void app_main(void)
     /* This registers the board command before RCP recovery.  It does not
      * select a backbone or start OpenThread. */
     dongle_m_settings_init();
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+    ESP_ERROR_CHECK(dongle_m_rcp_fault_injection_init());
+#endif
 #endif
 #if CONFIG_OPENTHREAD_CLI_OTA
     esp_set_ota_server_cert((char *)server_cert_pem_start);
@@ -182,8 +186,13 @@ void app_main(void)
         .probe = probe_embedded_rcp,
         .install = install_embedded_rcp,
     };
-    esp_err_t probe_error = dongle_m_rcp_manager_start(&rcp_manager, &rcp_observation);
+    dongle_m_rcp_manager_ops_t active_rcp_manager = rcp_manager;
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+    dongle_m_rcp_fault_injection_wrap(&active_rcp_manager);
+#endif
+    esp_err_t probe_error = dongle_m_rcp_manager_start(&active_rcp_manager, &rcp_observation);
     if (probe_error != ESP_OK || !rcp_observation.operational) {
+        dongle_m_led_start_rcp_fault();
         ESP_LOGE(TAG, "OpenThread will not start until a compatible MG24 RCP is connected");
         hold_rcp_fault();
         return;

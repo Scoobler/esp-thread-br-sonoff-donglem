@@ -45,6 +45,7 @@ REQUIRED_DISABLED = {
     "CONFIG_OPENTHREAD_BR_START_WEB",
     "CONFIG_AUTO_UPDATE_RCP",
     "CONFIG_ESP_BR_DONGLE_M_RCP_RECOVERY_RESET",
+    "CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION",
 }
 
 
@@ -60,7 +61,7 @@ def parse_sdkconfig(path: Path) -> dict[str, str]:
     return values
 
 
-def validate_sdkconfig(path: Path) -> list[str]:
+def validate_sdkconfig(path: Path, fault_injection: bool = False) -> list[str]:
     if not path.is_file():
         return [f"missing effective SDK configuration: {path}"]
     values = parse_sdkconfig(path)
@@ -71,7 +72,10 @@ def validate_sdkconfig(path: Path) -> list[str]:
             failures.append(f"{key}: expected {expected}, got {actual}")
     for key in REQUIRED_DISABLED:
         actual = values.get(key, "<missing>")
-        if actual != "n":
+        if key == "CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION" and fault_injection:
+            if actual != "y":
+                failures.append(f"{key}: expected y for private fault-injection build, got {actual}")
+        elif actual != "n":
             failures.append(f"{key}: expected disabled, got {actual}")
     return failures
 
@@ -79,8 +83,10 @@ def validate_sdkconfig(path: Path) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sdkconfig", type=Path, help="effective generated SDK configuration")
+    parser.add_argument("--fault-injection", action="store_true",
+                        help="validate the private test-only fault-injection symbol")
     args = parser.parse_args()
-    failures = validate_sdkconfig(args.sdkconfig)
+    failures = validate_sdkconfig(args.sdkconfig, args.fault_injection)
     if failures:
         for failure in failures:
             print(f"error: {failure}")

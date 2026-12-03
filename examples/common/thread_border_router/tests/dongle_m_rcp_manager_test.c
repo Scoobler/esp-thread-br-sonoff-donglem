@@ -13,6 +13,11 @@ typedef struct {
     esp_err_t install_error;
     bool have_record;
     bool become_operational_after_install;
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+    esp_err_t checkpoint_error;
+    unsigned int checkpoints;
+    bool attempt_was_durable;
+#endif
     unsigned int saves;
     unsigned int installs;
     dongle_m_rcp_transaction_t record;
@@ -65,10 +70,28 @@ static esp_err_t install(void *context)
     return fake->install_error;
 }
 
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+static esp_err_t checkpoint(void *context, const dongle_m_rcp_transaction_t *record,
+                            dongle_m_rcp_transaction_phase_t phase)
+{
+    fake_t *fake = context;
+    fake->checkpoints++;
+    if (phase == DONGLE_M_RCP_TRANSACTION_ATTEMPTED) {
+        /* The production manager invokes this only after save() committed. */
+        fake->attempt_was_durable = fake->have_record && fake->record.phase == phase &&
+                                    fake->record.attempts == record->attempts;
+    }
+    return fake->checkpoint_error;
+}
+#endif
+
 static void init_ops(fake_t *fake, dongle_m_rcp_manager_ops_t *manager)
 {
     *manager = (dongle_m_rcp_manager_ops_t){.context = fake, .load = load, .save = save, .validate_bundle = validate,
                                             .probe = probe, .install = install};
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+    manager->checkpoint = checkpoint;
+#endif
 }
 
 static void test_retains_working_rcps(void)
@@ -175,6 +198,35 @@ static void test_interrupted_completion_reconciles_by_probe(void)
     assert(fake.installs == 0); /* An interrupted transfer is never repeated merely because it was recorded. */
 }
 
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+static void test_checkpoint_is_after_durable_attempt(void)
+{
+    fake_t fake = {.load_error = ESP_OK, .probe_error = ESP_ERR_NOT_FOUND,
+                   .checkpoint_error = ESP_ERR_INVALID_STATE, .install_error = ESP_OK};
+    dongle_m_rcp_observation_t observation;
+    dongle_m_rcp_manager_ops_t manager;
+    init_ops(&fake, &manager);
+    assert(dongle_m_rcp_manager_start(&manager, &observation) == ESP_ERR_INVALID_STATE);
+    assert(fake.checkpoints == 1 && fake.attempt_was_durable && fake.installs == 0);
+    assert(fake.record.phase == DONGLE_M_RCP_TRANSACTION_ATTEMPTED && fake.record.attempts == 1);
+}
+
+static void test_explicit_request_is_a_fresh_transaction(void)
+{
+    fake_t fake = {.load_error = ESP_OK, .probe_error = ESP_ERR_NOT_FOUND, .have_record = true};
+    fake.record.schema = DONGLE_M_RCP_MANAGER_SCHEMA;
+    fake.record.request = DONGLE_M_RCP_REQUEST_AUTOMATIC;
+    fake.record.phase = DONGLE_M_RCP_TRANSACTION_EXHAUSTED;
+    fake.record.attempts = DONGLE_M_RCP_MANAGER_MAX_ATTEMPTS;
+    memset(fake.record.bundle_sha256, 'a', 64);
+    dongle_m_rcp_manager_ops_t manager;
+    init_ops(&fake, &manager);
+    assert(dongle_m_rcp_manager_request_install(&manager) == ESP_OK);
+    assert(fake.record.request == DONGLE_M_RCP_REQUEST_EXPLICIT);
+    assert(fake.record.phase == DONGLE_M_RCP_TRANSACTION_PENDING && fake.record.attempts == 0);
+}
+#endif
+
 int main(void)
 {
     test_retains_working_rcps();
@@ -185,5 +237,9 @@ int main(void)
     test_exhaustion_survives_reboots();
     test_integrity_nvs_and_legacy_fail_closed();
     test_interrupted_completion_reconciles_by_probe();
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+    test_checkpoint_is_after_durable_attempt();
+    test_explicit_request_is_a_fresh_transaction();
+#endif
     return 0;
 }

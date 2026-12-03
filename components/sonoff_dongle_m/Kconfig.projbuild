@@ -41,4 +41,13 @@ menu "Sonoff Dongle-M Development Diagnostics"
             state in NVS before probing the MG24, then continue normally.
             Leave disabled in production builds.
 
+    config ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+        bool "Enable private RCP fault-injection validation"
+        default n
+        help
+            Private validation-only scenarios for the embedded RCP manager.
+            This option default-denies real MG24 installation until the
+            test-only rcp-fi recover command creates a durable authorization.
+            Never enable this option in production or release builds.
+
 endmenu
