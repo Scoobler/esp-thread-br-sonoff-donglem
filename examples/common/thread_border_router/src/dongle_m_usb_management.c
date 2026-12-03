@@ -14,6 +14,7 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
@@ -33,6 +34,7 @@
 #define USB_LINE_MAX 80
 #define USB_LOG_RECORD_MAX 512
 #define USB_LOG_RECORDS 6
+#define USB_CONTROL_WRITE_BUDGET_MS 20
 
 typedef struct {
     char records[USB_LOG_RECORDS][USB_LOG_RECORD_MAX];
@@ -46,6 +48,30 @@ static log_queue_t s_logs = {.mux = portMUX_INITIALIZER_UNLOCKED};
 static vprintf_like_t s_previous_vprintf;
 static bool s_output_active;
 static bool s_session_active;
+static SemaphoreHandle_t s_output_mutex;
+
+static esp_err_t write_bytes(const uint8_t *data, size_t length)
+{
+    if (s_output_mutex == NULL || xSemaphoreTake(s_output_mutex, pdMS_TO_TICKS(USB_CONTROL_WRITE_BUDGET_MS)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    size_t offset = 0;
+    TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(USB_CONTROL_WRITE_BUDGET_MS);
+    while (offset < length && xTaskGetTickCount() < deadline) {
+        int written = uart_tx_chars(USB_UART, (const char *)data + offset, length - offset);
+        if (written > 0) offset += (size_t)written;
+        else taskYIELD();
+    }
+    xSemaphoreGive(s_output_mutex);
+    return offset == length ? ESP_OK : ESP_ERR_TIMEOUT;
+}
+
+static void write_raw_nonblocking(const char *data, size_t length)
+{
+    if (s_output_mutex == NULL || xSemaphoreTake(s_output_mutex, 0) != pdTRUE) return;
+    (void)uart_tx_chars(USB_UART, data, length);
+    xSemaphoreGive(s_output_mutex);
+}
 
 static int usb_vprintf(const char *format, va_list args)
 {
@@ -57,7 +83,8 @@ static int usb_vprintf(const char *format, va_list args)
     if (length < 0) return length;
     size_t stored = (size_t)length < sizeof(record) - 1 ? (size_t)length : sizeof(record) - 1;
     if (!s_output_active || !s_session_active) {
-        if (s_previous_vprintf) return s_previous_vprintf(format, args);
+        if (s_output_active) write_raw_nonblocking(record, stored);
+        else if (s_previous_vprintf) return s_previous_vprintf(format, args);
         return length;
     }
     taskENTER_CRITICAL(&s_logs.mux);
@@ -109,11 +136,6 @@ static bool parse_negotiation(const char *line, char nonce[33])
     memcpy(nonce, line + prefix_length, 32);
     nonce[32] = '\0';
     return nonce_valid(nonce);
-}
-
-static esp_err_t write_bytes(const uint8_t *data, size_t length)
-{
-    return uart_write_bytes(USB_UART, (const char *)data, length) == (int)length ? ESP_OK : ESP_FAIL;
 }
 
 static esp_err_t write_text(const char *text)
@@ -297,6 +319,8 @@ esp_err_t dongle_m_usb_management_run(void)
 {
     esp_err_t err = install_uart();
     if (err != ESP_OK) return err == ESP_ERR_INVALID_STATE ? ESP_OK : err;
+    s_output_mutex = xSemaphoreCreateMutex();
+    if (s_output_mutex == NULL) { cleanup_uart(); return ESP_ERR_NO_MEM; }
     s_output_active = true; s_session_active = false; s_previous_vprintf = esp_log_set_vprintf(usb_vprintf);
     char line[USB_LINE_MAX] = {0}; size_t line_length = 0; TickType_t start = xTaskGetTickCount();
     while (xTaskGetTickCount() - start < pdMS_TO_TICKS(USB_NEGOTIATION_TIMEOUT_MS)) {
@@ -314,7 +338,15 @@ esp_err_t dongle_m_usb_management_run(void)
         }
     }
 done:
-    s_output_active = false; (void)esp_log_set_vprintf(s_previous_vprintf); s_previous_vprintf = NULL; cleanup_uart(); return ESP_OK;
+    if (s_output_mutex != NULL) (void)xSemaphoreTake(s_output_mutex, pdMS_TO_TICKS(USB_CONTROL_WRITE_BUDGET_MS));
+    vprintf_like_t previous = s_previous_vprintf;
+    (void)esp_log_set_vprintf(previous);
+    s_output_active = false;
+    s_previous_vprintf = NULL;
+    if (s_output_mutex != NULL) xSemaphoreGive(s_output_mutex);
+    cleanup_uart();
+    if (s_output_mutex != NULL) { vSemaphoreDelete(s_output_mutex); s_output_mutex = NULL; }
+    return ESP_OK;
 }
 
 #else

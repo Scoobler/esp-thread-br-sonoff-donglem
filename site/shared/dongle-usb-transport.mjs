@@ -2,26 +2,49 @@ import { decodeFrame, encodeFrame, negotiationLine, validAcknowledgement } from 
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const error = (code) => Object.assign(new Error(code), { code });
+const WRITE_BUDGET_MS = 1000;
 
 export class DongleUsbTransport {
   constructor(serial, { now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
     this.serial = serial; this.now = now; this.setTimer = setTimer; this.clearTimer = clearTimer;
     this.state = 'RAW_CONSOLE'; this.sessionId = null; this.pending = null; this.usedIds = new Set(); this.nextId = 1; this.generation = 0;
     this.lastInput = 0; this.lastHeartbeat = 0; this.readBuffer = []; this.reader = null; this.reading = false; this.timers = new Set(); this.listeners = new Map();
+    this.writeTail = Promise.resolve(); this.cleanupPromise = null; this.readGeneration = 0;
+    this.closeWaiter = null;
   }
   on(event, callback) { if (!this.listeners.has(event)) this.listeners.set(event, new Set()); this.listeners.get(event).add(callback); return () => this.listeners.get(event)?.delete(callback); }
   emit(event, value) { for (const callback of this.listeners.get(event) || []) callback(value); }
-  async write(bytes) { await this.serial.writable.getWriter().write(bytes); }
+  async write(bytes) {
+    const operation = this.writeTail.then(async () => {
+      const writer = this.serial.writable.getWriter();
+      try {
+        await Promise.race([
+          writer.write(bytes),
+          sleep(WRITE_BUDGET_MS).then(() => { throw error('WRITE_TIMEOUT'); }),
+        ]);
+      } catch (cause) {
+        try { await Promise.race([writer.abort(cause), sleep(50)]); } catch (_) { /* cleanup is best effort */ }
+        throw cause;
+      } finally { writer.releaseLock(); }
+    });
+    this.writeTail = operation.catch(() => {});
+    return operation;
+  }
   async negotiate(nonce) {
     if (this.state !== 'RAW_CONSOLE') throw error('BUSY');
-    await this.write(new TextEncoder().encode(negotiationLine(nonce)));
-    const line = await this.readLine(1000);
-    if (!validAcknowledgement(line, nonce)) { this.emit('raw', line); throw error('NEGOTIATION_FAILED'); }
-    this.state = 'NEGOTIATING'; this.lastInput = this.now();
-    await this.sendRaw({ v: 1, type: 'hello', request_id: 0, payload: { min_version: 1, max_version: 1 } });
-    const ack = await this.readFrame(1000);
-    if (ack.object.type !== 'hello_ack' || typeof ack.object.session_id !== 'string' || !/^[0-9a-f]{16}$/.test(ack.object.session_id)) { this.restoreRaw(); throw error('NEGOTIATION_FAILED'); }
-    this.sessionId = ack.object.session_id; this.state = 'NEGOTIATED_SESSION'; this.lastHeartbeat = this.now(); this.startHeartbeat(); this.startReader(); return ack.object;
+    try {
+      await this.write(new TextEncoder().encode(negotiationLine(nonce)));
+      const line = await this.readAcknowledgement(nonce, 1000);
+      if (!validAcknowledgement(line, nonce)) throw error('NEGOTIATION_FAILED');
+      this.state = 'NEGOTIATING'; this.lastInput = this.now();
+      await this.sendRaw({ v: 1, type: 'hello', request_id: 0, payload: { min_version: 1, max_version: 1 } });
+      const ack = await this.readFrame(1000);
+      if (ack.object.type !== 'hello_ack' || typeof ack.object.session_id !== 'string' || !/^[0-9a-f]{16}$/.test(ack.object.session_id)) throw error('NEGOTIATION_FAILED');
+      this.sessionId = ack.object.session_id; this.state = 'NEGOTIATED_SESSION'; this.lastHeartbeat = this.now(); this.startHeartbeat(); this.startReader(); return ack.object;
+    } catch (cause) {
+      await this.disconnect(cause.code || 'NEGOTIATION_FAILED');
+      throw cause;
+    }
   }
   async request(operation, payload = {}, timeout = 2000) {
     if (this.state !== 'NEGOTIATED_SESSION') throw error('NOT_NEGOTIATED');
@@ -32,7 +55,7 @@ export class DongleUsbTransport {
       this.pending = { id, generation, resolve, reject };
       try { await this.sendRaw({ v: 1, type: 'request', request_id: id, session_id: this.sessionId, operation, payload }); }
       catch (e) { if (this.pending?.generation === generation) { this.pending = null; reject(e); } return; }
-      const timer = this.setTimer(() => { if (this.pending?.generation !== generation) return; this.pending = null; reject(error('TIMEOUT')); }, timeout); this.timers.add(timer);
+      const timer = this.setTimer(() => { this.timers.delete(timer); if (this.pending?.generation !== generation) return; this.pending = null; reject(error('TIMEOUT')); }, timeout); this.timers.add(timer);
     });
     return promise;
   }
@@ -41,14 +64,72 @@ export class DongleUsbTransport {
   handleFrame(object) {
     this.lastInput = this.now(); if (object.session_id && object.session_id !== this.sessionId) return;
     if (object.type === 'heartbeat_ack') return;
+    if (object.type === 'close_ack') { this.closeWaiter?.resolve(object); this.closeWaiter = null; return; }
     if (object.type === 'response' && this.pending && object.request_id === this.pending.id) { const pending = this.pending; this.pending = null; if (object.payload?.ok) pending.resolve(object.payload.result); else pending.reject(Object.assign(error(object.payload?.error?.code || 'ERROR'), { detail: object.payload?.error })); }
     else if (object.type === 'event') this.emit('event', object);
   }
-  async readChunk(timeout) { if (!this.reader) this.reader = this.serial.readable.getReader(); const result = await Promise.race([this.reader.read(), sleep(timeout).then(() => ({ timeout: true }))]); if (result.timeout) return null; if (result.done) throw error('DISCONNECTED'); return [...result.value]; }
-  async readLine(timeout) { const start = this.now(); let text = ''; while (this.now() - start < timeout) { const chunk = await this.readChunk(Math.min(20, timeout)); if (!chunk) continue; for (let i = 0; i < chunk.length; i += 1) { const byte = chunk[i]; text += String.fromCharCode(byte); if (text.endsWith('\r\n')) { this.readBuffer.push(...chunk.slice(i + 1)); return text; } } } throw error('NEGOTIATION_TIMEOUT'); }
-  async readFrame(timeout) { const start = this.now(); const bytes = this.readBuffer.splice(0); const finish = () => { const end = bytes.indexOf(0); if (end < 0) return null; this.readBuffer.push(...bytes.slice(end + 1)); return decodeFrame(new Uint8Array(bytes.slice(0, end + 1))); }; while (this.now() - start < timeout) { const existing = finish(); if (existing) return existing; const chunk = await this.readChunk(Math.min(20, timeout)); if (!chunk) continue; bytes.push(...chunk); const frame = finish(); if (frame) return frame; } throw error('NEGOTIATION_TIMEOUT'); }
+  async readChunk(timeout) {
+    if (!this.reader) this.reader = this.serial.readable.getReader();
+    const reader = this.reader; const generation = ++this.readGeneration; let timer;
+    const read = reader.read();
+    const result = await Promise.race([read, new Promise((resolve) => { timer = this.setTimer(() => resolve({ timeout: true }), timeout); })]);
+    if (timer) this.clearTimer(timer);
+    if (result.timeout) {
+      try { if (reader.cancel) await reader.cancel(); } finally { if (this.reader === reader && this.readGeneration === generation) { reader.releaseLock(); this.reader = null; } }
+      await read.catch(() => {});
+      return null;
+    }
+    if (result.done) throw error('DISCONNECTED');
+    return [...result.value];
+  }
+  takeLine() {
+    for (let i = 1; i < this.readBuffer.length; i += 1) {
+      if (this.readBuffer[i - 1] === 13 && this.readBuffer[i] === 10) return this.readBuffer.splice(0, i + 1);
+    }
+    return null;
+  }
+  async readLine(timeout) {
+    const start = this.now();
+    while (this.now() - start < timeout) {
+      const line = this.takeLine(); if (line) return String.fromCharCode(...line);
+      const chunk = await this.readChunk(Math.min(20, timeout - (this.now() - start))); if (chunk) this.readBuffer.push(...chunk);
+    }
+    throw error('NEGOTIATION_TIMEOUT');
+  }
+  async readAcknowledgement(nonce, timeout) {
+    const start = this.now();
+    while (this.now() - start < timeout) {
+      const line = await this.readLine(timeout - (this.now() - start));
+      if (validAcknowledgement(line, nonce)) return line;
+      this.emit('raw', line);
+    }
+    throw error('NEGOTIATION_TIMEOUT');
+  }
+  async readFrame(timeout) { const start = this.now(); const bytes = this.readBuffer.splice(0); const finish = () => { const end = bytes.indexOf(0); if (end < 0) return null; this.readBuffer.push(...bytes.slice(end + 1)); return decodeFrame(new Uint8Array(bytes.slice(0, end + 1))); }; while (this.now() - start < timeout) { const existing = finish(); if (existing) return existing; const chunk = await this.readChunk(Math.min(20, timeout - (this.now() - start))); if (!chunk) continue; bytes.push(...chunk); const frame = finish(); if (frame) return frame; } throw error('NEGOTIATION_TIMEOUT'); }
   async startReader() { if (this.reading) return; this.reading = true; const process = (byte) => { this.readBuffer.push(byte); if (byte !== 0) return; const frame = new Uint8Array(this.readBuffer); this.readBuffer = []; try { this.handleFrame(decodeFrame(frame).object); } catch (e) { this.emit('malformed', e); } }; try { const initial = this.readBuffer.splice(0); for (const byte of initial) process(byte); while (this.state === 'NEGOTIATED_SESSION') { const chunk = await this.readChunk(1000); if (!chunk) continue; for (const byte of chunk) process(byte); } } catch (e) { if (this.state === 'NEGOTIATED_SESSION') this.disconnect(e.code || 'DISCONNECTED'); } finally { this.reading = false; } }
-  restoreRaw() { this.state = 'RAW_CONSOLE'; this.sessionId = null; this.pending = null; this.readBuffer = []; if (this.heartbeatTimer) this.clearTimer(this.heartbeatTimer); if (this.reader) { this.reader.releaseLock(); this.reader = null; } this.emit('state', this.state); }
-  disconnect(reason = 'DISCONNECTED') { if (this.pending) { this.pending.reject(error(reason)); this.pending = null; } this.restoreRaw(); }
-  async close() { if (this.state === 'NEGOTIATED_SESSION') { try { await this.sendRaw({ v: 1, type: 'close', request_id: 0, session_id: this.sessionId, payload: {} }); } finally { this.restoreRaw(); } } }
+  restoreRaw(reason = 'DISCONNECTED') {
+    if (this.pending) { this.pending.reject(error(reason)); this.pending = null; }
+    for (const timer of this.timers) this.clearTimer(timer); this.timers.clear();
+    if (this.heartbeatTimer) this.clearTimer(this.heartbeatTimer); this.heartbeatTimer = null;
+    this.state = 'RAW_CONSOLE'; this.sessionId = null; this.readBuffer = []; this.emit('state', this.state);
+  }
+  async disconnect(reason = 'DISCONNECTED') {
+    if (!this.cleanupPromise) {
+      this.restoreRaw(reason);
+      this.cleanupPromise = (async () => {
+        const reader = this.reader; this.reader = null; this.readGeneration += 1;
+        if (reader) { try { if (reader.cancel) await reader.cancel(); } finally { reader.releaseLock(); } }
+        await this.writeTail.catch(() => {});
+      })().finally(() => { this.cleanupPromise = null; });
+    }
+    return this.cleanupPromise;
+  }
+  async close() {
+    if (this.state !== 'NEGOTIATED_SESSION') return;
+    try {
+      const acknowledgement = new Promise((resolve) => { this.closeWaiter = { resolve }; });
+      await this.sendRaw({ v: 1, type: 'close', request_id: 0, session_id: this.sessionId, payload: {} });
+      await Promise.race([acknowledgement, sleep(500)]);
+    } finally { this.closeWaiter = null; await this.disconnect('CLOSED'); }
+  }
 }

@@ -4,10 +4,14 @@ import { DongleUsbTransport } from '../dongle-usb-transport.mjs';
 import { decodeFrame, encodeFrame } from '../dongle-usb-protocol.mjs';
 
 class FakeSerial {
-  constructor() { this.queue = []; this.waiters = []; this.writes = []; this.readable = { getReader: () => ({ read: () => this.read(), releaseLock() {} }) }; this.writable = { getWriter: () => ({ write: (bytes) => this.write(bytes), releaseLock() {} }) }; }
+  constructor({ rawBeforeAck = '', badFirstAck = false, blockedWrites = false } = {}) {
+    this.queue = []; this.waiters = []; this.writes = []; this.writerLocked = false; this.rawBeforeAck = rawBeforeAck; this.badFirstAck = badFirstAck; this.negotiateCount = 0; this.blockedWrites = blockedWrites;
+    this.readable = { getReader: () => ({ read: () => this.read(), cancel: () => { while (this.waiters.length) this.waiters.shift()({ done: true }); return Promise.resolve(); }, releaseLock() {} }) };
+    this.writable = { getWriter: () => { if (this.writerLocked) throw new TypeError('locked'); this.writerLocked = true; return { write: (bytes) => this.write(bytes), abort: () => Promise.resolve(), releaseLock: () => { this.writerLocked = false; } }; } };
+  }
   read() { if (this.queue.length) return Promise.resolve({ value: this.queue.shift(), done: false }); return new Promise((resolve) => this.waiters.push(resolve)); }
   push(bytes) { const value = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(bytes); const waiter = this.waiters.shift(); if (waiter) waiter({ value, done: false }); else this.queue.push(value); }
-  write(bytes) { this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.push(`DMUSB/1 ACK ${nonce}\r\n`); } else if (bytes.at(-1) === 0) { this.push(encodeFrame({ v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
+  write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; this.push(encodeFrame(frame.type === 'close' ? { v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} } : { v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
 }
 
 test('simulated serial negotiates only after printable nonce acknowledgement', async () => {
@@ -15,6 +19,26 @@ test('simulated serial negotiates only after printable nonce acknowledgement', a
   const ack = await transport.negotiate('0123456789abcdef0123456789abcdef');
   assert.equal(ack.session_id, '0123456789abcdef'); assert.equal(transport.state, 'NEGOTIATED_SESSION');
   await transport.close(); assert.equal(transport.state, 'RAW_CONSOLE');
+});
+
+test('negotiation scans raw log lines and releases the writer for repeated sessions', async () => {
+  const serial = new FakeSerial({ rawBeforeAck: 'I startup log' }); const transport = new DongleUsbTransport(serial);
+  await transport.negotiate('0123456789abcdef0123456789abcdef'); assert.equal(serial.writerLocked, false);
+  await transport.close(); await transport.negotiate('fedcba9876543210fedcba9876543210'); assert.equal(transport.state, 'NEGOTIATED_SESSION');
+  await transport.disconnect(); assert.equal(serial.writerLocked, false);
+});
+
+test('failed negotiation cleans reader and permits a later negotiation', async () => {
+  const serial = new FakeSerial({ badFirstAck: true }); const transport = new DongleUsbTransport(serial);
+  await assert.rejects(transport.negotiate('0123456789abcdef0123456789abcdef'), (e) => e.code === 'NEGOTIATION_TIMEOUT');
+  assert.equal(serial.writerLocked, false); await transport.negotiate('0123456789abcdef0123456789abcdef'); assert.equal(transport.state, 'NEGOTIATED_SESSION');
+  await transport.disconnect();
+});
+
+test('blocked writer fails boundedly and cleanup does not retain the stream lock', async () => {
+  const serial = new FakeSerial({ blockedWrites: true }); const transport = new DongleUsbTransport(serial);
+  await assert.rejects(transport.negotiate('0123456789abcdef0123456789abcdef'), (e) => e.code === 'WRITE_TIMEOUT');
+  assert.equal(transport.state, 'RAW_CONSOLE'); assert.equal(transport.reader, null);
 });
 
 test('simulated serial correlates responses and rejects stale sessions', async () => {
@@ -37,7 +61,7 @@ test('request timeout consumes its ID and late completion cannot satisfy the nex
   const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
   await transport.negotiate('0123456789abcdef0123456789abcdef');
   const first = transport.request('device.get_info', {}, 10); await assert.rejects(first, (e) => e.code === 'TIMEOUT');
-  const second = transport.request('device.get_info', {}, 100);
+  const second = transport.request('device.get_info', {}, 100); await new Promise((resolve) => setImmediate(resolve));
   const requestFrames = serial.writes.filter((x) => x.at(-1) === 0).map((x) => decodeFrame(x).object).filter((x) => x.type === 'request');
   assert.deepEqual(requestFrames.map((x) => x.request_id), [1, 2]);
   serial.push(encodeFrame({ v: 1, type: 'response', session_id: '0123456789abcdef', request_id: 1, payload: { ok: true, result: { late: true } } }));
@@ -48,6 +72,6 @@ test('request timeout consumes its ID and late completion cannot satisfy the nex
 test('heartbeat expires independently of request admission', async () => {
   const serial = new FakeSerial(); let now = 0; const timers = [];
   const transport = new DongleUsbTransport(serial, { now: () => now, setTimer: (fn, ms) => { const item = { fn, ms }; timers.push(item); return item; }, clearTimer: () => {} });
-  await transport.negotiate('0123456789abcdef0123456789abcdef'); assert.equal(timers[0].ms, 2000);
-  now = 6001; await timers.shift().fn(); assert.equal(transport.state, 'RAW_CONSOLE');
+  await transport.negotiate('0123456789abcdef0123456789abcdef'); assert.ok(timers.some((timer) => timer.ms === 2000));
+  now = 6001; await timers.find((timer) => timer.ms === 2000).fn(); assert.equal(transport.state, 'RAW_CONSOLE');
 });
