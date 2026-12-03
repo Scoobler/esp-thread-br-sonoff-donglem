@@ -538,6 +538,26 @@ with a safe installation and recovery mechanism.
 The Stage 5 candidate is hardware qualified for the recorded functional matrix;
 it remains private pending review of the abnormal-recovery qualification plan.
 
+### Private fault-injection candidate (review only)
+
+- Source: `0b7d255f25656ef1aeb4261607f3cc62e60e8dfa` on
+  `stage5/embedded-rcp-private` (implementation `218de5a5`, warning cleanup
+  `0b7d255f`); ESP-IDF v5.5.6; identity `v3.0.0-stage5-fi`.
+- Build: `examples/basic_thread_border_router/build-sonoff-dongle-m-stage5-fault-injection-r2`.
+- Upgrade artifact: `artifacts/sonoff-dongle-m-stage5-fault-injection-upgrade.bin`,
+  6,815,744 bytes, flash offset `0x20000`, SHA-256
+  `e1e6171c74e3d063a5765d0be44e66fd43fc1ca714a7f4a36de8fe7ad74976d5`.
+- Application SHA-256:
+  `3dc16149b986723382c602681d07885c1c312adc9a1fec9c79d33aa7a4ce5db0`.
+- This build sets only the private `CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION`
+  symbol. Real MG24 installation is denied by default; only a durable,
+  transaction-matching `dongle-rcp-fi recover` authorization can release it.
+  Fault state uses a separate NVS namespace and never erases unrelated settings
+  or the manager transaction. No `rcp_fw` partition is present.
+- Native strict-warning Zig 0.14.1 ASan/UBSan manager tests (normal and FI
+  checkpoint modes), 36 Python recovery tests and 4 SDK-config tests passed.
+  This artifact has not been flashed and is not a release candidate.
+
 ---
 
 ## Upstream maintenance

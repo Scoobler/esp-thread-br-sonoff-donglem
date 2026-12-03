@@ -47,6 +47,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
   explicit recovery. The proposal excludes production builds and deliberately
   avoids interrupting a real MG24 flash write; simulated outcomes do not count
   as evidence of a genuine interrupted transfer.
+- Private FI Upgrade candidate `v3.0.0-stage5-fi` was built from source
+  `0b7d255f25656ef1aeb4261607f3cc62e60e8dfa` with ESP-IDF v5.5.6. It uses a
+  separate fault-state NVS namespace, default-denies real MG24 installation,
+  and permits it only after durable transaction-specific `dongle-rcp-fi recover`.
+  Artifact SHA-256:
+  `e1e6171c74e3d063a5765d0be44e66fd43fc1ca714a7f4a36de8fe7ad74976d5`.
+  This private artifact is unflashed and not publishable.
 
 - Stage 4 v2.4.1-origin upgrade candidate `v3.0.0-dev-v241-safe` passed all
   14 agreed Dongle-M hardware checks, including RCP retention at 115200 and
