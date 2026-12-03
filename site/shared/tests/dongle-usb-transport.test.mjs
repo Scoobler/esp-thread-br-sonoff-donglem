@@ -6,8 +6,8 @@ import { decodeFrame, encodeFrame } from '../dongle-usb-protocol.mjs';
 class FakeSerial {
   constructor({ rawBeforeAck = '', badFirstAck = false, blockedWrites = false } = {}) {
     this.queue = []; this.waiters = []; this.writes = []; this.writerLocked = false; this.rawBeforeAck = rawBeforeAck; this.badFirstAck = badFirstAck; this.negotiateCount = 0; this.blockedWrites = blockedWrites;
-    this.readable = { getReader: () => ({ read: () => this.read(), cancel: () => { while (this.waiters.length) this.waiters.shift()({ done: true }); return Promise.resolve(); }, releaseLock() {} }) };
-    this.writable = { getWriter: () => { if (this.writerLocked) throw new TypeError('locked'); this.writerLocked = true; return { write: (bytes) => this.write(bytes), abort: () => Promise.resolve(), releaseLock: () => { this.writerLocked = false; } }; } };
+    this.readable = { getReader: () => { const owner = this; const reader = { read() { if (this !== reader) throw new TypeError('Illegal invocation'); return owner.read(); }, cancel() { if (this !== reader) throw new TypeError('Illegal invocation'); while (owner.waiters.length) owner.waiters.shift()({ done: true }); return Promise.resolve(); }, releaseLock() { if (this !== reader) throw new TypeError('Illegal invocation'); } }; return reader; } };
+    this.writable = { getWriter: () => { if (this.writerLocked) throw new TypeError('locked'); this.writerLocked = true; const owner = this; const writer = { write(bytes) { if (this !== writer) throw new TypeError('Illegal invocation'); return owner.write(bytes); }, abort() { if (this !== writer) throw new TypeError('Illegal invocation'); return Promise.resolve(); }, releaseLock() { if (this !== writer) throw new TypeError('Illegal invocation'); owner.writerLocked = false; } }; return writer; } };
   }
   read() { if (this.queue.length) return Promise.resolve({ value: this.queue.shift(), done: false }); return new Promise((resolve) => this.waiters.push(resolve)); }
   push(bytes) { const value = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(bytes); const waiter = this.waiters.shift(); if (waiter) waiter({ value, done: false }); else this.queue.push(value); }
@@ -74,4 +74,14 @@ test('heartbeat expires independently of request admission', async () => {
   const transport = new DongleUsbTransport(serial, { now: () => now, setTimer: (fn, ms) => { const item = { fn, ms }; timers.push(item); return item; }, clearTimer: () => {} });
   await transport.negotiate('0123456789abcdef0123456789abcdef'); assert.ok(timers.some((timer) => timer.ms === 2000));
   now = 6001; await timers.find((timer) => timer.ms === 2000).fn(); assert.equal(transport.state, 'RAW_CONSOLE');
+});
+
+test('default native timer bindings preserve the required global receiver', async () => {
+  const originalSet = globalThis.setTimeout; const originalClear = globalThis.clearTimeout;
+  globalThis.setTimeout = function (...args) { if (this !== globalThis) throw new TypeError('Illegal invocation'); return originalSet.apply(globalThis, args); };
+  globalThis.clearTimeout = function (...args) { if (this !== globalThis) throw new TypeError('Illegal invocation'); return originalClear.apply(globalThis, args); };
+  try {
+    const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
+    await transport.negotiate('0123456789abcdef0123456789abcdef'); await transport.disconnect();
+  } finally { globalThis.setTimeout = originalSet; globalThis.clearTimeout = originalClear; }
 });

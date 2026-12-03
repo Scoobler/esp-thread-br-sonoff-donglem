@@ -5,7 +5,7 @@ const error = (code) => Object.assign(new Error(code), { code });
 const WRITE_BUDGET_MS = 1000;
 
 export class DongleUsbTransport {
-  constructor(serial, { now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  constructor(serial, { now = () => Date.now(), setTimer = (...args) => globalThis.setTimeout(...args), clearTimer = (...args) => globalThis.clearTimeout(...args) } = {}) {
     this.serial = serial; this.now = now; this.setTimer = setTimer; this.clearTimer = clearTimer;
     this.state = 'RAW_CONSOLE'; this.sessionId = null; this.pending = null; this.usedIds = new Set(); this.nextId = 1; this.generation = 0;
     this.lastInput = 0; this.lastHeartbeat = 0; this.readBuffer = []; this.reader = null; this.reading = false; this.timers = new Set(); this.listeners = new Map();
@@ -32,16 +32,22 @@ export class DongleUsbTransport {
   }
   async negotiate(nonce) {
     if (this.state !== 'RAW_CONSOLE') throw error('BUSY');
+    this.emit('stage', 'negotiation-start');
     try {
       await this.write(new TextEncoder().encode(negotiationLine(nonce)));
+      this.emit('stage', 'negotiation-command-written');
       const line = await this.readAcknowledgement(nonce, 1000);
       if (!validAcknowledgement(line, nonce)) throw error('NEGOTIATION_FAILED');
+      this.emit('stage', 'ack-matched');
       this.state = 'NEGOTIATING'; this.lastInput = this.now();
       await this.sendRaw({ v: 1, type: 'hello', request_id: 0, payload: { min_version: 1, max_version: 1 } });
+      this.emit('stage', 'hello-written');
       const ack = await this.readFrame(1000);
+      this.emit('stage', 'hello-ack-received');
       if (ack.object.type !== 'hello_ack' || typeof ack.object.session_id !== 'string' || !/^[0-9a-f]{16}$/.test(ack.object.session_id)) throw error('NEGOTIATION_FAILED');
-      this.sessionId = ack.object.session_id; this.state = 'NEGOTIATED_SESSION'; this.lastHeartbeat = this.now(); this.startHeartbeat(); this.startReader(); return ack.object;
+      this.sessionId = ack.object.session_id; this.state = 'NEGOTIATED_SESSION'; this.lastHeartbeat = this.now(); this.startHeartbeat(); this.startReader(); this.emit('stage', 'negotiation-complete'); return ack.object;
     } catch (cause) {
+      this.emit('stage', 'negotiation-failed');
       await this.disconnect(cause.code || 'NEGOTIATION_FAILED');
       throw cause;
     }
