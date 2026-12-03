@@ -142,9 +142,6 @@ void app_main(void)
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     /* Essential diagnostics must survive an unavailable/exhausted RCP. */
     dongle_m_led_init();
-    /* Give the USB management protocol an exclusive, bounded window before
-     * the upstream REPL claims UART0. It never touches the MG24 UART. */
-    ESP_ERROR_CHECK(dongle_m_usb_management_run());
 #if CONFIG_OPENTHREAD_CLI
     ot_console_start();
 #endif

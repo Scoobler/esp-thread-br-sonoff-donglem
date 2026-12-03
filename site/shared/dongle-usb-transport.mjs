@@ -3,6 +3,8 @@ import { decodeFrame, encodeFrame, negotiationLine, validAcknowledgement } from 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const error = (code) => Object.assign(new Error(code), { code });
 const WRITE_BUDGET_MS = 1000;
+const MANAGEMENT_COMMAND = 'dongle usb-management\r\n';
+const MANAGEMENT_READY = 'DMUSB/1 READY\r\n';
 
 export class DongleUsbTransport {
   constructor(serial, { now = () => Date.now(), setTimer = (...args) => globalThis.setTimeout(...args), clearTimer = (...args) => globalThis.clearTimeout(...args) } = {}) {
@@ -49,6 +51,22 @@ export class DongleUsbTransport {
     } catch (cause) {
       this.emit('stage', 'negotiation-failed');
       await this.disconnect(cause.code || 'NEGOTIATION_FAILED');
+      throw cause;
+    }
+  }
+  async activate(nonce) {
+    if (this.state !== 'RAW_CONSOLE') throw error('BUSY');
+    this.emit('stage', 'console-command-start');
+    try {
+      await this.write(new TextEncoder().encode(MANAGEMENT_COMMAND));
+      this.emit('stage', 'console-command-written');
+      const ready = await this.readReady(2000);
+      if (ready !== MANAGEMENT_READY) throw error('MANAGEMENT_UNAVAILABLE');
+      this.emit('stage', 'ready-matched');
+      return await this.negotiate(nonce);
+    } catch (cause) {
+      this.emit('stage', 'console-command-failed');
+      await this.disconnect(cause.code || 'MANAGEMENT_UNAVAILABLE');
       throw cause;
     }
   }
@@ -110,6 +128,15 @@ export class DongleUsbTransport {
       this.emit('raw', line);
     }
     throw error('NEGOTIATION_TIMEOUT');
+  }
+  async readReady(timeout) {
+    const start = this.now();
+    while (this.now() - start < timeout) {
+      const line = await this.readLine(timeout - (this.now() - start));
+      if (line === MANAGEMENT_READY) return line;
+      this.emit('raw', line);
+    }
+    throw error('MANAGEMENT_UNAVAILABLE');
   }
   async readFrame(timeout) { const start = this.now(); const bytes = this.readBuffer.splice(0); const finish = () => { const end = bytes.indexOf(0); if (end < 0) return null; this.readBuffer.push(...bytes.slice(end + 1)); return decodeFrame(new Uint8Array(bytes.slice(0, end + 1))); }; while (this.now() - start < timeout) { const existing = finish(); if (existing) return existing; const chunk = await this.readChunk(Math.min(20, timeout - (this.now() - start))); if (!chunk) continue; bytes.push(...chunk); const frame = finish(); if (frame) return frame; } throw error('NEGOTIATION_TIMEOUT'); }
   async startReader() { if (this.reading) return; this.reading = true; const process = (byte) => { this.readBuffer.push(byte); if (byte !== 0) return; const frame = new Uint8Array(this.readBuffer); this.readBuffer = []; try { this.handleFrame(decodeFrame(frame).object); } catch (e) { this.emit('malformed', e); } }; try { const initial = this.readBuffer.splice(0); for (const byte of initial) process(byte); while (this.state === 'NEGOTIATED_SESSION') { const chunk = await this.readChunk(1000); if (!chunk) continue; for (const byte of chunk) process(byte); } } catch (e) { if (this.state === 'NEGOTIATED_SESSION') this.disconnect(e.code || 'DISCONNECTED'); } finally { this.reading = false; } }

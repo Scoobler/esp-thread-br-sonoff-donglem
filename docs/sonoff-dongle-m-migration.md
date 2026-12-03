@@ -586,6 +586,117 @@ publication, `main` promotion or Stage 6.
   checkpoint modes), 36 Python recovery tests and 4 SDK-config tests passed.
   This artifact has not been flashed and is not a release candidate.
 
+### Private USB-management receive-ownership review (2026-12-03; no implementation)
+
+The Stage 6C/6D startup-window design is not acceptable for Dongle-M use.  It
+installs and deletes UART0 in `dongle_m_usb_management_run()`, treats an
+already-installed driver as successful management initialization, and returns
+UART0 receive ownership to the upstream REPL after one negotiation/session.
+Consequently it cannot negotiate after `ot_console_start()`, in the RCP fault
+hold, or after CLOSE, expiry, or a host reconnect.  The 20 ms serialized-output
+budget and bounded log queue are useful properties to retain, but they do not
+make the receive path exclusive.
+
+The proposed integration is one permanent Dongle-M UART0 transport owner:
+
+1. It attaches only to an already-installed UART0 driver; it never calls
+   `uart_driver_install`, `uart_driver_delete`, `uart_param_config`, or
+   `uart_set_pin`.  Failure to find the driver, attach its receive path, create
+   the queues, or install the transport must return an error to boot -- never
+   silently report success or fall through to competing readers.
+2. Its sole RX task reads UART0 and classifies bytes before they reach a
+   consumer.  A syntactically complete `DMUSB/1 NEGOTIATE` line begins or
+   replaces a management session; framed bytes for that live session are
+   consumed by management.  All other bytes, including escape sequences, tab,
+   CR/LF and editing/history input, are enqueued in order to the console input
+   stream.  Management has an always-running negotiation state, including RCP
+   fault hold.  CLOSE, idle expiry, malformed/oversize frames, and host loss
+   clear only management framing/session state and immediately resume
+   negotiation; they never stop the RX task or hand UART reads to another task.
+3. The same board transport provides the console's input stream and a single
+   bounded TX serializer.  Console output, logs, negotiation acknowledgements,
+   management replies and queued log events enter that serializer; management
+   control replies retain the finite write deadline and logs remain bounded
+   and lossy under pressure.  A session transition cannot interleave a console
+   line with a NUL-framed management reply.  The console keeps the stock
+   linenoise editor, ten-entry history, completion and registered commands;
+   it merely reads its bytes from the transport queue instead of directly from
+   UART0.
+
+The inspected ESP-IDF console implementation exposes no supported way to instantiate its UART REPL
+over an externally-owned RX/TX stream.  `ot_console_start()` calls
+`esp_console_new_repl_uart()`, which configures, installs, reads from and
+deletes UART0.  The apparent `linenoiseSetReadFunction()` escape hatch is a
+global internal hook reset by REPL setup, and cannot safely arbitrate UART0.
+Thus a Dongle-M-only wrapper cannot meet both exclusive receive ownership and
+unaltered linenoise behaviour without relying on private console internals.
+
+Implementation is therefore blocked on explicit approval of this minimal
+upstream-console API addition (no ESP-IDF, managed-component, or OpenThread
+source change is authorized by this record):
+
+| Exact upstream file | Approval-gated change | Why it is necessary |
+| --- | --- | --- |
+| `components/console/include/esp_console.h` | Declare a public external-stream REPL constructor/configuration. | Lets an application supply already-open, non-owned input/output streams without claiming a UART. |
+| `components/console/esp_console_repl_chip.c` | Implement that constructor and a deleter which never configures, installs or deletes the UART; bind the supplied streams to the REPL task. | Preserves stock REPL/linenoise semantics while preventing its direct UART RX ownership. |
+| `components/console/esp_console_common.c` | Make the REPL task use the supplied streams on all supported libc configurations. | Keeps prompt, editing, history, completion and command dispatch on the supplied queue-backed stream. |
+| `components/console/test_apps/console/main/test_console.c` | Add coverage for external non-owned streams and delete semantics. | Guards the ownership contract upstream. |
+
+No `linenoise` source change is proposed.  The board-local implementation,
+after that approval, is limited to
+`examples/common/thread_border_router/src/dongle_m_usb_management.c`, its
+header, the thread-border-router CMake dependency declaration, and the
+Dongle-M startup call in `examples/basic_thread_border_router/main/esp_ot_br.c`.
+It replaces the startup-only `run()` call with fail-closed transport
+initialization and starts the normal console against the external stream.  No
+ESP-IDF, managed dependency, or OpenThread file may be modified without the
+separate approval above.
+
+Required integration tests must use a target-side pseudo-terminal/UART driver
+test harness and the actual console REPL stream, not parser-only tests or
+browser-response mocks.  They must demonstrate: (a) normal typed commands,
+editing escape sequences, history and tab completion through the queue;
+(b) negotiation and a read-only request after the REPL is running; (c) the
+same negotiation while the RCP fault hold is active; (d) repeated
+NEGOTIATE/request/CLOSE, idle-expiry and disconnect/reconnect cycles followed
+by normal console commands; (e) no second UART receive call/driver lifecycle
+operation and fail-closed startup if the required transport cannot attach; and
+(f) concurrent console output/log pressure plus management replies, proving
+bounded serialized output and recovery.  Hardware qualification must retain
+the unresolved DTR/RTS automatic-reset observation and the post-RCP-fault
+disconnect/reset/invalid-flash-ID finding; neither is resolved or weakened by
+this design review.
+
+This is a private engineering design record only.  It authorizes no Stage 7
+work, firmware build, flashing, publication, push, tag, release, or hardware
+validation claim.
+
+### USB-management console-session correction (2026-12-03; pending physical validation)
+
+The external-stream REPL proposal above is superseded.  The approved Dongle-M
+integration is local-only: the registered `dongle usb-management` command
+enters one bounded binary management session synchronously. The stock ESP-IDF
+REPL remains the normal UART0 owner; while the handler runs it is blocked, so
+the management module is the sole UART0 receiver. It returns to normal
+linenoise operation after CLOSE, expiry, error, or bounded cleanup.
+
+The module reuses the already-installed console driver and public UART VFS
+APIs; it does not install, delete, configure or repin UART0. It sends exact
+`DMUSB/1 READY\r\n`; the browser must wait for it before sending the existing
+nonce negotiation and binary HELLO. Leading command CR/LF is bounded, output
+is serialized through the VFS path with raw line endings during the session,
+and both line-ending mode and the scoped log hook are restored on every exit.
+Residual queued session bytes are drained within a finite byte/time bound
+before the REPL resumes. No ESP-IDF, OpenThread, or managed-component change
+is required.
+
+This keeps existing linenoise editing, history, completion and commands,
+including the command registration available before RCP fault-hold branching.
+The unresolved USB disconnect/reset and DTR/RTS observations are unchanged.
+The shared browser tests are simulated; target compilation checks the real
+integration, and physical qualification must exercise the console/management
+handoff and fault-hold path before release.
+
 ---
 
 ## Upstream maintenance

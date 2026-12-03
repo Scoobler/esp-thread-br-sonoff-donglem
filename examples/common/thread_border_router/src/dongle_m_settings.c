@@ -22,6 +22,7 @@
 #include "dongle_m_rcp_manager.h"
 #include "dongle_m_rcp_manager_nvs.h"
 #include "dongle_m_rcp_probe.h"
+#include "dongle_m_usb_management.h"
 #if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
 #include "dongle_m_rcp_fault_injection.h"
 #endif
@@ -494,6 +495,9 @@ static int cmd_dongle(int argc, char **argv)
     if (argc == 2 && strcmp(argv[1], "rcp-status") == 0) return cmd_rcp_status();
     if (argc == 2 && strcmp(argv[1], "update-rcp") == 0) return cmd_update_rcp();
     if (argc == 2 && strcmp(argv[1], "rcp-clear") == 0) return cmd_rcp_clear();
+    if (argc == 2 && strcmp(argv[1], "usb-management") == 0) {
+        return dongle_m_usb_management_command() == ESP_OK ? 0 : 1;
+    }
     if (strcmp(argv[1], "get") == 0 && (argc == 2 || argc == 3)) {
         return cmd_generic_setting("get", argc == 3 ? argv[2] : NULL, NULL);
     }
@@ -529,7 +533,7 @@ void dongle_m_settings_init(void)
                 "dongle [show | get [key] | set <key> <value> | reset <key> | "
                 "netmode auto|ethernet|wifi|--default | hostname <name>|--default | "
                 "wifi show|set <ssid> <password>|clear | dataset show|show-sensitive|set <tlvs-hex> | "
-                "rcp-status | update-rcp | rcp-clear | reboot]",
+                "rcp-status | update-rcp | rcp-clear | usb-management | reboot]",
         .func = &cmd_dongle,
     };
     esp_err_t err = esp_console_cmd_register(&command);

@@ -7,11 +7,12 @@ extern "C" {
 #endif
 
 /**
- * Claim the USB console UART before the upstream REPL starts and serve one
- * bounded, read-only management session. On return the caller owns the normal
- * console startup path again. This function never touches the MG24 UART.
+ * Serve one bounded management session from the registered `dongle
+ * usb-management` console command. The stock ESP-IDF REPL remains the UART0
+ * owner except while this synchronous command is running. This never touches
+ * the MG24 UART.
  */
-esp_err_t dongle_m_usb_management_run(void);
+esp_err_t dongle_m_usb_management_command(void);
 
 #ifdef __cplusplus
 }

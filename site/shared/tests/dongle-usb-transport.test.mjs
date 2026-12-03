@@ -4,15 +4,34 @@ import { DongleUsbTransport } from '../dongle-usb-transport.mjs';
 import { decodeFrame, encodeFrame } from '../dongle-usb-protocol.mjs';
 
 class FakeSerial {
-  constructor({ rawBeforeAck = '', badFirstAck = false, blockedWrites = false } = {}) {
-    this.queue = []; this.waiters = []; this.writes = []; this.writerLocked = false; this.rawBeforeAck = rawBeforeAck; this.badFirstAck = badFirstAck; this.negotiateCount = 0; this.blockedWrites = blockedWrites;
+  constructor({ rawBeforeAck = '', rawBeforeReady = '', badFirstAck = false, blockedWrites = false, unavailable = false } = {}) {
+    this.queue = []; this.waiters = []; this.writes = []; this.writerLocked = false; this.rawBeforeAck = rawBeforeAck; this.rawBeforeReady = rawBeforeReady; this.badFirstAck = badFirstAck; this.negotiateCount = 0; this.blockedWrites = blockedWrites; this.unavailable = unavailable;
     this.readable = { getReader: () => { const owner = this; const reader = { read() { if (this !== reader) throw new TypeError('Illegal invocation'); return owner.read(); }, cancel() { if (this !== reader) throw new TypeError('Illegal invocation'); while (owner.waiters.length) owner.waiters.shift()({ done: true }); return Promise.resolve(); }, releaseLock() { if (this !== reader) throw new TypeError('Illegal invocation'); } }; return reader; } };
     this.writable = { getWriter: () => { if (this.writerLocked) throw new TypeError('locked'); this.writerLocked = true; const owner = this; const writer = { write(bytes) { if (this !== writer) throw new TypeError('Illegal invocation'); return owner.write(bytes); }, abort() { if (this !== writer) throw new TypeError('Illegal invocation'); return Promise.resolve(); }, releaseLock() { if (this !== writer) throw new TypeError('Illegal invocation'); owner.writerLocked = false; } }; return writer; } };
   }
   read() { if (this.queue.length) return Promise.resolve({ value: this.queue.shift(), done: false }); return new Promise((resolve) => this.waiters.push(resolve)); }
   push(bytes) { const value = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(bytes); const waiter = this.waiters.shift(); if (waiter) waiter({ value, done: false }); else this.queue.push(value); }
-  write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; this.push(encodeFrame(frame.type === 'close' ? { v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} } : { v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
+  write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text === 'dongle usb-management\r\n') { if (this.rawBeforeReady) this.push(`${this.rawBeforeReady}\r\n`); if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; this.push(encodeFrame(frame.type === 'close' ? { v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} } : { v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
 }
+
+test('console activation waits for exact READY before negotiation and binary HELLO', async () => {
+  const serial = new FakeSerial({ rawBeforeReady: 'esp32>' }); const transport = new DongleUsbTransport(serial);
+  await transport.activate('0123456789abcdef0123456789abcdef');
+  const textWrites = serial.writes.map((bytes) => new TextDecoder().decode(bytes));
+  assert.equal(textWrites[0], 'dongle usb-management\r\n');
+  assert.match(textWrites[1], /^DMUSB\/1 NEGOTIATE /);
+  assert.equal(serial.writes[2].at(-1), 0);
+  await transport.close();
+});
+
+test('unavailable console management fails without negotiation bytes and permits retry', async () => {
+  const serial = new FakeSerial({ unavailable: true }); const transport = new DongleUsbTransport(serial);
+  await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef'), (e) => e.code === 'NEGOTIATION_TIMEOUT');
+  assert.equal(serial.writes.length, 1);
+  serial.unavailable = false;
+  await transport.activate('0123456789abcdef0123456789abcdef');
+  await transport.disconnect();
+});
 
 test('simulated serial negotiates only after printable nonce acknowledgement', async () => {
   const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
