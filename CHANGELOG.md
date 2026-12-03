@@ -18,6 +18,35 @@ and this project uses [Semantic Versioning](https://semver.org/).
   failed attempts. Full (`0x0`) and Upgrade (`0x20000`) images use the same
   application while preserving protected flash regions. This remains private
   hardware-validation work and is not a release.
+- Stage 5 pre-flash review: candidate source `54be719eebe2c7edf14080b1448abfeb945e4097`,
+  branch `stage5/embedded-rcp-private`, ESP-IDF v5.5.6, project identity
+  `v3.0.0-stage5-private`. The Full/Upgrade artifacts contain identical
+  application bytes in both OTA slots and use the public six-partition table
+  without `rcp_fw`. Upgrade packaging now rejects the legacy appended `rcp_fw`
+  layout. Strict-warning Zig 0.14.1 ASan/UBSan manager harness and targeted
+  image-package tests passed. No hardware validation has been performed for
+  Stage 5.
+
+- Stage 5 physical qualification passed all 51 applicable functional checks on
+  candidate `54be719eebe2c7edf14080b1448abfeb945e4097`. Direct v2.4.1
+  upgrades retained configuration, Wi-Fi, Thread dataset and existing RCPs at
+  115200 and 460800 baud. Full installations retained compatible RCPs;
+  Ethernet, Wi-Fi, Web UI, Home Assistant/Matter and bidirectional TREL passed.
+  Explicit bundled replacement, same-version reinstall, Full and Upgrade
+  Zigbee-to-Thread conversion, software reboots and cold cycles passed. The
+  explicit replacement transferred the GBL in 17.57 s, verified Spinel in
+  18.33 s and reached Thread-router operation in 23.88 s. Zigbee conversion
+  is a Fresh-installation case because Sonoff Zigbee installation replaces the
+  ESP32 image; settings preservation is not applicable. No failures occurred.
+  This is private engineering evidence and is not a release authorization.
+
+- Remaining abnormal-recovery qualification is proposed as development-only
+  fault injection around the production manager and real NVS adapter: reset
+  after durable attempt commit, simulated bootloader/XMODEM transport errors,
+  post-transfer verification failure, persistent three-attempt exhaustion and
+  explicit recovery. The proposal excludes production builds and deliberately
+  avoids interrupting a real MG24 flash write; simulated outcomes do not count
+  as evidence of a genuine interrupted transfer.
 
 - Stage 4 v2.4.1-origin upgrade candidate `v3.0.0-dev-v241-safe` passed all
   14 agreed Dongle-M hardware checks, including RCP retention at 115200 and

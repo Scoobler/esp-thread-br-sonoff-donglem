@@ -117,6 +117,105 @@ ownership change. The updater returns the MG24 to application mode and releases
 UART1 before the manager performs post-install Spinel verification. This is a
 private Stage 5 hardware-validation candidate, not a public release policy.
 
+### Stage 5 pre-flash candidate record
+
+- Private branch: `stage5/embedded-rcp-private`
+- Candidate source: `54be719eebe2c7edf14080b1448abfeb945e4097`
+- Project identity: `v3.0.0-stage5-private`
+- ESP-IDF: v5.5.6
+- Embedded Sonoff MG24 GBL: 120264 bytes,
+  SHA-256 `d134ae0b0d3082598cb89434212ec40043c37ab338e8ac5fefa48cfe672a2a5f`
+- Full image at `0x0`: SHA-256
+  `c7d28686ec787feebfa40c96693e342aba6a946dd647dd482d664b4a5c6543cb`
+- Upgrade image at `0x20000`: SHA-256
+  `1627d0146d5551376459caabd7aaea2c8cc7e74736955d15939eeaf97fa945a6`
+- Upgrade image SHA-256 checks the complete padded image and places the same
+  application bytes in OTA 0 and OTA 1. The Full image likewise has matching
+  application bytes at `0x20000` and `0x320000`.
+- Both images use the exact public six-partition layout. No `rcp_fw` storage or
+  standalone MG24 flash segment is included. The Upgrade range begins at
+  `0x20000`, so it preserves the bootloader, partition table, NVS, OTA data and
+  PHY initialization region.
+- The Upgrade packager accepts only that six-partition layout and rejects an
+  appended `rcp_fw` partition.
+
+Stage 4 UART ownership follow-ups are resolved in the Stage 5 path. Spinel
+probing refuses an already installed UART driver; the Gecko bootloader checks
+UART ownership before entry, tracks ownership only after claiming the UART,
+and releases it after restoring MG24 application mode. Startup invokes the
+version-returning probe before OpenThread takes UART1. One-shot diagnostic
+bootloader/updater actions are not called from Stage 5 startup; explicit
+`dongle update-rcp` uses the persisted manager request and controlled restart.
+The status command probes without disturbing an installed OpenThread UART.
+
+Pre-flash validation: the common production manager harness compiled and ran
+with Zig 0.14.1, `-Wall -Wextra -Werror -Wpedantic`, ASan and UBSan. Upgrade
+and Full packager tests passed, including strict `rcp_fw` rejection and layout
+checks. This subsection records the pre-flash evidence; the physical results
+are recorded below.
+
+### Stage 5 physical qualification
+
+Candidate `54be719eebe2c7edf14080b1448abfeb945e4097` passed all **51 applicable
+functional checks** on physical Sonoff Dongle-M hardware. There were no
+failures.
+
+- Direct v2.4.1 upgrades retained configuration, Wi-Fi, the Thread dataset and
+  the existing RCP at both 115200 and 460800 baud.
+- Clean Full installations retained compatible RCP firmware at both baud rates.
+- Ethernet, Wi-Fi, Web UI, Home Assistant/Matter and bidirectional TREL all
+  operated correctly.
+- An explicit update replaced v2.4.5 with the bundled v2.4.4, preserved
+  settings, completed GBL transfer in 17.57 s, verified Spinel at 18.33 s and
+  reached Thread-router operation at 23.88 s.
+- Explicit same-version reinstallation succeeded.
+- Automatic Zigbee-to-Thread conversion succeeded with both Full and Upgrade
+  artifacts. Sonoff Zigbee installation replaces the ESP32 firmware, so this
+  is a Fresh-installation scenario; settings preservation is not an applicable
+  acceptance requirement.
+- Software reboots and cold power cycles did not repeat successful
+  installations.
+
+This qualification covers the candidate and artifacts recorded above. It does
+not authorize a public release, merge to `main`, tag, publication or Stage 6.
+
+### Remaining abnormal-recovery qualification proposal
+
+Existing native coverage consists of the production C manager harness in
+`examples/common/thread_border_router/tests/dongle_m_rcp_manager_test.c` and
+the Python recovery model and transfer tests in
+`examples/common/thread_border_router/tests/test_dongle_m_rcp_recovery.py`.
+Together they cover retention, explicit requests, automatic recovery, durable
+attempts, three-attempt exhaustion, bundle validation, NVS read/write refusal,
+post-install verification failure and interrupted-state probe reconciliation.
+They do not exercise the real ESP-IDF NVS adapter across a reboot, the actual
+controlled restart path, or a physical MG24 transport interruption.
+
+For approval, add a development-only test seam at the manager operation
+boundary, enabled only by a test build symbol or host-test compile definition:
+
+1. Use a file-backed or RAM-backed implementation of the existing NVS load/save
+   callbacks, with commit points and process restart between manager starts.
+2. Inject a reset immediately after the attempt record commit and before the
+   install callback. Restart the test process and verify the recorded attempt
+   is reconciled by probing before any new install.
+3. Inject bootloader entry, XMODEM read/write, timeout and transport errors;
+   verify the attempt and fault phase persist, the working RCP is retained when
+   still probeable, and no retry exceeds three committed attempts.
+4. Inject post-transfer identity or baud verification failure; verify the
+   manager does not mark completion and enters controlled fault handling when
+   the retry budget is exhausted.
+5. Exercise an explicit persisted request through the restart boundary,
+   including successful installation, same-version installation and explicit
+   recovery after an exhausted automatic transaction.
+
+The seam must be compiled out of production configurations and must not alter
+the bootloader, UART or XMODEM implementation. Do not deliberately interrupt
+an MG24 flash write. Simulated transport failures and reset points are useful
+for manager/NVS correctness but are not evidence of a genuine interrupted
+MG24 transfer. A separate, explicitly approved hardware experiment would be
+needed for that claim.
+
 Checkpoint 4 rev3 corrects the rev2 recovery panic: the Xtensa main-task call
 chain had inlined 2049-byte metadata and 512-byte hash buffers, exhausting the
 configured 5120-byte stack. The candidate now heap-allocates those buffers,
@@ -406,18 +505,18 @@ also needs invalid-flash-ID rejection before destructive erase operations.
 | Stock Sonoff MG24 RCP | **Supported / hardware validated** |
 | Forced diagnostic MG24 migration | **Hardware validated; not a release policy** |
 | Replacement MG24 RCP package path | **Checkpoint 4 rev3 hardware-validated baseline; unreleased** |
-| Automatic MG24 recovery | **Bounded; recovery stages hardware validated, controlled-failure stages deferred** |
-| Optional older-stock `+RCP` upgrade | **Hardware validated; unreleased** |
+| Automatic MG24 recovery | **51/51 applicable Stage 5 functional checks passed; abnormal fault injection remains** |
+| Optional older-stock `+RCP` upgrade | **Superseded by embedded explicit-update path; Stage 5 hardware validated** |
 | ESP32 flashing after RCP fault | **Release blocker / root cause unverified** |
 
 ---
 
 ## Future RCP work
 
-The main remaining hardware work is physical validation of the bundled
-EFR32MG24 OpenThread RCP recovery and optional upgrade policy on the Dongle-M.
-The package currently uses the stock Sonoff-compatible 2.4.5/460800 GBL; it is
-not part of the merged ESP32 image.
+The remaining Stage 5 work is abnormal-recovery qualification using the
+development-only fault-injection proposal above. The package currently uses the
+stock Sonoff-compatible bundled GBL as read-only application data; it is not a
+standalone MG24 flash segment.
 
 Before this unreleased baseline can become part of the normal release process, the
 following must be established and hardware validated:
@@ -426,11 +525,9 @@ following must be established and hardware validated:
 - correct radio configuration;
 - UART configuration;
 - bootloader layout;
-- safe bootloader-entry procedure and power-loss recovery;
-- SWD/recovery access;
-- compatibility with the ESP32 OTBR host;
-- recovery from absent, Zigbee and failed-transfer states without an ESP32
-  recovery lockout.
+- real-NVS persistence across controlled restart;
+- simulated transport and post-transfer fault outcomes;
+- persistent three-attempt exhaustion and explicit recovery after exhaustion.
 
 The longer-term goal is a known-compatible and versioned pair:
 
@@ -438,7 +535,8 @@ The longer-term goal is a known-compatible and versioned pair:
 
 with a safe installation and recovery mechanism.
 
-Until then, the supported combination remains the current ESP32 OTBR firmware with the **stock Sonoff Thread RCP**.
+The Stage 5 candidate is hardware qualified for the recorded functional matrix;
+it remains private pending review of the abnormal-recovery qualification plan.
 
 ---
 
