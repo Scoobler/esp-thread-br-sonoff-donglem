@@ -57,6 +57,13 @@ esp_err_t dongle_m_xmodem_transfer(const dongle_m_xmodem_io_t *io, const dongle_
  */
 esp_err_t dongle_m_rcp_update_from_storage(void);
 
+/**
+ * Stream the immutable, verified RCP bundled in the Dongle-M application to
+ * the MG24 bootloader.  The caller owns policy and post-transfer Spinel
+ * verification; this backend owns the short-lived UART/bootloader session.
+ */
+esp_err_t dongle_m_rcp_update_from_embedded(void);
+
 /** Mount the locally staged MG24 package storage used by Dongle-M recovery. */
 esp_err_t dongle_m_rcp_storage_mount(void);
 

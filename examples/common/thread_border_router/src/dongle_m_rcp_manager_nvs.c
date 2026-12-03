@@ -28,10 +28,11 @@ esp_err_t dongle_m_rcp_manager_nvs_load(void *context, dongle_m_rcp_transaction_
     if (error != ESP_OK) return error;
     error = nvs_get_blob(handle, storage->record_key, transaction, &length);
     if (error == ESP_ERR_NVS_NOT_FOUND) {
-        /* Historical staged-DMPKG state cannot safely be made into a new
-         * automatic/explicit embedded request. */
-        error = nvs_get_u8(handle, storage->legacy_schema_key, &legacy_schema) == ESP_OK ?
-                    ESP_ERR_INVALID_VERSION : ESP_ERR_NOT_FOUND;
+        /* v2/v3 staged-DMPKG state is unrelated to the embedded manager. It
+         * must neither authorize an update nor block a fresh, bounded
+         * automatic recovery for a public-release upgrade. */
+        (void)nvs_get_u8(handle, storage->legacy_schema_key, &legacy_schema);
+        error = ESP_ERR_NOT_FOUND;
     } else if (error == ESP_OK && length != sizeof(*transaction)) {
         error = ESP_ERR_INVALID_SIZE;
     }

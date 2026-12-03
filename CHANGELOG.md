@@ -9,6 +9,16 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Private Stage 5 candidate: activate the common embedded-RCP manager at
+  startup. It retains working 115200/460800 Spinel RCPs, performs verified
+  bounded bundled recovery after exhausted detection, and honours persisted
+  `dongle update-rcp` requests through a controlled restart. The application
+  embeds the authorised GBL, requires no `rcp_fw`/DMPKG state, reconciles
+  interrupted transfers and holds a console-visible fault after three durable
+  failed attempts. Full (`0x0`) and Upgrade (`0x20000`) images use the same
+  application while preserving protected flash regions. This remains private
+  hardware-validation work and is not a release.
+
 - Stage 4 v2.4.1-origin upgrade candidate `v3.0.0-dev-v241-safe` passed all
   14 agreed Dongle-M hardware checks, including RCP retention at 115200 and
   460800, live TREL traffic, persistent inactive requests and bounded fault

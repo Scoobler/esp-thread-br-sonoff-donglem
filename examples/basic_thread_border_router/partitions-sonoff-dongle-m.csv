@@ -1,10 +1,10 @@
 # Name,     Type, SubType, Offset, Size, Flags
-# The RCP storage region is reserved for the Dongle-M v3 package layout. It is
-# deliberately not mounted until a future, hardware-validated MG24 update flow.
+# Full and Upgrade images use the released v2-compatible table.  The MG24 GBL
+# is read-only data embedded in the application; no rcp_fw partition or DMPKG
+# state is required, and the Upgrade image does not touch NVS, otadata or PHY.
 nvs,          data, nvs,      , 0x6000,
 otadata,      data, ota,      , 0x2000,
 phy_init,     data, phy,      , 0x1000,
 ota_0,        app,  ota_0,    , 3M,
 ota_1,        app,  ota_1,    , 3M,
 web_storage,  data, spiffs,   , 512K,
-rcp_fw,       data, spiffs,   , 640K,

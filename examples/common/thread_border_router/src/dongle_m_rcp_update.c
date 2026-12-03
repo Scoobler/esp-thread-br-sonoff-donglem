@@ -19,6 +19,7 @@
 #include "mbedtls/sha256.h"
 
 #include "dongle_m_led.h"
+#include "dongle_m_embedded_rcp.h"
 #include "dongle_m_rcp_bootloader.h"
 #include "dongle_m_rcp_probe.h"
 #include "freertos/FreeRTOS.h"
@@ -229,6 +230,50 @@ static bool uart_writer(void *context, const uint8_t *data, size_t length)
            uart_wait_tx_done(CONFIG_ESP_BR_RCP_UART_PORT, pdMS_TO_TICKS(1000)) == ESP_OK;
 }
 
+esp_err_t dongle_m_rcp_update_from_embedded(void)
+{
+    const dongle_m_embedded_rcp_t *bundle = dongle_m_embedded_rcp_get();
+    dongle_m_embedded_rcp_reader_t embedded_reader;
+    dongle_m_xmodem_reader_t reader;
+    dongle_m_xmodem_io_t io = {.context = NULL, .read_byte = uart_reader, .write = uart_writer};
+    const uint8_t upload_option = '1';
+    esp_err_t error;
+    bool bootloader_entered = false;
+
+    /* Validate before touching GPIO12, reset, or UART1.  The manager also
+     * validates before consuming its durable attempt, so an image can never
+     * be transferred merely because this backend was reached accidentally. */
+    if (bundle == NULL || bundle->data == NULL || bundle->length == 0) return ESP_ERR_NOT_FOUND;
+    error = dongle_m_embedded_rcp_validate();
+    if (error != ESP_OK) return error;
+
+    dongle_m_embedded_rcp_reader_init(&embedded_reader, bundle);
+    reader.context = &embedded_reader;
+    reader.read = dongle_m_embedded_rcp_reader_read;
+
+    error = dongle_m_rcp_bootloader_enter();
+    if (error != ESP_OK) return error;
+    bootloader_entered = true;
+    (void)uart_flush_input(CONFIG_ESP_BR_RCP_UART_PORT);
+    if (uart_write_bytes(CONFIG_ESP_BR_RCP_UART_PORT, (const char *)&upload_option, 1) != 1 ||
+        uart_wait_tx_done(CONFIG_ESP_BR_RCP_UART_PORT, pdMS_TO_TICKS(1000)) != ESP_OK) {
+        error = ESP_FAIL;
+    } else {
+        dongle_m_led_start_rcp_update();
+        error = dongle_m_xmodem_transfer(&io, &reader, bundle->length);
+        dongle_m_led_stop_rcp_update();
+    }
+
+    /* Always return the MG24 to application mode and surrender UART1 before
+     * the manager's post-install probe. */
+    if (bootloader_entered) {
+        esp_err_t exit_error = dongle_m_rcp_bootloader_exit();
+        if (error == ESP_OK) error = exit_error;
+    }
+    if (error != ESP_OK) dongle_m_led_start_rcp_fault();
+    return error;
+}
+
 esp_err_t dongle_m_rcp_storage_mount(void)
 {
     if (s_storage_mounted) {
@@ -331,6 +376,11 @@ cleanup_storage:
 }
 
 #else
+
+esp_err_t dongle_m_rcp_update_from_embedded(void)
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
 
 esp_err_t dongle_m_rcp_storage_mount(void)
 {

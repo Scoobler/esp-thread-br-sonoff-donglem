@@ -22,19 +22,16 @@ menu "Sonoff Dongle-M Development Diagnostics"
         bool
         default y
         help
-            Automatic recovery is part of the Dongle-M production policy. A
-            compatible RCP is retained unless the staged package explicitly
-            authorizes an eligible upgrade.
+            Automatic recovery is part of the Dongle-M policy. A compatible
+            RCP is retained unless a persisted explicit request authorizes
+            installing the verified RCP bundled in this application.
 
     config ESP_BR_DONGLE_M_RCP_RECOVERY_RUNTIME
-        bool "Enable staged RCP recovery at runtime"
+        bool "Enable legacy staged RCP recovery code at runtime"
         default n
         help
-            Keep the historical staged recovery implementation compiled for
-            development and regression tests, but leave it inactive for new
-            candidates unless explicitly authorised. The default candidate
-            retains a detected RCP and enters the bounded fault state without
-            mounting or flashing staged MG24 storage.
+            Historical DMPKG/rcp_fw code is retained only to support source
+            regression work. Stage 5 startup never mounts or invokes it.
 
     config ESP_BR_DONGLE_M_RCP_RECOVERY_RESET
         bool "Reset exhausted MG24 recovery state once"

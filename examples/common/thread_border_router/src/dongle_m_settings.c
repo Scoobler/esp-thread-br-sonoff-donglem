@@ -334,9 +334,8 @@ static int cmd_update_rcp(void)
         printf("Embedded RCP request was not recorded: %s\n", esp_err_to_name(error));
         return 1;
     }
-    /* Activation is intentionally absent: do not restart into or invoke an
-     * embedded-RCP install until a separately authorised candidate exists. */
-    printf("Embedded RCP request is persisted, but installation is inactive; no restart or RCP update was started.\n");
+    printf("Embedded RCP request is persisted; restarting into the controlled update path.\n");
+    esp_restart();
     return 0;
 }
 
@@ -344,10 +343,10 @@ static int cmd_rcp_clear(void)
 {
     esp_err_t error = dongle_m_rcp_manager_nvs_clear((void *)&s_rcp_transaction_storage);
     if (error != ESP_OK) {
-        printf("Inactive embedded RCP request was not cleared: %s\n", esp_err_to_name(error));
+        printf("Embedded RCP request was not cleared: %s\n", esp_err_to_name(error));
         return 1;
     }
-    printf("Inactive embedded RCP request cleared; historical staged recovery state was preserved.\n");
+    printf("Embedded RCP transaction cleared; unrelated settings were preserved.\n");
     return 0;
 }
 

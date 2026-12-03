@@ -19,7 +19,7 @@ typedef struct {
 esp_err_t dongle_m_rcp_manager_nvs_load(void *context, dongle_m_rcp_transaction_t *transaction);
 esp_err_t dongle_m_rcp_manager_nvs_save(void *context, const dongle_m_rcp_transaction_t *transaction);
 /* Clear only the inactive embedded-manager record; historical recovery keys
- * and the active staged-DMPKG state are preserved. */
+ * and historical staged-DMPKG state are ignored by the embedded manager. */
 esp_err_t dongle_m_rcp_manager_nvs_clear(void *context);
 
 #ifdef __cplusplus
