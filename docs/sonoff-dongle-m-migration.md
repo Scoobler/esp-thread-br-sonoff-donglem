@@ -179,7 +179,50 @@ failures.
 This qualification covers the candidate and artifacts recorded above. It does
 not authorize a public release, merge to `main`, tag, publication or Stage 6.
 
-### Remaining abnormal-recovery qualification proposal
+### Stage 5 fault-injection qualification and closeout
+
+Candidate `85928575` passed all **66 applicable fault-injection checklist
+items** on physical hardware. The qualification confirmed durable restart after
+the pre-install attempt commit; simulated post-transfer restart; simulated
+transport and verification failures; persistent attempt records across software
+and cold reboots; three-attempt exhaustion; fault LED indication; console
+availability; and inhibition of backbone/OpenThread startup.
+
+Authorised recovery was completed from the captured pre-recovery state
+`verification-pending`, attempts `2`. It was not an exhausted transaction, so
+this evidence must not be described as a physical exhausted-to-explicit
+recovery. The genuine authorised transfer uploaded the GBL in **16.552 s**,
+released UART at **16.752 s**, and verified v2.4.4 at 115200 baud at
+**17.312 s**. The explicit transaction then reported `COMPLETE`, attempts `1`,
+error `0`, with authorisation consumed. Thread leader operation was reached at
+44.002 s; bidirectional TREL operated with zero outbound failures.
+
+Software and cold reboots did not repeat installation. The manager and FI state
+were cleared. The normal Stage 5 Upgrade was restored successfully; FI commands
+were absent and settings, RCP, Thread, WebUI and TREL were retained.
+
+The existing native coverage was not repeated unnecessarily. The strict C
+manager harness separately covers persistent three-attempt exhaustion and
+fresh explicit transaction replacement (`test_exhaustion_survives_reboots` and
+`test_explicit_request_is_a_fresh_transaction`), while the Python model covers
+persistent exhaustion and consumed explicit authorization. It does not provide
+a single end-to-end exhausted-to-authorized-install test; the physical record
+therefore remains accurately limited to recovery from verification-pending at
+attempts 2.
+
+Production exclusion evidence remains: FI hooks and commands are guarded by
+`CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION`; normal effective-config
+validation rejects that symbol; the restored normal Upgrade exposed no FI
+commands. The existing `dongle rcp-status` UART-ownership diagnostic follow-up
+is retained: status probing does not disturb an installed OpenThread UART.
+
+The remaining qualification limits are a genuine interrupted MG24 write and a
+physical clear-while-RCP-unavailable FI interlock test. Subject to review, the
+recommended disposition is to accept Stage 5 and locally integrate the private
+work into `development/dongle-m-v3`. This is not authorization to merge to
+`main`, publish or start Stage 6.
+
+### Completed abnormal-recovery qualification and retained limitations
 
 Existing native coverage consists of the production C manager harness in
 `examples/common/thread_border_router/tests/dongle_m_rcp_manager_test.c` and
@@ -191,25 +234,14 @@ post-install verification failure and interrupted-state probe reconciliation.
 They do not exercise the real ESP-IDF NVS adapter across a reboot, the actual
 controlled restart path, or a physical MG24 transport interruption.
 
-For approval, add a development-only test seam at the manager operation
-boundary, enabled only by a test build symbol or host-test compile definition:
+The development-only manager-boundary seam described in the proposal was
+implemented and qualified in the private FI build. Hardware exercised the
+durable restart, simulated transport/verification outcomes, persistent retry
+budget, fault hold, and authorised explicit recovery paths. The existing native
+tests cover the corresponding manager invariants separately; no additional
+native run is required for this closeout.
 
-1. Use a file-backed or RAM-backed implementation of the existing NVS load/save
-   callbacks, with commit points and process restart between manager starts.
-2. Inject a reset immediately after the attempt record commit and before the
-   install callback. Restart the test process and verify the recorded attempt
-   is reconciled by probing before any new install.
-3. Inject bootloader entry, XMODEM read/write, timeout and transport errors;
-   verify the attempt and fault phase persist, the working RCP is retained when
-   still probeable, and no retry exceeds three committed attempts.
-4. Inject post-transfer identity or baud verification failure; verify the
-   manager does not mark completion and enters controlled fault handling when
-   the retry budget is exhausted.
-5. Exercise an explicit persisted request through the restart boundary,
-   including successful installation, same-version installation and explicit
-   recovery after an exhausted automatic transaction.
-
-The seam must be compiled out of production configurations and must not alter
+The seam is compiled out of production configurations and does not alter
 the bootloader, UART or XMODEM implementation. Do not deliberately interrupt
 an MG24 flash write. Simulated transport failures and reset points are useful
 for manager/NVS correctness but are not evidence of a genuine interrupted
@@ -505,29 +537,23 @@ also needs invalid-flash-ID rejection before destructive erase operations.
 | Stock Sonoff MG24 RCP | **Supported / hardware validated** |
 | Forced diagnostic MG24 migration | **Hardware validated; not a release policy** |
 | Replacement MG24 RCP package path | **Checkpoint 4 rev3 hardware-validated baseline; unreleased** |
-| Automatic MG24 recovery | **51/51 applicable Stage 5 functional checks passed; abnormal fault injection remains** |
+| Automatic MG24 recovery | **51/51 functional checks plus 66/66 FI checks passed; genuine interrupted-write and clear-while-unavailable limits retained** |
 | Optional older-stock `+RCP` upgrade | **Superseded by embedded explicit-update path; Stage 5 hardware validated** |
 | ESP32 flashing after RCP fault | **Release blocker / root cause unverified** |
 
 ---
 
-## Future RCP work
+## Future RCP work and Stage 5 disposition
 
-The remaining Stage 5 work is abnormal-recovery qualification using the
-development-only fault-injection proposal above. The package currently uses the
-stock Sonoff-compatible bundled GBL as read-only application data; it is not a
-standalone MG24 flash segment.
+Stage 5 abnormal-recovery qualification is complete for the recorded FI scope.
+The package uses the stock Sonoff-compatible bundled GBL as read-only
+application data; it is not a standalone MG24 flash segment.
 
-Before this unreleased baseline can become part of the normal release process, the
-following must be established and hardware validated:
+Before this unreleased baseline can become part of the normal release process,
+the following limitations must remain explicit:
 
-- exact MG24 target and memory configuration;
-- correct radio configuration;
-- UART configuration;
-- bootloader layout;
-- real-NVS persistence across controlled restart;
-- simulated transport and post-transfer fault outcomes;
-- persistent three-attempt exhaustion and explicit recovery after exhaustion.
+- genuine interruption during an MG24 flash write;
+- physical clear-while-RCP-unavailable FI interlock coverage.
 
 The longer-term goal is a known-compatible and versioned pair:
 
@@ -535,8 +561,10 @@ The longer-term goal is a known-compatible and versioned pair:
 
 with a safe installation and recovery mechanism.
 
-The Stage 5 candidate is hardware qualified for the recorded functional matrix;
-it remains private pending review of the abnormal-recovery qualification plan.
+The Stage 5 candidate is hardware qualified for the recorded 51 functional and
+66 FI checks. Subject to review, accept it for local integration into
+`development/dongle-m-v3`; it remains private and is not authorized for
+publication, `main` promotion or Stage 6.
 
 ### Private fault-injection candidate (review only)
 

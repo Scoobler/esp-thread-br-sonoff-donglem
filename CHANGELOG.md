@@ -54,6 +54,25 @@ and this project uses [Semantic Versioning](https://semver.org/).
   Artifact SHA-256:
   `e1e6171c74e3d063a5765d0be44e66fd43fc1ca714a7f4a36de8fe7ad74976d5`.
   This private artifact is unflashed and not publishable.
+- Stage 5 abnormal-recovery qualification passed all **66 applicable FI checks**
+  on candidate `85928575`. It covered durable pre-install and simulated
+  post-transfer restarts, simulated transport and verification failures,
+  persistent attempts across cold cycles, three-attempt exhaustion, fault LED,
+  console access and backbone/OpenThread inhibition. Authorised recovery then
+  uploaded the GBL in 16.552 s, released UART at 16.752 s and verified v2.4.4
+  at 115200 baud at 17.312 s; the explicit transaction completed with
+  attempts=1, error=0 and consumed authorisation. Thread leader, bidirectional
+  TREL and zero outbound failures were confirmed. The captured transaction
+  immediately before recovery was verification-pending at attempts=2, not
+  exhausted; the record does not claim a physical exhausted-to-explicit path.
+  Software/cold reboots did not repeat installation. The FI and manager state
+  were cleared, and the normal Stage 5 Upgrade restored settings, RCP, Thread,
+  WebUI and TREL with FI commands absent.
+- Stage 5 closeout remains limited by the absence of a genuine interrupted
+  MG24-write experiment and by no physical clear-while-RCP-unavailable FI
+  interlock test. The existing RCP-status UART-ownership diagnostic follow-up
+  remains retained. Subject to review, accept Stage 5 and locally integrate
+  into `development/dongle-m-v3`; do not publish, tag or begin Stage 6.
 
 - Stage 4 v2.4.1-origin upgrade candidate `v3.0.0-dev-v241-safe` passed all
   14 agreed Dongle-M hardware checks, including RCP retention at 115200 and
