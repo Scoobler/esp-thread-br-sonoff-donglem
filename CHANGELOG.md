@@ -9,6 +9,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Stage 4 v2.4.1-origin upgrade candidate `v3.0.0-dev-v241-safe` passed all
+  14 agreed Dongle-M hardware checks, including RCP retention at 115200 and
+  460800, live TREL traffic, persistent inactive requests and bounded fault
+  handling. This is unreleased development evidence; automatic embedded RCP
+  recovery remains inactive.
+
 - Add early Dongle-M console and fault-LED initialization with `dongle
   rcp-status` diagnostics and a persisted `dongle update-rcp` request. The
   embedded-RCP manager remains inactive: the command does not restart or flash
