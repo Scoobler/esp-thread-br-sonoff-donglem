@@ -32,6 +32,7 @@ examples/**/sdkconfig.old
 examples/**/build
 examples/**/sdkconfig.sonoff_dongle_m
 examples/**/build-sonoff-dongle-m
+examples/**/build-sonoff-dongle-m-*
 
 # gcov coverage reports
 *.gcda
@@ -70,6 +71,10 @@ docs/_build
 
 # Local hardware-test bundles
 /artifacts/
+
+# MG24 firmware redistribution is not yet established. Local test or supplied
+# Gecko Bootloader images must not enter the repository.
+*.gbl
 
 # Local maintenance prompt
 /LOCAL_*.md

@@ -55,9 +55,21 @@ that requires a major redesign rather than a reasonable incremental merge.
 - Do not restore the legacy custom Web UI; the current upstream Web UI is authoritative.
 - The stock Sonoff EFR32MG24 Thread RCP is the current supported radio firmware.
 - Do not enable automatic MG24/RCP flashing without explicit instruction and hardware validation.
-- Do not include an RCP image in the ESP32 merged release image.
+- Do not include an RCP image in the ESP32 merged release image, except for
+  the specifically authorised Sonoff Dongle-M MG24 GBL embedded read-only in
+  the Dongle-M application. That exception requires an immutable verified
+  source, Sonoff attribution/redistribution record, and normal hardware
+  validation; it does not grant a project-wide third-party-firmware licence.
 - Keep upstream changes and Dongle-M-specific changes understandable from Git history.
 - Do not rewrite published `main` history to catch up with upstream.
+- Treat v3 as an extension of the released v2 firmware, never as permission to
+  discard released functionality. Unless explicitly approved, preserve every
+  v2.3.0, v2.3.1, v2.4.0 and v2.4.1 feature in source, effective build
+  configuration, runtime/UI availability, persisted defaults and settings, and
+  supported direct-upgrade paths. Host-only tests do not establish that
+  preservation; maintain traceable runtime and hardware acceptance coverage.
+- Superseding the v3 DMPKG/RCP-distribution architecture does not supersede
+  any stable v2 feature or the upstream-isolation requirements.
 
 ---
 
@@ -94,6 +106,16 @@ indiscriminately delete other upstream configuration files.
 ---
 
 ## Current upstream baseline
+
+### Public-release upgrade boundary
+
+v2.4.1 is the latest publicly released Dongle-M firmware. No v3 or DMPKG
+development firmware has been distributed. New development candidates must
+support upgrades from v2.4.1 or earlier supported releases without assuming an
+existing `rcp_fw` partition, staged RCP payload, DMPKG metadata or v3
+transaction state. Compatibility with unpublished v3 candidates is optional
+and must not drive migration logic or weaken the established public-release
+upgrade commitments.
 
 The v2 codebase currently contains Espressif upstream through:
 
@@ -135,14 +157,20 @@ When incorporating newer Espressif upstream changes:
 
 ## Dongle-M build
 
-From `examples/basic_thread_border_router`:
+From the repository root, create each clean candidate with a new build
+directory. The wrapper writes the generated SDK configuration inside that
+candidate directory (not into the source tree), then validates all mandatory
+Dongle-M effective symbols, including TREL:
 
 ```sh
-idf.py -B build-sonoff-dongle-m \
-  -D SDKCONFIG=sdkconfig.sonoff_dongle_m \
-  -D SDKCONFIG_DEFAULTS=sdkconfig.defaults.sonoff_dongle_m \
-  build
+python3 tools/release/build_dongle_m.py \
+  --build-dir examples/basic_thread_border_router/build-sonoff-dongle-m-<candidate> \
+  --project-ver <official-project-version>
 ```
+
+The build directory must not already contain `sdkconfig.dongle_m`; choose a
+new candidate path instead of reusing an effective configuration. The wrapper
+keeps the normal `PROJECT_VER` override supported by official builds.
 
 A successful build is not hardware validation.
 
@@ -160,7 +188,9 @@ python3 tools/release/merge_dongle_m_image.py \
 
 The generated merged ESP32 image is flashed at offset `0x0`.
 
-The merge tool must continue to use ESP-IDF-generated flash metadata and must not include MG24/RCP firmware.
+The merge tool must continue to use ESP-IDF-generated flash metadata and must
+not add a standalone MG24/RCP flash segment. The specifically authorised
+Dongle-M application-embedded GBL exception above is permitted.
 
 Generated binaries must not be committed to the repository.
 

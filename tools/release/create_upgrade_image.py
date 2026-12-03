@@ -21,6 +21,13 @@ EXPECTED = {
     "ota_1": (APP1, 0x300000),
     "web_storage": (WEB, 0x80000),
 }
+# The v3 layout only appends storage, so this legacy raw upgrade image remains
+# safe: it still writes from APP0 onwards and never changes the partition table.
+RCP_LAYOUT = {
+    **EXPECTED,
+    "rcp_fw": (0x6A0000, 0xA0000),
+}
+SUPPORTED_LAYOUTS = (EXPECTED, RCP_LAYOUT)
 MAGIC = 0x50AA
 
 
@@ -35,8 +42,10 @@ def check_partition_table(path: Path) -> None:
             raise ValueError(f"Unexpected partition-table entry at {pos:#x}: {magic:#x}")
         label = name.split(b"\x00", 1)[0].decode("ascii")
         found[label] = (offset, size)
-    if found != EXPECTED:
-        raise ValueError(f"Partition layout changed: {found!r}; expected {EXPECTED!r}. Refusing unsafe upgrade.")
+    if found not in SUPPORTED_LAYOUTS:
+        raise ValueError(
+            f"Partition layout changed: {found!r}; expected one of {SUPPORTED_LAYOUTS!r}. Refusing unsafe upgrade."
+        )
 
 
 def main() -> None:

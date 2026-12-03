@@ -42,17 +42,19 @@
         <small>Only for devices already running Scoobler OpenThread Border Router firmware. Preserve Wi-Fi credentials and the Thread dataset.</small>
       </label>
     </div>
-    <p class="warning" id="mode-warning">Fresh installation erases <strong>all ESP32 flash</strong>. Back up your Thread Active Dataset and prepare to configure Wi-Fi again. The MG24 RCP is separate and is not flashed.</p>
+    <p class="warning" id="mode-warning">Fresh installation erases <strong>all ESP32 flash</strong>. Back up your Thread Active Dataset and prepare to configure Wi-Fi again. The browser never communicates directly with the MG24.</p>
   </section>
   <section class="panel">
     <h2>2 · Select firmware</h2>
-    <label for="source">Firmware source</label>
-    <select id="source"><option value="latest">Latest published release</option><option value="custom">Custom .bin file (advanced)</option></select>
-    <div id="latest-details"><p id="release">Loading published release details…</p><p class="hint">The firmware is served from this GitHub Pages site. Release files are verified against published SHA-256 checksums before flashing.</p></div>
-    <div id="custom-details" hidden>
-      <label for="custom-file">Choose a binary for the selected operation</label>
-      <input id="custom-file" type="file" accept=".bin,application/octet-stream">
-      <p class="warning">Custom files are not signature-verified. Only use a trusted <strong>merged image at 0x0</strong> for Fresh installation or a <strong>Dongle-M upgrade image at 0x20000</strong> for Upgrade. Wrong images or offsets can make the ESP32 unbootable.</p>
+    <p id="release">Loading published release details…</p>
+    <p class="hint">The latest published DMPKG1 package is selected automatically and verified against its published SHA-256 checksum before flashing.</p>
+    <label><input id="include-rcp" type="checkbox"> Also install/update MG24 OpenThread firmware</label>
+    <p class="hint">This selects the matching <code>+RCP</code> package, which only stores its bundled MG24 image and metadata in the ESP32 <code>rcp_fw</code> partition. The browser does not contact, reset, or flash the MG24.</p>
+    <p class="hint" id="rcp-hint" hidden>The currently published legacy release has no <code>+RCP</code> package.</p>
+    <div id="developer-details" hidden>
+      <label for="developer-file">Developer package override</label>
+      <input id="developer-file" type="file" accept=".dmpkg,.bin,application/octet-stream">
+      <p class="hint">Developer mode only (<code>?developer=1</code>). Local DMPKG1 packages are validated before flashing; legacy raw v2.3.0 images remain available for rollback testing.</p>
     </div>
   </section>
   <section class="panel">

@@ -209,7 +209,7 @@ static void ot_br_init(void *ctx)
 void launch_openthread_border_router(const esp_openthread_config_t *config,
                                      const esp_rcp_update_config_t *update_config)
 {
-#if CONFIG_OPENTHREAD_CLI
+#if CONFIG_OPENTHREAD_CLI && !CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     ot_console_start();
 #endif
 
@@ -231,8 +231,6 @@ void launch_openthread_border_router(const esp_openthread_config_t *config,
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     /* Network selection may block, so register the selected backbone before
      * esp_openthread_start() calls esp_openthread_init(). */
-    dongle_m_led_init();
-    dongle_m_settings_init();
 #if CONFIG_OPENTHREAD_CLI_WIFI
     ESP_ERROR_CHECK(esp_ot_wifi_config_init());
 #endif

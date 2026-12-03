@@ -14,7 +14,11 @@
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "nvs.h"
 #include "sdkconfig.h"
+
+#include "dongle_m_rcp_bootloader.h"
+#include "dongle_m_rcp_update.h"
 
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
 
@@ -40,6 +44,79 @@
 #define DONGLE_M_SLOW_STARTUP_DELAY_MS 2000
 
 static const char *TAG = "dongle_m_rcp_probe";
+
+#if CONFIG_ESP_BR_DONGLE_M_BOOTLOADER_DIAGNOSTIC || CONFIG_ESP_BR_DONGLE_M_RCP_UPDATE_DIAGNOSTIC
+#if CONFIG_ESP_BR_DONGLE_M_RCP_UPDATE_DIAGNOSTIC
+#define DONGLE_M_DIAGNOSTIC_NVS_NAMESPACE "dongle_m"
+#define DONGLE_M_DIAGNOSTIC_NVS_KEY "rcp_diag_done"
+
+static bool diagnostic_update_completed(void)
+{
+    nvs_handle_t handle;
+    uint8_t completed = 0;
+
+    if (nvs_open(DONGLE_M_DIAGNOSTIC_NVS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) {
+        return false;
+    }
+    esp_err_t error = nvs_get_u8(handle, DONGLE_M_DIAGNOSTIC_NVS_KEY, &completed);
+    nvs_close(handle);
+    return error == ESP_OK && completed != 0;
+}
+
+static esp_err_t mark_diagnostic_update_completed(void)
+{
+    nvs_handle_t handle;
+    esp_err_t error = nvs_open(DONGLE_M_DIAGNOSTIC_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (error != ESP_OK) {
+        return error;
+    }
+    error = nvs_set_u8(handle, DONGLE_M_DIAGNOSTIC_NVS_KEY, 1);
+    if (error == ESP_OK) {
+        error = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return error;
+}
+#endif
+
+static void run_diagnostics(void)
+{
+#if CONFIG_ESP_BR_DONGLE_M_BOOTLOADER_DIAGNOSTIC
+    ESP_LOGW(TAG, "Temporary MG24 bootloader diagnostic enabled");
+    esp_err_t bootloader_error = dongle_m_rcp_bootloader_enter();
+    if (bootloader_error == ESP_OK) {
+        bootloader_error = dongle_m_rcp_bootloader_exit();
+    }
+    if (bootloader_error != ESP_OK) {
+        ESP_LOGW(TAG, "MG24 bootloader diagnostic failed: %s; continuing with normal Spinel probe",
+                 esp_err_to_name(bootloader_error));
+    } else {
+        ESP_LOGI(TAG, "MG24 bootloader diagnostic completed; UART%d is available for Spinel probe",
+                 CONFIG_ESP_BR_RCP_UART_PORT);
+    }
+#endif
+#if CONFIG_ESP_BR_DONGLE_M_RCP_UPDATE_DIAGNOSTIC
+    if (diagnostic_update_completed()) {
+        ESP_LOGI(TAG, "MG24 updater diagnostic already completed; skipping repeat installation");
+    } else {
+        ESP_LOGW(TAG, "Temporary MG24 updater diagnostic enabled; invoking the staged updater once");
+        esp_err_t update_error = dongle_m_rcp_update_from_storage();
+        if (update_error != ESP_OK) {
+            ESP_LOGW(TAG, "MG24 updater diagnostic failed: %s; continuing with normal Spinel probe",
+                     esp_err_to_name(update_error));
+        } else {
+            esp_err_t marker_error = mark_diagnostic_update_completed();
+            if (marker_error != ESP_OK) {
+                ESP_LOGE(TAG, "MG24 updater completed but could not persist one-shot marker: %s",
+                         esp_err_to_name(marker_error));
+            } else {
+                ESP_LOGI(TAG, "MG24 updater diagnostic completed; future restarts will skip reinstallation");
+            }
+        }
+    }
+#endif
+}
+#endif
 
 typedef struct {
     uint8_t bytes[DONGLE_M_MAX_SPINEL_FRAME_SIZE];
@@ -281,20 +358,24 @@ cleanup:
     return found;
 }
 
-esp_err_t dongle_m_rcp_probe(uint32_t *baud_rate)
+esp_err_t dongle_m_rcp_probe_version(uint32_t *baud_rate, char *ncp_version, size_t ncp_version_size)
 {
     static const uint32_t candidate_bauds[] = {115200, 460800};
-    char ncp_version[96];
 
-    if (baud_rate == NULL) {
+    if (baud_rate == NULL || ncp_version == NULL || ncp_version_size < 2) {
         return ESP_ERR_INVALID_ARG;
+    }
+    /* OpenThread owns this UART after startup.  Never reconfigure pins,
+     * baud, buffers, or flush data from a diagnostic/status command. */
+    if (uart_is_driver_installed(CONFIG_ESP_BR_RCP_UART_PORT)) {
+        return ESP_ERR_INVALID_STATE;
     }
     for (unsigned int cycle = 0; cycle < DONGLE_M_DETECTION_CYCLES; cycle++) {
         for (size_t index = 0; index < sizeof(candidate_bauds) / sizeof(candidate_bauds[0]); index++) {
-            memset(ncp_version, 0, sizeof(ncp_version));
+            memset(ncp_version, 0, ncp_version_size);
             ESP_LOGI(TAG, "MG24 detection cycle %u/%u: probing Spinel at %" PRIu32 " baud", cycle + 1,
                      DONGLE_M_DETECTION_CYCLES, candidate_bauds[index]);
-            if (probe_at_baud(candidate_bauds[index], ncp_version, sizeof(ncp_version))) {
+            if (probe_at_baud(candidate_bauds[index], ncp_version, ncp_version_size)) {
                 *baud_rate = candidate_bauds[index];
                 ESP_LOGI(TAG, "MG24 Spinel verified at %" PRIu32 " baud (NCP: %s)", *baud_rate, ncp_version);
                 return ESP_OK;
@@ -313,11 +394,32 @@ esp_err_t dongle_m_rcp_probe(uint32_t *baud_rate)
     return ESP_ERR_NOT_FOUND;
 }
 
+esp_err_t dongle_m_rcp_probe(uint32_t *baud_rate)
+{
+    char ncp_version[96];
+
+    if (baud_rate == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+#if CONFIG_ESP_BR_DONGLE_M_BOOTLOADER_DIAGNOSTIC || CONFIG_ESP_BR_DONGLE_M_RCP_UPDATE_DIAGNOSTIC
+    run_diagnostics();
+#endif
+    return dongle_m_rcp_probe_version(baud_rate, ncp_version, sizeof(ncp_version));
+}
+
 #else
 
 esp_err_t dongle_m_rcp_probe(uint32_t *baud_rate)
 {
     (void)baud_rate;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t dongle_m_rcp_probe_version(uint32_t *baud_rate, char *ncp_version, size_t ncp_version_size)
+{
+    (void)baud_rate;
+    (void)ncp_version;
+    (void)ncp_version_size;
     return ESP_ERR_NOT_SUPPORTED;
 }
 

@@ -80,7 +80,11 @@ The firmware is based on Espressif’s current `esp-thread-br` architecture rath
 
 ## Prerequisites
 
-**Before the first installation, use the official Sonoff firmware to configure the onboard EFR32MG24 in OpenThread RCP Mode.** The ESP32 firmware in this project cannot configure or flash the MG24. Zigbee coordinator firmware is not compatible.
+For a legacy raw `.bin` installation, use the official Sonoff firmware to
+configure the onboard EFR32MG24 in OpenThread RCP Mode first. For a DMPKG1
+installation, the bundled MG24 image can recover a missing or incompatible RCP
+automatically; the ESP32 still cannot configure the MG24's Sonoff operation
+mode, and Zigbee coordinator firmware is not a supported final RCP.
 
 ### Step 1 — Initial Sonoff setup
 
@@ -93,15 +97,18 @@ The firmware is based on Espressif’s current `esp-thread-br` architecture rath
 In the Sonoff Web UI, open **EFR32MG24 → Operation Mode** and select **Thread RCP Mode**. Follow Sonoff's firmware-installation instructions if needed. The MG24 must run a compatible **OpenThread RCP**, not Zigbee coordinator firmware, before you install the ESP32 firmware from this repository.
 
 > [!IMPORTANT]
-> **RCP compatibility (v2.2.0 onward):** One ESP32 image supports Sonoff OpenThread
-> RCP **v2.4.4 at 115200 baud** and **v2.4.5 at 460800 baud**. On every boot,
-> the ESP32 probes and validates the RCP's Spinel protocol automatically;
-> **no manual UART baud selection is needed**. The probe is read-only and does
-> not reset, configure or flash the MG24. See [issue #15](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/15).
+> **RCP compatibility:** The host detects the supported stock Sonoff Thread RCP
+> at **115200 baud** (2.4.4) or **460800 baud** (2.4.5) automatically. A DMPKG1
+> package also carries the validated 2.4.5/460800 GBL in `rcp_fw`. Standard
+> packages use it for bounded recovery when the RCP is missing or incompatible;
+> `+RCP` packages additionally authorize an eligible older stock 2.4.4 RCP to
+> be upgraded. Newer, target, and unknown custom RCP identities are retained.
+> The host verifies the exact Spinel identity after installation. See [issue
+> #15](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/15).
 >
-> The release image updates the **ESP32 host only**. It does not include,
-> automatically install, or replace MG24 firmware. Configure a compatible
-> **Thread RCP** using the standard Sonoff firmware **before** flashing this image.
+> A raw merged ESP32 image still updates the **ESP32 host only**. It contains no
+> MG24 firmware. The DMPKG1 Web Flasher package is required for automatic MG24
+> recovery or the optional `+RCP` upgrade authorization.
 
 > [!WARNING]
 > If you are upgrading an existing Dongle-M installation, [back up your Active Operational Dataset first](#dataset-backup--upgrade-notes). This applies to every firmware update, including v1 to v2 and later v2 releases. First-time installations do not have an existing dataset to back up.
@@ -188,7 +195,11 @@ Our ESP32 firmware detects a compatible RCP at **115200 or 460800 baud** automat
 
 # Flashing the firmware
 
-The easiest way to install or update the ESP32 firmware is the **Dongle-M Web Flasher**. All three methods below use USB-C. **None of them updates the MG24 RCP.**
+The easiest way to install or update the ESP32 firmware is the **Dongle-M Web
+Flasher**. The DMPKG1 Fresh/Upgrade packages stage the bundled MG24 image in
+`rcp_fw`; the host policy decides whether recovery or the explicitly selected
+`+RCP` upgrade is authorized. Raw legacy `.bin` methods below update the ESP32
+host only. All methods use USB-C.
 
 ### Method 1 — Web Flasher (recommended)
 
@@ -201,7 +212,7 @@ Use desktop **Chrome or Edge** with a USB-C connection to the Dongle-M. The page
 3. Choose the correct operation:
    - **Fresh installation:** for devices still running Sonoff's ESP32 firmware, or when you want to start over. **This erases the ESP32's saved settings**, including Wi-Fi credentials and the Thread dataset.
    - **Upgrade:** only for a Dongle-M already running a compatible version of **this project's firmware**. Keeps the saved Wi-Fi and Thread settings; **do not use it to convert directly from Sonoff firmware**.
-4. Leave **Latest published release** selected, acknowledge the selected operation and click **Connect and flash**. The **Custom .bin** option is intended for development/testing.
+4. Leave the published release selected, optionally enable **Also install/update MG24 OpenThread firmware**, acknowledge the selected operation and click **Connect and flash**.
 5. Wait for the ESP32 to restart. With Fresh installation, connect via Ethernet or configure Wi-Fi and restore the Thread dataset if needed. With Upgrade, check that the existing connection and dataset were retained.
 
 Back up an existing [Thread dataset](#dataset-backup--upgrade-notes) before flashing, even when using Upgrade.
@@ -257,11 +268,26 @@ protocol and version response is accepted; there is no unverified default
 baud-rate fallback.
 
 If both rates fail, the firmware waits **2 seconds** and repeats the bounded
-check once to accommodate a slow-starting MG24. If neither detection cycle
-succeeds, **OpenThread does not start** and the LED flashes **red continuously
-(500 ms on / 500 ms off)**. The device will not enter an automatic reboot loop.
-This can indicate Zigbee firmware, an absent RCP or an RCP that is not ready or
-responding. Restore a compatible Sonoff Thread RCP and restart the ESP32.
+check once to accommodate a slow-starting MG24. With a DMPKG1 package staged,
+the production policy then validates the bundled GBL and attempts automatic
+recovery using the existing Gecko/XMODEM path. It records package identity,
+attempts and completion in the dedicated `dongle_m_rcp` NVS namespace before
+entering the bootloader, and verifies the exact 2.4.5 Spinel identity at
+460800 baud before marking recovery complete.
+
+Recovery is bounded to **three attempts per package/recovery episode**. A power
+loss consumes the recorded attempt but does not create an endless reboot loop;
+an exhausted, invalid or failed recovery package leaves OpenThread stopped and
+flashes **red continuously (500 ms on / 500 ms off)**. A working compatible RCP
+is retained if an optional `+RCP` upgrade fails. The standard package always
+authorizes recovery of a missing/incompatible RCP; only `+RCP` authorizes the
+eligible older stock 2.4.4 upgrade. A raw ESP32 `.bin` has no staged MG24
+payload and cannot perform this recovery.
+
+For engineering recovery of an intentionally exhausted state, build once with
+`CONFIG_ESP_BR_DONGLE_M_RCP_RECOVERY_RESET=y`, boot to clear only the
+`dongle_m_rcp` namespace, then rebuild with the production default `n`. This
+does not erase unrelated NVS settings or the Thread dataset.
 
 ## Ethernet-first backbone selection
 

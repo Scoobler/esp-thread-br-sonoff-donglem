@@ -17,6 +17,10 @@
 #include "esp_system.h"
 #include "mdns.h"
 #include "nvs.h"
+#include "dongle_m_embedded_rcp.h"
+#include "dongle_m_rcp_manager.h"
+#include "dongle_m_rcp_manager_nvs.h"
+#include "dongle_m_rcp_probe.h"
 #if CONFIG_ESP_BR_SETTINGS
 #include "esp_br_settings.h"
 #endif
@@ -33,6 +37,12 @@ static const char *const k_netmode_names[] = {"auto", "ethernet", "wifi"};
 static dongle_m_netmode_t s_netmode;
 static char s_hostname[HOSTNAME_MAX_LEN + 1];
 static bool s_custom_hostname;
+
+static const dongle_m_rcp_manager_nvs_t s_rcp_transaction_storage = {
+    .namespace_name = "dongle_m_rcp",
+    .record_key = "transaction_v2",
+    .legacy_schema_key = "schema",
+};
 
 static dongle_m_netmode_t default_netmode(void)
 {
@@ -255,7 +265,90 @@ static void print_usage(void)
            "  dongle hostname <name>|--default\n"
            "  dongle wifi show|set <ssid> <password>|clear\n"
            "  dongle dataset show|show-sensitive|set <tlvs-hex>\n"
+           "  dongle rcp-status\n"
+           "  dongle update-rcp\n"
+           "  dongle rcp-clear\n"
            "  dongle reboot\n");
+}
+
+static const char *rcp_phase_name(uint8_t phase)
+{
+    static const char *const names[] = {"none", "pending", "attempted", "transfer-complete",
+                                        "verification-pending", "complete", "exhausted"};
+    return phase < sizeof(names) / sizeof(names[0]) ? names[phase] : "invalid";
+}
+
+static esp_err_t console_validate_embedded_bundle(void *context, char sha256[65])
+{
+    (void)context;
+    const dongle_m_embedded_rcp_t *bundle = dongle_m_embedded_rcp_get();
+    if (bundle == NULL || bundle->sha256 == NULL) return ESP_ERR_NOT_FOUND;
+    esp_err_t error = dongle_m_embedded_rcp_validate();
+    if (error == ESP_OK) memcpy(sha256, bundle->sha256, 65);
+    return error;
+}
+
+static int cmd_rcp_status(void)
+{
+    const dongle_m_embedded_rcp_t *bundle = dongle_m_embedded_rcp_get();
+    dongle_m_rcp_transaction_t transaction;
+    dongle_m_rcp_observation_t observation = {0};
+    esp_err_t bundle_error = bundle == NULL ? ESP_ERR_NOT_FOUND : dongle_m_embedded_rcp_validate();
+    esp_err_t transaction_error = dongle_m_rcp_manager_nvs_load((void *)&s_rcp_transaction_storage, &transaction);
+    esp_err_t probe_error = dongle_m_rcp_probe_version(&observation.baud, observation.version, sizeof(observation.version));
+
+    if (bundle != NULL) {
+        printf("bundled RCP: %s, %u bytes, SHA-256 %s, runtime/bootloader baud %u/%u (%s)\n",
+               bundle->spinel_version, (unsigned)bundle->length, bundle->sha256,
+               (unsigned)bundle->runtime_baud, (unsigned)bundle->bootloader_baud,
+               bundle_error == ESP_OK ? "integrity verified" : esp_err_to_name(bundle_error));
+    } else {
+        printf("bundled RCP: unavailable (%s)\n", esp_err_to_name(bundle_error));
+    }
+    if (probe_error == ESP_OK) {
+        printf("detected RCP: working, %s at %u baud\n", observation.version, (unsigned)observation.baud);
+    } else {
+        printf("detected RCP: unavailable (%s)\n", esp_err_to_name(probe_error));
+    }
+    if (transaction_error == ESP_OK) {
+        printf("embedded transaction: %s, request=%s, attempts=%u, last-error=%u\n",
+               rcp_phase_name(transaction.phase), transaction.request == DONGLE_M_RCP_REQUEST_EXPLICIT ? "explicit" : "automatic",
+               transaction.attempts, (unsigned)transaction.last_error);
+    } else if (transaction_error == ESP_ERR_NOT_FOUND) {
+        printf("embedded transaction: none\n");
+    } else {
+        printf("embedded transaction: unavailable (%s)\n", esp_err_to_name(transaction_error));
+    }
+    return 0;
+}
+
+static int cmd_update_rcp(void)
+{
+    const dongle_m_rcp_manager_ops_t request_ops = {
+        .context = (void *)&s_rcp_transaction_storage,
+        .save = dongle_m_rcp_manager_nvs_save,
+        .validate_bundle = console_validate_embedded_bundle,
+    };
+    esp_err_t error = dongle_m_rcp_manager_request_install(&request_ops);
+    if (error != ESP_OK) {
+        printf("Embedded RCP request was not recorded: %s\n", esp_err_to_name(error));
+        return 1;
+    }
+    /* Activation is intentionally absent: do not restart into or invoke an
+     * embedded-RCP install until a separately authorised candidate exists. */
+    printf("Embedded RCP request is persisted, but installation is inactive; no restart or RCP update was started.\n");
+    return 0;
+}
+
+static int cmd_rcp_clear(void)
+{
+    esp_err_t error = dongle_m_rcp_manager_nvs_clear((void *)&s_rcp_transaction_storage);
+    if (error != ESP_OK) {
+        printf("Inactive embedded RCP request was not cleared: %s\n", esp_err_to_name(error));
+        return 1;
+    }
+    printf("Inactive embedded RCP request cleared; historical staged recovery state was preserved.\n");
+    return 0;
 }
 
 static int cmd_generic_setting(const char *operation, const char *key, const char *value)
@@ -375,6 +468,9 @@ static int cmd_dongle(int argc, char **argv)
     }
     if (strcmp(argv[1], "wifi") == 0) return cmd_wifi(argc, argv);
     if (strcmp(argv[1], "dataset") == 0) return cmd_dataset(argc, argv);
+    if (argc == 2 && strcmp(argv[1], "rcp-status") == 0) return cmd_rcp_status();
+    if (argc == 2 && strcmp(argv[1], "update-rcp") == 0) return cmd_update_rcp();
+    if (argc == 2 && strcmp(argv[1], "rcp-clear") == 0) return cmd_rcp_clear();
     if (strcmp(argv[1], "get") == 0 && (argc == 2 || argc == 3)) {
         return cmd_generic_setting("get", argc == 3 ? argv[2] : NULL, NULL);
     }
@@ -409,7 +505,8 @@ void dongle_m_settings_init(void)
         .help = "Show or change Dongle-M settings: "
                 "dongle [show | get [key] | set <key> <value> | reset <key> | "
                 "netmode auto|ethernet|wifi|--default | hostname <name>|--default | "
-                "wifi show|set <ssid> <password>|clear | dataset show|show-sensitive|set <tlvs-hex> | reboot]",
+                "wifi show|set <ssid> <password>|clear | dataset show|show-sensitive|set <tlvs-hex> | "
+                "rcp-status | update-rcp | rcp-clear | reboot]",
         .func = &cmd_dongle,
     };
     esp_err_t err = esp_console_cmd_register(&command);
