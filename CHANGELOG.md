@@ -9,6 +9,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Strengthen the private fault-hold NVS preflight to validate structured page
+  and entry state and recognize independently verified unused namespaces.
+
 - Fail the release build if the generated configuration does not explicitly
   disable private RCP fault injection.
 
