@@ -5,19 +5,24 @@ const error = (code) => Object.assign(new Error(code), { code });
 const WRITE_BUDGET_MS = 1000;
 const MANAGEMENT_COMMAND = 'dongle usb-management\r\n';
 const MANAGEMENT_READY = 'DMUSB/1 READY\r\n';
+// Stop sending before the firmware's six-second idle timeout.
+const SESSION_SEND_DEADLINE_MS = 5500;
+const SESSION_RECOVERY_MS = 7000;
 
 export class DongleUsbTransport {
-  constructor(serial, { now = () => Date.now(), setTimer = (...args) => globalThis.setTimeout(...args), clearTimer = (...args) => globalThis.clearTimeout(...args) } = {}) {
+  constructor(serial, { now = () => globalThis.performance?.now() ?? Date.now(), setTimer = (...args) => globalThis.setTimeout(...args), clearTimer = (...args) => globalThis.clearTimeout(...args) } = {}) {
     this.serial = serial; this.now = now; this.setTimer = setTimer; this.clearTimer = clearTimer;
-    this.state = 'RAW_CONSOLE'; this.sessionId = null; this.pending = null; this.usedIds = new Set(); this.nextId = 1; this.generation = 0;
-    this.lastInput = 0; this.lastHeartbeat = 0; this.readBuffer = []; this.reader = null; this.reading = false; this.timers = new Set(); this.listeners = new Map();
-    this.writeTail = Promise.resolve(); this.cleanupPromise = null; this.readGeneration = 0;
-    this.closeWaiter = null; this.pendingRead = null; this.rawMonitoring = false; this.rawTask = null; this.sessionTask = null;
+    this.state = 'RAW_CONSOLE'; this.sessionId = null; this.pending = null; this.usedIds = new Set(); this.nextId = 1;
+    this.lastInput = 0; this.readBuffer = []; this.reader = null; this.reading = false; this.listeners = new Map();
+    this.writeTail = Promise.resolve(); this.cleanupPromise = null;
+    this.closeWaiter = null; this.pendingRead = null; this.rawMonitoring = false; this.rawWanted = false; this.rawTask = null; this.sessionTask = null;
+    this.sessionEpoch = 0; this.sessionClosing = false; this.disconnectPromise = null; this.lastSend = 0; this.deadlineTimer = null; this.heartbeatEnabled = false; this.closePromise = null;
   }
   on(event, callback) { if (!this.listeners.has(event)) this.listeners.set(event, new Set()); this.listeners.get(event).add(callback); return () => this.listeners.get(event)?.delete(callback); }
   emit(event, value) { for (const callback of this.listeners.get(event) || []) callback(value); }
-  async write(bytes) {
+  async write(bytes, validate = () => {}) {
     const operation = this.writeTail.then(async () => {
+      validate();
       const writer = this.serial.writable.getWriter();
       try {
         await Promise.race([
@@ -34,7 +39,7 @@ export class DongleUsbTransport {
   }
   async negotiate(nonce) {
     if (this.state !== 'RAW_CONSOLE') throw error('BUSY');
-    await this.stopRawMonitor();
+    await this.pauseRawMonitor();
     this.emit('stage', 'negotiation-start');
     try {
       await this.write(new TextEncoder().encode(negotiationLine(nonce)));
@@ -43,12 +48,13 @@ export class DongleUsbTransport {
       if (!validAcknowledgement(line, nonce)) throw error('NEGOTIATION_FAILED');
       this.emit('stage', 'ack-matched');
       this.state = 'NEGOTIATING'; this.lastInput = this.now();
+      const helloStarted = this.now();
       await this.sendRaw({ v: 1, type: 'hello', request_id: 0, payload: { min_version: 1, max_version: 1 } });
       this.emit('stage', 'hello-written');
       const ack = await this.readFrame(1000);
       this.emit('stage', 'hello-ack-received');
       if (ack.object.type !== 'hello_ack' || typeof ack.object.session_id !== 'string' || !/^[0-9a-f]{16}$/.test(ack.object.session_id)) throw error('NEGOTIATION_FAILED');
-      this.sessionId = ack.object.session_id; this.state = 'NEGOTIATED_SESSION'; this.lastHeartbeat = this.now(); this.startHeartbeat(); this.sessionTask = this.startReader(); this.emit('stage', 'negotiation-complete'); return ack.object;
+      this.sessionId = ack.object.session_id; this.state = 'NEGOTIATED_SESSION'; this.sessionEpoch += 1; this.lastSend = helloStarted; this.lastInput = this.now(); this.armDeadline(); this.startHeartbeat(); this.sessionTask = this.startReader(); this.emit('stage', 'negotiation-complete'); return ack.object;
     } catch (cause) {
       this.emit('stage', 'negotiation-failed');
       await this.disconnect(cause.code || 'NEGOTIATION_FAILED');
@@ -57,7 +63,7 @@ export class DongleUsbTransport {
   }
   async activate(nonce) {
     if (this.state !== 'RAW_CONSOLE') throw error('BUSY');
-    await this.stopRawMonitor();
+    await this.pauseRawMonitor();
     this.emit('stage', 'console-command-start');
     try {
       await this.write(new TextEncoder().encode(MANAGEMENT_COMMAND));
@@ -73,26 +79,82 @@ export class DongleUsbTransport {
     }
   }
   async request(operation, payload = {}, timeout = 2000) {
-    if (this.state !== 'NEGOTIATED_SESSION') throw error('NOT_NEGOTIATED');
-    if (this.pending) throw error('BUSY');
+    this.assertSession();
+    if (this.pending || this.sessionClosing) throw error('BUSY');
     let id = this.nextId; while (this.usedIds.has(id)) { id = (id + 1) >>> 0; if (id === 0) id = 1; }
-    this.nextId = (id + 1) >>> 0 || 1; this.usedIds.add(id); const generation = ++this.generation;
-    const promise = new Promise(async (resolve, reject) => {
-      this.pending = { id, generation, resolve, reject };
-      try { await this.sendRaw({ v: 1, type: 'request', request_id: id, session_id: this.sessionId, operation, payload }); }
-      catch (e) { if (this.pending?.generation === generation) { this.pending = null; reject(e); } return; }
-      const timer = this.setTimer(() => { this.timers.delete(timer); if (this.pending?.generation !== generation) return; this.pending = null; reject(error('TIMEOUT')); }, timeout); this.timers.add(timer);
+    this.nextId = (id + 1) >>> 0 || 1; this.usedIds.add(id);
+    const epoch = this.sessionEpoch;
+    return new Promise((resolve, reject) => {
+      const pending = { id, epoch, resolve, reject, timer: null };
+      this.pending = pending;
+      pending.timer = this.setTimer(() => {
+        if (this.pending !== pending) return;
+        this.pending = null; reject(error('TIMEOUT'));
+      }, timeout);
+      this.sendRaw({ v: 1, type: 'request', request_id: id, session_id: this.sessionId, operation, payload }).catch((cause) => {
+        if (this.pending !== pending) return;
+        this.clearTimer(pending.timer); this.pending = null; reject(cause);
+      });
     });
-    return promise;
   }
-  async sendRaw(object) { if (this.state === 'RAW_CONSOLE') throw error('RAW_CONSOLE'); await this.write(encodeFrame(object)); }
-  startHeartbeat() { this.heartbeatTimer = this.setTimer(async () => { if (this.state !== 'NEGOTIATED_SESSION') return; if (this.now() - this.lastInput > 6000) { this.disconnect('TIMEOUT'); return; } try { await this.sendRaw({ v: 1, type: 'heartbeat', request_id: 0, session_id: this.sessionId, payload: {} }); } catch (_) { this.disconnect('DISCONNECTED'); return; } this.heartbeatTimer = this.setTimer(() => this.startHeartbeat(), 2000); }, 2000); }
+  assertSession(epoch = this.sessionEpoch) {
+    if (this.state !== 'NEGOTIATED_SESSION' || epoch !== this.sessionEpoch) throw error('NOT_NEGOTIATED');
+    if (this.now() - Math.min(this.lastSend, this.lastInput) >= SESSION_SEND_DEADLINE_MS) {
+      this.recoverSession('SESSION_EXPIRED');
+      throw error('SESSION_EXPIRED');
+    }
+  }
+  async sendRaw(object) {
+    if (this.state === 'NEGOTIATING' && object.type === 'hello') return this.write(encodeFrame(object));
+    this.assertSession();
+    const epoch = this.sessionEpoch;
+    return this.write(encodeFrame(object), () => {
+      this.assertSession(epoch);
+      if (this.sessionClosing && object.type !== 'close') throw error('CLOSED');
+      if (object.type === 'request' && this.pending?.id !== object.request_id) throw error('REQUEST_CANCELLED');
+      this.lastSend = this.now(); this.armDeadline();
+    });
+  }
+  async sendDiagnosticBytes(bytes) {
+    this.assertSession(); const epoch = this.sessionEpoch;
+    return this.write(bytes, () => { this.assertSession(epoch); if (this.sessionClosing) throw error('CLOSED'); this.lastSend = this.now(); this.armDeadline(); });
+  }
+  armDeadline() {
+    if (this.deadlineTimer) this.clearTimer(this.deadlineTimer);
+    const epoch = this.sessionEpoch;
+    this.deadlineTimer = this.setTimer(() => {
+      if (this.state !== 'NEGOTIATED_SESSION' || epoch !== this.sessionEpoch) return;
+      if (this.now() - Math.min(this.lastSend, this.lastInput) >= SESSION_SEND_DEADLINE_MS) this.recoverSession('SESSION_EXPIRED');
+      else this.armDeadline();
+    }, Math.max(0, SESSION_SEND_DEADLINE_MS - (this.now() - Math.min(this.lastSend, this.lastInput))));
+  }
+  startHeartbeat() {
+    if (this.heartbeatTimer) this.clearTimer(this.heartbeatTimer);
+    this.heartbeatEnabled = true;
+    const epoch = this.sessionEpoch;
+    const tick = async () => {
+      this.heartbeatTimer = null;
+      if (!this.heartbeatEnabled || this.state !== 'NEGOTIATED_SESSION' || epoch !== this.sessionEpoch) return;
+      try { await this.sendRaw({ v: 1, type: 'heartbeat', request_id: 0, session_id: this.sessionId, payload: {} }); }
+      catch (_) { if (this.state === 'NEGOTIATED_SESSION' && epoch === this.sessionEpoch) this.recoverSession('DISCONNECTED'); return; }
+      if (this.heartbeatEnabled && this.state === 'NEGOTIATED_SESSION' && epoch === this.sessionEpoch) this.heartbeatTimer = this.setTimer(tick, 2000);
+    };
+    this.heartbeatTimer = this.setTimer(tick, 2000);
+  }
+  suspendHeartbeat() {
+    this.heartbeatEnabled = false;
+    if (this.heartbeatTimer) this.clearTimer(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+  }
   handleFrame(object) {
-    this.lastInput = this.now(); if (object.session_id && object.session_id !== this.sessionId) return;
+    if (object.session_id !== this.sessionId) return;
+    this.lastInput = this.now(); this.armDeadline();
     if (object.type === 'heartbeat_ack') return;
     if (object.type === 'close_ack') { this.closingAcknowledged = true; this.closeWaiter?.resolve(object); this.closeWaiter = null; return; }
-    if (object.type === 'response' && this.pending && object.request_id === this.pending.id) { const pending = this.pending; this.pending = null; if (object.payload?.ok) pending.resolve(object.payload.result); else pending.reject(Object.assign(error(object.payload?.error?.code || 'ERROR'), { detail: object.payload?.error })); }
-    else if (object.type === 'event') this.emit('event', object);
+    if (object.type === 'response' && this.pending && object.request_id === this.pending.id) {
+      const pending = this.pending; this.pending = null; this.clearTimer(pending.timer);
+      if (object.payload?.ok) pending.resolve(object.payload.result); else pending.reject(Object.assign(error(object.payload?.error?.code || 'ERROR'), { detail: object.payload?.error }));
+    } else if (object.type === 'event') this.emit('event', object);
   }
   async readChunk(timeout) {
     if (!this.reader) this.reader = this.serial.readable.getReader();
@@ -107,7 +169,7 @@ export class DongleUsbTransport {
     return [...result.value];
   }
   startRawMonitor() {
-    this.rawMonitoring = true;
+    this.rawWanted = true; this.rawMonitoring = true;
     if (this.state !== 'RAW_CONSOLE' || this.rawTask) return;
     this.rawTask = (async () => {
       try {
@@ -119,10 +181,11 @@ export class DongleUsbTransport {
       } catch (cause) { if (this.rawMonitoring && this.state === 'RAW_CONSOLE') this.emit('raw-error', cause); }
     })().finally(() => { this.rawTask = null; });
   }
-  async stopRawMonitor() {
+  async pauseRawMonitor() {
     this.rawMonitoring = false;
     if (this.rawTask) await this.rawTask;
   }
+  async stopRawMonitor() { this.rawWanted = false; await this.pauseRawMonitor(); }
 
   takeLine() {
     for (let i = 1; i < this.readBuffer.length; i += 1) {
@@ -157,33 +220,90 @@ export class DongleUsbTransport {
     throw error('MANAGEMENT_UNAVAILABLE');
   }
   async readFrame(timeout) { const start = this.now(); const bytes = this.readBuffer.splice(0); const finish = () => { const end = bytes.indexOf(0); if (end < 0) return null; this.readBuffer.push(...bytes.slice(end + 1)); return decodeFrame(new Uint8Array(bytes.slice(0, end + 1))); }; while (this.now() - start < timeout) { const existing = finish(); if (existing) return existing; const chunk = await this.readChunk(Math.min(20, timeout - (this.now() - start))); if (!chunk) continue; bytes.push(...chunk); const frame = finish(); if (frame) return frame; } throw error('NEGOTIATION_TIMEOUT'); }
-  async startReader() { if (this.reading) return; this.reading = true; const process = (byte) => { this.readBuffer.push(byte); if (byte !== 0) return; const frame = new Uint8Array(this.readBuffer); this.readBuffer = []; try { this.handleFrame(decodeFrame(frame).object); } catch (e) { this.emit('malformed', e); } }; try { const initial = this.readBuffer.splice(0); for (const byte of initial) process(byte); while (this.state === 'NEGOTIATED_SESSION' && !this.closingAcknowledged) { const chunk = await this.readChunk(1000); if (!chunk) continue; for (const byte of chunk) { if (this.closingAcknowledged) this.readBuffer.push(byte); else process(byte); } } } catch (e) { if (this.state === 'NEGOTIATED_SESSION') this.disconnect(e.code || 'DISCONNECTED'); } finally { this.reading = false; } }
-  restoreRaw(reason = 'DISCONNECTED') {
-    if (this.pending) { this.pending.reject(error(reason)); this.pending = null; }
-    for (const timer of this.timers) this.clearTimer(timer); this.timers.clear();
-    if (this.heartbeatTimer) this.clearTimer(this.heartbeatTimer); this.heartbeatTimer = null;
-    this.state = 'RAW_CONSOLE'; this.sessionId = null; this.emit('state', this.state);
+  async startReader() {
+    if (this.reading) return;
+    this.reading = true;
+    const process = (byte) => {
+      this.readBuffer.push(byte);
+      if (byte !== 0) return;
+      const frame = new Uint8Array(this.readBuffer); this.readBuffer = [];
+      try { this.handleFrame(decodeFrame(frame).object); } catch (e) { this.emit('malformed', e); }
+    };
+    try {
+      const initial = this.readBuffer.splice(0); for (const byte of initial) process(byte);
+      while (this.state === 'NEGOTIATED_SESSION' && !this.closingAcknowledged) {
+        const chunk = await this.readChunk(20); if (!chunk) continue;
+        for (const byte of chunk) {
+          if (this.state !== 'NEGOTIATED_SESSION' || this.closingAcknowledged) this.readBuffer.push(byte);
+          else process(byte);
+        }
+      }
+    } catch (e) { if (this.state === 'NEGOTIATED_SESSION') this.recoverSession(e.code || 'DISCONNECTED'); }
+    finally { this.reading = false; }
   }
-  async disconnect(reason = 'DISCONNECTED') {
-    if (!this.cleanupPromise) {
-      await this.stopRawMonitor();
-      this.restoreRaw(reason);
-      this.cleanupPromise = (async () => {
-        const reader = this.reader; this.reader = null; this.readGeneration += 1;
-        if (reader) { try { if (this.pendingRead) { if (reader.cancel) await reader.cancel(); await this.pendingRead.catch(() => {}); } } finally { this.pendingRead = null; reader.releaseLock(); } }
-        if (this.sessionTask) await this.sessionTask; this.sessionTask = null;
-        await this.writeTail.catch(() => {});
-      })().finally(() => { this.cleanupPromise = null; });
-    }
+  invalidateSession(reason) {
+    this.sessionEpoch += 1; this.sessionClosing = false;
+    if (this.pending) { const pending = this.pending; this.pending = null; this.clearTimer(pending.timer); pending.reject(error(reason)); }
+    this.suspendHeartbeat();
+    if (this.deadlineTimer) this.clearTimer(this.deadlineTimer); this.deadlineTimer = null;
+    this.sessionId = null;
+    this.closeWaiter?.resolve(null); this.closeWaiter = null;
+  }
+  recoverSession(reason, delay = Math.max(0, SESSION_RECOVERY_MS - (this.now() - this.lastSend))) {
+    if (this.cleanupPromise) return this.cleanupPromise;
+    this.state = 'RECOVERING'; this.invalidateSession(reason); this.emit('session-end', reason); this.emit('state', this.state);
+    this.cleanupPromise = (async () => {
+      if (this.sessionTask) await this.sessionTask;
+      this.sessionTask = null;
+      if (delay > 0) await new Promise((resolve) => this.setTimer(resolve, delay));
+      this.state = 'RAW_CONSOLE'; this.closingAcknowledged = false;
+      this.emit('state', this.state);
+      if (this.rawWanted) this.startRawMonitor();
+    })().finally(() => { this.cleanupPromise = null; });
     return this.cleanupPromise;
   }
-  async close() {
-    if (this.state !== 'NEGOTIATED_SESSION') return;
-    try {
-      this.closingAcknowledged = false;
-      const acknowledgement = new Promise((resolve) => { this.closeWaiter = { resolve }; });
-      await this.sendRaw({ v: 1, type: 'close', request_id: 0, session_id: this.sessionId, payload: {} });
-      await Promise.race([acknowledgement, sleep(500)]);
-    } finally { this.closeWaiter = null; await this.disconnect('CLOSED'); this.closingAcknowledged = false; }
+  disconnect(reason = 'DISCONNECTED') {
+    if (this.disconnectPromise) return this.disconnectPromise;
+    this.disconnectPromise = this.performDisconnect(reason).finally(() => { this.disconnectPromise = null; });
+    return this.disconnectPromise;
+  }
+  async performDisconnect(reason) {
+    if (this.cleanupPromise) await this.cleanupPromise;
+    this.rawWanted = false;
+    this.state = 'RECOVERING'; this.invalidateSession(reason);
+    await this.pauseRawMonitor();
+    // Snapshot the promise before cancel: the reader loop may clear the field.
+    const reader = this.reader; const pendingRead = this.pendingRead;
+    if (reader && pendingRead && reader.cancel) await reader.cancel();
+    if (pendingRead) await pendingRead.catch(() => {});
+    if (this.sessionTask) await this.sessionTask;
+    this.sessionTask = null; this.pendingRead = null;
+    if (reader) { reader.releaseLock(); if (this.reader === reader) this.reader = null; }
+    await this.writeTail.catch(() => {});
+    this.state = 'RAW_CONSOLE'; this.emit('state', this.state);
+  }
+  close() {
+    if (this.closePromise) return this.closePromise;
+    if (this.state !== 'NEGOTIATED_SESSION') return this.cleanupPromise || Promise.resolve();
+    const epoch = this.sessionEpoch;
+    this.closePromise = (async () => {
+      try {
+        this.assertSession(epoch);
+        this.sessionClosing = true; this.suspendHeartbeat();
+        if (this.pending) { const pending = this.pending; this.pending = null; this.clearTimer(pending.timer); pending.reject(error('CLOSED')); }
+        this.closingAcknowledged = false;
+        const acknowledgement = new Promise((resolve) => { this.closeWaiter = { resolve }; });
+        await this.sendRaw({ v: 1, type: 'close', request_id: 0, session_id: this.sessionId, payload: {} });
+        await Promise.race([acknowledgement, sleep(500)]);
+      } catch (cause) {
+        if (cause.code !== 'SESSION_EXPIRED' && cause.code !== 'NOT_NEGOTIATED') throw cause;
+      } finally {
+        this.closeWaiter = null;
+        if (this.state === 'NEGOTIATED_SESSION' && epoch === this.sessionEpoch) {
+          await this.recoverSession('CLOSED', this.closingAcknowledged ? 0 : undefined);
+        } else if (this.cleanupPromise) await this.cleanupPromise;
+      }
+    })().finally(() => { this.closePromise = null; });
+    return this.closePromise;
   }
 }

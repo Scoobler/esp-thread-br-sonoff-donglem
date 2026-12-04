@@ -11,7 +11,7 @@ class FakeSerial {
   }
   read() { if (this.queue.length) return Promise.resolve({ value: this.queue.shift(), done: false }); return new Promise((resolve) => this.waiters.push(resolve)); }
   push(bytes) { const value = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(bytes); const waiter = this.waiters.shift(); if (waiter) waiter({ value, done: false }); else this.queue.push(value); }
-  write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text === 'dongle usb-management\r\n') { if (this.rawBeforeReady) this.push(`${this.rawBeforeReady}\r\n`); if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; this.push(encodeFrame(frame.type === 'close' ? { v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} } : { v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
+  write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text === 'dongle usb-management\r\n') { if (this.rawBeforeReady) this.push(`${this.rawBeforeReady}\r\n`); if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; if (frame.type === 'close') this.push(encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} })); else if (frame.type === 'hello') this.push(encodeFrame({ v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
 }
 
 test('console activation waits for exact READY before negotiation and binary HELLO', async () => {
@@ -72,8 +72,8 @@ test('simulated serial correlates responses and rejects stale sessions', async (
 
 test('disconnect rejects an outstanding request without replay', async () => {
   const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
-  await transport.negotiate('0123456789abcdef0123456789abcdef'); const pending = transport.request('device.get_info'); transport.disconnect('DISCONNECTED');
-  await assert.rejects(pending, (e) => e.code === 'DISCONNECTED'); assert.equal(serial.writes.filter((x) => x.at(-1) === 0).length, 2);
+  await transport.negotiate('0123456789abcdef0123456789abcdef'); const pending = transport.request('device.get_info'); const cleanup = transport.disconnect('DISCONNECTED');
+  await assert.rejects(pending, (e) => e.code === 'DISCONNECTED'); await cleanup; assert.equal(serial.writes.filter((x) => x.at(-1) === 0).length, 1);
 });
 
 test('request timeout consumes its ID and late completion cannot satisfy the next request', async () => {
@@ -88,11 +88,63 @@ test('request timeout consumes its ID and late completion cannot satisfy the nex
   assert.deepEqual(await second, { current: true }); transport.disconnect();
 });
 
-test('heartbeat expires independently of request admission', async () => {
-  const serial = new FakeSerial(); let now = 0; const timers = [];
-  const transport = new DongleUsbTransport(serial, { now: () => now, setTimer: (fn, ms) => { const item = { fn, ms }; timers.push(item); return item; }, clearTimer: () => {} });
-  await transport.negotiate('0123456789abcdef0123456789abcdef'); assert.ok(timers.some((timer) => timer.ms === 2000));
-  now = 6001; await timers.find((timer) => timer.ms === 2000).fn(); assert.equal(transport.state, 'RAW_CONSOLE');
+test('suspending heartbeat retains expiry detection and recovers raw output before renegotiation', async () => {
+  let now = 10000; const serial = new FakeSerial(); const raw = []; const states = [];
+  const transport = new DongleUsbTransport(serial, { now: () => now });
+  transport.on('raw', (text) => raw.push(text)); transport.on('state', (state) => states.push(state));
+  transport.startRawMonitor(); await transport.activate('0123456789abcdef0123456789abcdef');
+  transport.suspendHeartbeat();
+  const pending = transport.request('device.get_info', {}, 30000);
+  await new Promise((resolve) => setImmediate(resolve));
+  const beforeExpiry = serial.writes.length;
+  now += 7001;
+  transport.deadlineTimer._onTimeout();
+  await assert.rejects(pending, (e) => e.code === 'SESSION_EXPIRED');
+  assert.equal(transport.state, 'RECOVERING');
+  await assert.rejects(transport.request('device.get_info'), (e) => e.code === 'NOT_NEGOTIATED');
+  const closes = [transport.close(), transport.close()];
+  setTimeout(() => serial.push('delayed worker output\r\n'), 5);
+  await Promise.all(closes);
+  assert.equal(transport.state, 'RAW_CONSOLE');
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.match(raw.join(''), /delayed worker output/);
+  assert.equal(serial.writes.length, beforeExpiry, 'no RPC or CLOSE bytes after expiry');
+  await transport.activate('fedcba9876543210fedcba9876543210');
+  assert.equal(transport.state, 'NEGOTIATED_SESSION');
+  assert.ok(states.includes('RECOVERING')); assert.ok(states.includes('RAW_CONSOLE'));
+  await transport.close(); await transport.disconnect();
+});
+
+test('expired queued session writes never reach the serial port', async () => {
+  let now = 10000; const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial, { now: () => now });
+  await transport.activate('0123456789abcdef0123456789abcdef'); transport.suspendHeartbeat();
+  let release; transport.writeTail = new Promise((resolve) => { release = resolve; });
+  const pending = transport.request('device.get_info', {}, 30000); const count = serial.writes.length;
+  now += 7001; transport.deadlineTimer._onTimeout();
+  await assert.rejects(pending, (e) => e.code === 'SESSION_EXPIRED');
+  release(); await transport.writeTail; await transport.close();
+  assert.equal(serial.writes.length, count); await transport.disconnect();
+});
+
+test('recovery holds activation until the device idle window has elapsed', async () => {
+  let now = 10000; const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial, { now: () => now });
+  await transport.activate('0123456789abcdef0123456789abcdef'); transport.suspendHeartbeat();
+  now += 5500; transport.deadlineTimer._onTimeout();
+  assert.equal(transport.state, 'RECOVERING');
+  await assert.rejects(transport.activate('fedcba9876543210fedcba9876543210'), (e) => e.code === 'BUSY');
+  await transport.close(); assert.equal(transport.state, 'RAW_CONSOLE');
+  await transport.disconnect();
+});
+
+test('a request that times out while queued is not transmitted later', async () => {
+  const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
+  await transport.activate('0123456789abcdef0123456789abcdef'); transport.suspendHeartbeat();
+  let release; transport.writeTail = new Promise((resolve) => { release = resolve; });
+  const count = serial.writes.length;
+  await assert.rejects(transport.request('device.get_info', {}, 10), (e) => e.code === 'TIMEOUT');
+  release(); await transport.writeTail; assert.equal(serial.writes.length, count);
+  await Promise.all([transport.disconnect(), transport.disconnect()]);
+  assert.equal(serial.readerLocked, false);
 });
 
 test('default native timer bindings preserve the required global receiver', async () => {

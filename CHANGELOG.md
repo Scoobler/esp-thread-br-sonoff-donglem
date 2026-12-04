@@ -9,6 +9,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Recover browser USB management after a session deadline even if heartbeat
+  transmission is suspended; reject stale queued operations and restore raw
+  monitoring before a new session. Physical validation is still required.
+
 - Share one browser serial reader between raw monitoring and USB management,
   preserving trailing console output across repeated sessions. Simulated
   regression tests passed; hardware validation remains outstanding.
