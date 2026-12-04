@@ -9,6 +9,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Synchronize browser USB management with the console prompt after a session,
+  answering fragmented cursor-position queries before reactivation. Physical
+  validation of this browser change is pending.
+
 - Strengthen the private fault-hold NVS preflight to validate structured page
   and entry state and recognize independently verified unused namespaces.
 

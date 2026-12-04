@@ -155,7 +155,7 @@ test('suspending heartbeat retains expiry detection and recovers raw output befo
   assert.equal(transport.state, 'RECOVERING');
   await assert.rejects(transport.request('device.get_info'), (e) => e.code === 'NOT_NEGOTIATED');
   const closes = [transport.close(), transport.close()];
-  setTimeout(() => serial.push('delayed worker output\r\n'), 5);
+  setTimeout(() => serial.push('delayed worker output\r\n> '), 5);
   await Promise.all(closes);
   assert.equal(transport.state, 'RAW_CONSOLE');
   await new Promise((resolve) => setTimeout(resolve, 35));
@@ -223,7 +223,7 @@ test('raw monitoring shares the reader across repeated activation, RPC and CLOSE
     assert.deepEqual(await response, { cycle: i });
     // Simulate CLOSE ACK and trailing worker output in a single serial read.
     const write = serial.write.bind(serial);
-    serial.write = (bytes) => { let frame; try { frame = decodeFrame(bytes).object; } catch {} if (frame?.type !== 'close') return write(bytes); serial.writes.push(new Uint8Array(bytes)); const ack = encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} }); const tail = new TextEncoder().encode('worker stopped\r\n'); serial.push(Uint8Array.from([...ack, ...tail])); return Promise.resolve(); };
+    serial.write = (bytes) => { let frame; try { frame = decodeFrame(bytes).object; } catch {} if (frame?.type !== 'close') return write(bytes); serial.writes.push(new Uint8Array(bytes)); const ack = encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} }); const tail = new TextEncoder().encode('worker stopped\r\n> '); serial.push(Uint8Array.from([...ack, ...tail])); return Promise.resolve(); };
     await transport.close(); serial.write = write;
     transport.startRawMonitor();
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -231,4 +231,97 @@ test('raw monitoring shares the reader across repeated activation, RPC and CLOSE
   assert.match(raw.join(''), /startup/);
   assert.equal(raw.join('').split('worker stopped').length - 1, 3);
   await transport.disconnect(); assert.equal(serial.readerLocked, false); assert.equal(serial.waiters.length, 0);
+});
+
+class CursorConsoleSerial extends FakeSerial {
+  constructor(ansi) { super(); this.ansi = ansi; this.queryCount = 0; this.readyForCommand = true; this.events = []; }
+  write(bytes) {
+    const text = new TextDecoder().decode(bytes);
+    if (text === '\x1b[1;80R') {
+      this.events.push('reply'); this.queryCount += 1;
+      if (this.queryCount % 2 === 1) {
+        this.push('\x1b[999C\0\x1b['); setTimeout(() => this.push('6n\0'), 5);
+      } else { this.push('> '); this.readyForCommand = true; }
+      return Promise.resolve();
+    }
+    if (text === 'dongle usb-management\r\n') {
+      assert.equal(this.readyForCommand, true, 'command was sent before console handover');
+      this.events.push('command'); this.readyForCommand = false;
+    }
+    let frame; try { frame = decodeFrame(bytes).object; } catch {}
+    if (frame?.type === 'close') {
+      this.writes.push(new Uint8Array(bytes));
+      this.push(encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} }));
+      setTimeout(() => {
+        this.push('worker stopped\r\n');
+        if (this.ansi) { this.push('\x1b['); setTimeout(() => this.push('6n\0'), 5); }
+        else { this.readyForCommand = true; this.push('> '); }
+      }, 20);
+      return Promise.resolve();
+    }
+    return super.write(bytes);
+  }
+}
+
+for (const monitoring of [true, false]) {
+  test(`fragmented cursor queries are answered before repeated activation (raw monitor ${monitoring})`, async () => {
+    const serial = new CursorConsoleSerial(true); const transport = new DongleUsbTransport(serial); const raw = [];
+    transport.on('raw', (text) => raw.push(text));
+    if (monitoring) transport.startRawMonitor();
+    for (let i = 0; i < 3; i += 1) {
+      await transport.activate('0123456789abcdef0123456789abcdef');
+      const rpc = transport.request('device.get_info');
+      await new Promise((resolve) => setImmediate(resolve));
+      const requests = serial.writes.filter((b) => b.at(-1) === 0).map((b) => { try { return decodeFrame(b).object; } catch { return null; } }).filter((o) => o?.type === 'request');
+      serial.push(encodeFrame({ v: 1, type: 'response', session_id: transport.sessionId, request_id: requests.at(-1).request_id, payload: { ok: true, result: { cycle: i } } }));
+      assert.deepEqual(await rpc, { cycle: i }); await transport.close();
+    }
+    await transport.activate('fedcba9876543210fedcba9876543210');
+    assert.deepEqual(serial.events, ['command', 'reply', 'reply', 'command', 'reply', 'reply', 'command', 'reply', 'reply', 'command']);
+    assert.match(raw.join(''), /worker stopped/); await transport.disconnect(); assert.equal(serial.readerLocked, false);
+  });
+}
+
+test('plain console prompt supports repeated activation without cursor responses', async () => {
+  const serial = new CursorConsoleSerial(false); const transport = new DongleUsbTransport(serial);
+  await transport.activate('0123456789abcdef0123456789abcdef'); await transport.close();
+  await transport.activate('fedcba9876543210fedcba9876543210');
+  assert.deepEqual(serial.events, ['command', 'command']); await transport.disconnect();
+});
+
+test('missing console prompt times out without transmitting a management command', async () => {
+  const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
+  await transport.activate('0123456789abcdef0123456789abcdef'); await transport.close();
+  const count = serial.writes.length;
+  await assert.rejects(transport.activate('fedcba9876543210fedcba9876543210'), (e) => e.code === 'CONSOLE_SYNC_TIMEOUT');
+  assert.equal(serial.writes.length, count); assert.equal(transport.state, 'RAW_CONSOLE');
+  serial.push('\r\n> '); await transport.activate('fedcba9876543210fedcba9876543210'); await transport.disconnect();
+});
+
+test('raw monitoring answers queries even before activation is requested', async () => {
+  const serial = new CursorConsoleSerial(true); const transport = new DongleUsbTransport(serial);
+  transport.startRawMonitor(); await transport.activate('0123456789abcdef0123456789abcdef'); await transport.close();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(serial.events, ['command', 'reply', 'reply']);
+  await transport.activate('fedcba9876543210fedcba9876543210');
+  assert.deepEqual(serial.events, ['command', 'reply', 'reply', 'command']); await transport.disconnect();
+});
+
+test('cursor-query bytes inside a management frame never trigger terminal replies', async () => {
+  const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial); const events = [];
+  transport.on('event', (item) => events.push(item));
+  await transport.activate('0123456789abcdef0123456789abcdef');
+  serial.push(encodeFrame({ v: 1, type: 'event', session_id: transport.sessionId, payload: { text: '\x1b[6n' } }));
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(events.length, 1);
+  assert.equal(serial.writes.some((bytes) => new TextDecoder().decode(bytes) === '\x1b[1;80R'), false);
+  await transport.disconnect();
+});
+
+test('initial fragmented query cannot be mistaken for an idle plain console', async () => {
+  const serial = new CursorConsoleSerial(true); const transport = new DongleUsbTransport(serial);
+  serial.readyForCommand = false; serial.push('\x1b[');
+  setTimeout(() => serial.push('6n\0'), 200);
+  await transport.activate('0123456789abcdef0123456789abcdef');
+  assert.deepEqual(serial.events, ['reply', 'reply', 'command']); await transport.disconnect();
 });

@@ -5,6 +5,10 @@ const error = (code) => Object.assign(new Error(code), { code });
 const WRITE_BUDGET_MS = 1000;
 const MANAGEMENT_COMMAND = 'dongle usb-management\r\n';
 const MANAGEMENT_READY = 'DMUSB/1 READY\r\n';
+const CONSOLE_CURSOR_QUERY = '\x1b[6n';
+const CONSOLE_CURSOR_REPLY = new TextEncoder().encode('\x1b[1;80R');
+const CONSOLE_SYNC_TIMEOUT_MS = 2500;
+const INITIAL_CONSOLE_LISTEN_MS = 150;
 // Stop sending before the firmware's six-second idle timeout.
 const SESSION_SEND_DEADLINE_MS = 5500;
 const SESSION_RECOVERY_MS = 7000;
@@ -34,6 +38,7 @@ export class DongleUsbTransport {
     this.lastInput = 0; this.readBuffer = []; this.reader = null; this.reading = false; this.listeners = new Map();
     this.writeTail = Promise.resolve(); this.cleanupPromise = null;
     this.closeWaiter = null; this.pendingRead = null; this.rawMonitoring = false; this.rawWanted = false; this.rawTask = null; this.sessionTask = null;
+    this.consoleTail = ''; this.consoleReady = false; this.consoleQuerySeen = false; this.consoleHandover = false; this.consoleSyncing = false;
     this.sessionEpoch = 0; this.sessionClosing = false; this.disconnectPromise = null; this.lastSend = 0; this.deadlineTimer = null; this.heartbeatEnabled = false; this.closePromise = null;
   }
   on(event, callback) { if (!this.listeners.has(event)) this.listeners.set(event, new Set()); this.listeners.get(event).add(callback); return () => this.listeners.get(event)?.delete(callback); }
@@ -80,10 +85,15 @@ export class DongleUsbTransport {
     }
   }
   async activate(nonce) {
-    if (this.state !== 'RAW_CONSOLE') throw error('BUSY');
+    if (this.state !== 'RAW_CONSOLE' || this.consoleSyncing) throw error('BUSY');
+    this.consoleSyncing = true;
     await this.pauseRawMonitor();
     this.emit('stage', 'console-command-start');
     try {
+      this.emit('stage', 'console-sync-start');
+      await this.synchronizeConsole();
+      this.emit('stage', 'console-sync-complete');
+      this.consoleReady = false; this.consoleQuerySeen = false; this.consoleTail = '';
       await this.write(new TextEncoder().encode(MANAGEMENT_COMMAND));
       this.emit('stage', 'console-command-written');
       const ready = await this.readReady(2000);
@@ -92,9 +102,10 @@ export class DongleUsbTransport {
       return await this.negotiate(nonce);
     } catch (cause) {
       this.emit('stage', 'console-command-failed');
-      await this.disconnect(cause.code || 'MANAGEMENT_UNAVAILABLE');
+      if (cause.code !== 'CONSOLE_SYNC_TIMEOUT') await this.disconnect(cause.code || 'MANAGEMENT_UNAVAILABLE');
+      else if (this.rawWanted) this.startRawMonitor();
       throw cause;
-    }
+    } finally { this.consoleSyncing = false; }
   }
   async request(operation, payload = {}, timeout = 2000) {
     this.assertSession();
@@ -192,12 +203,40 @@ export class DongleUsbTransport {
     this.rawTask = (async () => {
       try {
         while (this.rawMonitoring && this.state === 'RAW_CONSOLE') {
-          if (this.readBuffer.length) this.emit('raw', new TextDecoder().decode(new Uint8Array(this.readBuffer.splice(0))));
+          if (this.readBuffer.length) await this.consumeConsoleBytes(this.readBuffer.splice(0));
           const chunk = await this.readChunk(20);
           if (chunk) this.readBuffer.push(...chunk);
         }
       } catch (cause) { if (this.rawMonitoring && this.state === 'RAW_CONSOLE') this.emit('raw-error', cause); }
     })().finally(() => { this.rawTask = null; });
+  }
+  async consumeConsoleBytes(bytes) {
+    // Observe only raw-console bytes. Do not interpret management frames as ANSI.
+    for (const byte of bytes) {
+      this.consoleTail = (this.consoleTail + String.fromCharCode(byte)).slice(-32);
+      if (this.consoleTail.endsWith(CONSOLE_CURSOR_QUERY)) {
+        this.consoleQuerySeen = true; this.consoleReady = false;
+        await this.write(CONSOLE_CURSOR_REPLY, () => {
+          if (this.state !== 'RAW_CONSOLE') throw error('NOT_RAW_CONSOLE');
+        });
+      }
+      if (/(?:^|[\r\n\0])> $/.test(this.consoleTail)) this.consoleReady = true;
+    }
+    this.emit('raw', new TextDecoder().decode(new Uint8Array(bytes)));
+  }
+  async synchronizeConsole() {
+    const clock = () => globalThis.performance?.now() ?? Date.now();
+    const start = clock();
+    while (true) {
+      if (this.readBuffer.length) await this.consumeConsoleBytes(this.readBuffer.splice(0));
+      if (this.consoleReady) { this.consoleHandover = false; return; }
+      const elapsed = clock() - start;
+      const partialQuery = [1, 2, 3].some((length) => this.consoleTail.endsWith(CONSOLE_CURSOR_QUERY.slice(0, length)));
+      if (!this.consoleHandover && !this.consoleQuerySeen && !partialQuery && elapsed >= INITIAL_CONSOLE_LISTEN_MS) return;
+      if (elapsed >= CONSOLE_SYNC_TIMEOUT_MS) throw error('CONSOLE_SYNC_TIMEOUT');
+      const chunk = await this.readChunk(Math.min(20, CONSOLE_SYNC_TIMEOUT_MS - elapsed));
+      if (chunk) this.readBuffer.push(...chunk);
+    }
   }
   async pauseRawMonitor() {
     this.rawMonitoring = false;
@@ -269,7 +308,7 @@ export class DongleUsbTransport {
   }
   recoverSession(reason, delay = Math.max(0, SESSION_RECOVERY_MS - (this.now() - this.lastSend))) {
     if (this.cleanupPromise) return this.cleanupPromise;
-    this.state = 'RECOVERING'; this.invalidateSession(reason); this.emit('session-end', reason); this.emit('state', this.state);
+    this.state = 'RECOVERING'; this.consoleHandover = true; this.consoleReady = false; this.consoleQuerySeen = false; this.consoleTail = ''; this.invalidateSession(reason); this.emit('session-end', reason); this.emit('state', this.state);
     this.cleanupPromise = (async () => {
       if (this.sessionTask) await this.sessionTask;
       this.sessionTask = null;
