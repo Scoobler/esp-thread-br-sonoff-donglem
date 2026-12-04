@@ -169,3 +169,11 @@ Check GitHub Actions and the actual release assets/Pages outcome; do not claim
 success from a tag push alone or casually replace a failed tag. Use the
 existing versioned asset conventions and accurate release notes. Update README
 latest-version/download links, CHANGELOG and upstream baseline when applicable.
+
+## Local development environment
+
+For private development, consult `.local/DEVELOPMENT_ENVIRONMENT.md`
+when present. Discover and initialize the existing toolchains before
+concluding that dependencies are unavailable. Maintain this reference
+when verified toolchain paths or initialization procedures change.
+It is an operational reference, not an additional approval gate.
