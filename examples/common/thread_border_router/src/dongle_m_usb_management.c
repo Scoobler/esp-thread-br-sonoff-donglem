@@ -4,11 +4,9 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "cJSON.h"
 #include "driver/uart.h"
-#include "driver/uart_vfs.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_log_write.h"
@@ -35,7 +33,8 @@
 #define USB_LINE_MAX 80
 #define USB_LOG_RECORD_MAX 512
 #define USB_LOG_RECORDS 6
-#define USB_CONTROL_WRITE_BUDGET_MS 200
+#define USB_TASK_STACK_BYTES 8192
+#define USB_TASK_PRIORITY 5
 #define USB_RESIDUAL_DRAIN_MS 20
 #define USB_RESIDUAL_DRAIN_MAX DONGLE_USB_WIRE_MAX
 
@@ -51,18 +50,31 @@ static log_queue_t s_logs = {.mux = portMUX_INITIALIZER_UNLOCKED};
 static vprintf_like_t s_previous_vprintf;
 static bool s_output_active;
 static bool s_session_active;
-static SemaphoreHandle_t s_output_mutex;
+static unsigned s_console_writers;
+/* Only the management task accesses these bounded session buffers. */
+static uint8_t s_input[128];
+static uint8_t s_frame[DONGLE_USB_WIRE_MAX];
+static uint8_t s_json[DONGLE_USB_DECODED_MAX + 1];
+static uint8_t s_wire[DONGLE_USB_WIRE_MAX];
+static char s_print[DONGLE_USB_JSON_MAX + 1];
+static char s_record[USB_LOG_RECORD_MAX];
+static portMUX_TYPE s_command_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_command_running;
+static SemaphoreHandle_t s_done;
+static esp_err_t s_result;
+static const char *s_stage;
+static unsigned s_tx_count, s_tx_errors;
+static UBaseType_t s_stack_low_water;
 
 static esp_err_t write_bytes(const uint8_t *data, size_t length)
 {
-    if (s_output_mutex == NULL || xSemaphoreTake(s_output_mutex, pdMS_TO_TICKS(USB_CONTROL_WRITE_BUDGET_MS)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
+    int written = uart_write_bytes(USB_UART, data, length);
+    s_tx_count++;
+    if (written < 0 || (size_t)written != length) {
+        s_tx_errors++;
+        return ESP_FAIL;
     }
-    /* Use the UART VFS path so its public TX lock serializes management
-     * frames with console/stdout output while this command owns the session. */
-    ssize_t written = write(STDOUT_FILENO, data, length);
-    xSemaphoreGive(s_output_mutex);
-    return written == (ssize_t)length ? ESP_OK : ESP_FAIL;
+    return ESP_OK;
 }
 
 static int usb_vprintf(const char *format, va_list args)
@@ -74,10 +86,6 @@ static int usb_vprintf(const char *format, va_list args)
     va_end(copy);
     if (length < 0) return length;
     size_t stored = (size_t)length < sizeof(record) - 1 ? (size_t)length : sizeof(record) - 1;
-    if (!s_output_active) {
-        if (s_previous_vprintf) return s_previous_vprintf(format, args);
-        return length;
-    }
     taskENTER_CRITICAL(&s_logs.mux);
     if (s_logs.count == USB_LOG_RECORDS) {
         s_logs.head = (s_logs.head + 1) % USB_LOG_RECORDS;
@@ -89,6 +97,24 @@ static int usb_vprintf(const char *format, va_list args)
     s_logs.count++;
     taskEXIT_CRITICAL(&s_logs.mux);
     return length;
+}
+
+/* The ESP-IDF OpenThread CLI uses vprintf from its worker, independently of
+ * the console task and ESP log hook. Intercept direct vprintf references so
+ * asynchronous CLI output cannot split a management frame. */
+int __real_vprintf(const char *format, va_list args);
+int __wrap_vprintf(const char *format, va_list args)
+{
+    taskENTER_CRITICAL(&s_logs.mux);
+    bool active = s_output_active;
+    if (!active) s_console_writers++;
+    taskEXIT_CRITICAL(&s_logs.mux);
+    if (active) return usb_vprintf(format, args);
+    int result = __real_vprintf(format, args);
+    taskENTER_CRITICAL(&s_logs.mux);
+    s_console_writers--;
+    taskEXIT_CRITICAL(&s_logs.mux);
+    return result;
 }
 
 static bool pop_log(char *record, size_t *length)
@@ -136,27 +162,40 @@ static esp_err_t write_text(const char *text)
 
 static esp_err_t send_json(const cJSON *object)
 {
-    char *text = cJSON_PrintUnformatted(object);
-    if (!text) return ESP_ERR_NO_MEM;
-    uint8_t wire[DONGLE_USB_WIRE_MAX];
+    if (!cJSON_PrintPreallocated((cJSON *)object, s_print, sizeof(s_print), false)) return ESP_ERR_INVALID_SIZE;
     size_t wire_length = 0;
-    dongle_usb_codec_error_t codec = dongle_usb_encode((const uint8_t *)text, strlen(text), wire, sizeof(wire), &wire_length);
-    cJSON_free(text);
+    dongle_usb_codec_error_t codec = dongle_usb_encode((const uint8_t *)s_print, strlen(s_print), s_wire, sizeof(s_wire), &wire_length);
     if (codec != DONGLE_USB_CODEC_OK) return ESP_ERR_INVALID_SIZE;
-    return write_bytes(wire, wire_length);
+    return write_bytes(s_wire, wire_length);
+}
+
+/* Envelope builders take ownership of result/error even on failure. */
+static cJSON *make_envelope(const char *type, uint32_t id, const char *session_id, cJSON **payload)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return NULL;
+    if (!cJSON_AddNumberToObject(root, "v", 1) || !cJSON_AddStringToObject(root, "type", type) ||
+        !cJSON_AddNumberToObject(root, "request_id", id) ||
+        (session_id && !cJSON_AddStringToObject(root, "session_id", session_id)) ||
+        !(*payload = cJSON_AddObjectToObject(root, "payload"))) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    return root;
 }
 
 static esp_err_t send_response(uint32_t request_id, const char *session_id, cJSON *result, cJSON *error)
 {
-    cJSON *root = cJSON_CreateObject();
-    if (!root) return ESP_ERR_NO_MEM;
-    cJSON_AddNumberToObject(root, "v", 1);
-    cJSON_AddStringToObject(root, "type", "response");
-    cJSON_AddNumberToObject(root, "request_id", request_id);
-    cJSON_AddStringToObject(root, "session_id", session_id);
-    cJSON *payload = cJSON_AddObjectToObject(root, "payload");
-    if (error) { cJSON_AddBoolToObject(payload, "ok", false); cJSON_AddItemToObject(payload, "error", error); }
-    else { cJSON_AddBoolToObject(payload, "ok", true); cJSON_AddItemToObject(payload, "result", result ? result : cJSON_CreateObject()); }
+    cJSON *payload = NULL;
+    cJSON *root = make_envelope("response", request_id, session_id, &payload);
+    cJSON *item = error ? error : result;
+    if (!item && !error) item = cJSON_CreateObject();
+    if (!root || !item || !cJSON_AddBoolToObject(payload, "ok", error == NULL) ||
+        !cJSON_AddItemToObject(payload, error ? "error" : "result", item)) {
+        cJSON_Delete(item);
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
     esp_err_t err = send_json(root);
     cJSON_Delete(root);
     return err;
@@ -166,63 +205,68 @@ static esp_err_t send_error(uint32_t request_id, const char *session_id, const c
 {
     cJSON *error = cJSON_CreateObject();
     if (!error) return ESP_ERR_NO_MEM;
-    cJSON_AddStringToObject(error, "code", code);
-    cJSON_AddStringToObject(error, "message", code);
-    cJSON_AddBoolToObject(error, "retryable", retryable);
+    if (!cJSON_AddStringToObject(error, "code", code) || !cJSON_AddStringToObject(error, "message", code) ||
+        !cJSON_AddBoolToObject(error, "retryable", retryable)) {
+        cJSON_Delete(error);
+        return ESP_ERR_NO_MEM;
+    }
     return send_response(request_id, session_id, NULL, error);
 }
 
-static esp_err_t send_heartbeat_ack(const char *session_id)
+static esp_err_t send_simple(const char *type, const char *session_id)
 {
-    cJSON *root = cJSON_CreateObject();
+    cJSON *payload = NULL;
+    cJSON *root = make_envelope(type, 0, session_id, &payload);
     if (!root) return ESP_ERR_NO_MEM;
-    cJSON_AddNumberToObject(root, "v", 1);
-    cJSON_AddStringToObject(root, "type", "heartbeat_ack");
-    cJSON_AddNumberToObject(root, "request_id", 0);
-    cJSON_AddStringToObject(root, "session_id", session_id);
-    cJSON_AddItemToObject(root, "payload", cJSON_CreateObject());
-    esp_err_t err = send_json(root); cJSON_Delete(root); return err;
+    esp_err_t err = send_json(root);
+    cJSON_Delete(root);
+    return err;
 }
 
 static esp_err_t send_event_log(const char *record, size_t length)
 {
-    cJSON *root = cJSON_CreateObject();
+    cJSON *payload = NULL;
+    cJSON *root = make_envelope("log", 0, NULL, &payload);
     if (!root) return ESP_ERR_NO_MEM;
-    cJSON_AddNumberToObject(root, "v", 1);
-    cJSON_AddStringToObject(root, "type", "log");
-    cJSON_AddNumberToObject(root, "request_id", 0);
-    cJSON *payload = cJSON_AddObjectToObject(root, "payload");
-    cJSON_AddStringToObject(payload, "text", "");
     char text[USB_LOG_RECORD_MAX];
     size_t copy_length = length < sizeof(text) - 1 ? length : sizeof(text) - 1;
     memcpy(text, record, copy_length);
     text[copy_length] = '\0';
-    cJSON_ReplaceItemInObject(payload, "text", cJSON_CreateString(text));
-    esp_err_t err = send_json(root); cJSON_Delete(root); return err;
+    if (!cJSON_AddStringToObject(payload, "text", text)) {
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
+    esp_err_t err = send_json(root);
+    cJSON_Delete(root);
+    return err;
 }
 
-static void add_info(cJSON *result)
+static bool add_info(cJSON *result)
 {
     const esp_app_desc_t *app = esp_app_get_description();
-    cJSON_AddStringToObject(result, "product", "sonoff-dongle-m");
-    cJSON_AddStringToObject(result, "chip", "ESP32");
-    cJSON_AddStringToObject(result, "firmware_version", app ? app->version : "unknown");
-    cJSON_AddStringToObject(result, "idf_version", esp_get_idf_version());
-    cJSON_AddNumberToObject(result, "free_heap", esp_get_free_heap_size());
+    if (!cJSON_AddStringToObject(result, "product", "sonoff-dongle-m")) return false;
+    if (!cJSON_AddStringToObject(result, "chip", "ESP32")) return false;
+    if (!cJSON_AddStringToObject(result, "firmware_version", app ? app->version : "unknown")) return false;
+    if (!cJSON_AddStringToObject(result, "idf_version", esp_get_idf_version())) return false;
+    if (!cJSON_AddNumberToObject(result, "free_heap", esp_get_free_heap_size())) return false;
+    return true;
 }
 
-static void add_capabilities(cJSON *result)
+
+static bool add_capabilities(cJSON *result)
 {
-    cJSON_AddBoolToObject(result, "device_info", true);
-    cJSON_AddBoolToObject(result, "capabilities", true);
-    cJSON_AddBoolToObject(result, "rcp_status", true);
-    cJSON_AddBoolToObject(result, "settings_read", true);
-    cJSON_AddBoolToObject(result, "settings_write", false);
-    cJSON_AddBoolToObject(result, "backup", false);
-    cJSON_AddBoolToObject(result, "restore", false);
-    cJSON_AddBoolToObject(result, "rcp_update", false);
-    cJSON_AddBoolToObject(result, "firmware_flash", false);
+    if (!cJSON_AddBoolToObject(result, "device_info", true)) return false;
+    if (!cJSON_AddBoolToObject(result, "capabilities", true)) return false;
+    if (!cJSON_AddBoolToObject(result, "rcp_status", true)) return false;
+    if (!cJSON_AddBoolToObject(result, "settings_read", true)) return false;
+    if (!cJSON_AddBoolToObject(result, "settings_write", false)) return false;
+    if (!cJSON_AddBoolToObject(result, "backup", false)) return false;
+    if (!cJSON_AddBoolToObject(result, "restore", false)) return false;
+    if (!cJSON_AddBoolToObject(result, "rcp_update", false)) return false;
+    if (!cJSON_AddBoolToObject(result, "firmware_flash", false)) return false;
+    return true;
 }
+
 
 static bool request_id_valid(const cJSON *item, uint32_t previous, uint32_t *id)
 {
@@ -242,55 +286,45 @@ static esp_err_t handle_request(const cJSON *root, const char *session_id, uint3
     if (!cJSON_IsString(operation)) return send_error(id, session_id, "INVALID_ARGUMENT", false);
     cJSON *result = cJSON_CreateObject();
     if (!result) return ESP_ERR_NO_MEM;
-    esp_err_t err = ESP_OK;
-    if (strcmp(operation->valuestring, "device.get_info") == 0) add_info(result);
-    else if (strcmp(operation->valuestring, "capabilities.get") == 0) add_capabilities(result);
-    else if (strcmp(operation->valuestring, "rcp.get_status") == 0) dongle_m_settings_add_rcp_status(result);
-    else if (strcmp(operation->valuestring, "settings.get") == 0) dongle_m_settings_add_usb_readonly(result);
+    bool ok;
+    if (strcmp(operation->valuestring, "device.get_info") == 0) ok = add_info(result);
+    else if (strcmp(operation->valuestring, "capabilities.get") == 0) ok = add_capabilities(result);
+    else if (strcmp(operation->valuestring, "rcp.get_status") == 0) ok = dongle_m_settings_add_rcp_status(result);
+    else if (strcmp(operation->valuestring, "settings.get") == 0) ok = dongle_m_settings_add_usb_readonly(result);
     else { cJSON_Delete(result); return send_error(id, session_id, "UNSUPPORTED_OPERATION", false); }
-    err = send_response(id, session_id, result, NULL);
-    cJSON_Delete(result);
-    return err;
+    if (!ok) { cJSON_Delete(result); return ESP_ERR_NO_MEM; }
+    return send_response(id, session_id, result, NULL);
 }
 
 static esp_err_t run_session(const char *session_id)
 {
-    uint8_t input[128], frame[DONGLE_USB_WIRE_MAX], json[DONGLE_USB_JSON_MAX];
     size_t frame_length = 0;
     uint32_t last_request_id = 0;
     TickType_t last_input = xTaskGetTickCount();
     while (s_session_active) {
-        int received = uart_read_bytes(USB_UART, input, sizeof(input), pdMS_TO_TICKS(USB_READ_TIMEOUT_MS));
+        int received = uart_read_bytes(USB_UART, s_input, sizeof(s_input), pdMS_TO_TICKS(USB_READ_TIMEOUT_MS));
+        if (received < 0) return ESP_FAIL;
         if (received > 0) {
             last_input = xTaskGetTickCount();
             for (int i = 0; i < received; i++) {
-                if (frame_length >= sizeof(frame)) { frame_length = 0; continue; }
-                frame[frame_length++] = input[i];
-                if (input[i] != 0) continue;
+                if (frame_length >= sizeof(s_frame)) { frame_length = 0; continue; }
+                s_frame[frame_length++] = s_input[i];
+                if (s_input[i] != 0) continue;
                 size_t json_length = 0;
-                dongle_usb_codec_error_t codec = dongle_usb_decode(frame, frame_length, json, sizeof(json), &json_length);
+                dongle_usb_codec_error_t codec = dongle_usb_decode(s_frame, frame_length, s_json, DONGLE_USB_JSON_MAX, &json_length);
                 frame_length = 0;
                 if (codec != DONGLE_USB_CODEC_OK) continue;
-                cJSON *root = cJSON_ParseWithLengthOpts((const char *)json, json_length, NULL, true);
+                s_json[json_length] = 0;
+                cJSON *root = cJSON_ParseWithLengthOpts((const char *)s_json, json_length + 1, NULL, true);
                 if (!root || !cJSON_IsObject(root)) { cJSON_Delete(root); continue; }
                 const cJSON *sid = cJSON_GetObjectItemCaseSensitive(root, "session_id");
                 const cJSON *type = cJSON_GetObjectItemCaseSensitive(root, "type");
                 if (!cJSON_IsString(sid) || strcmp(sid->valuestring, session_id) != 0 || !cJSON_IsString(type)) { cJSON_Delete(root); continue; }
                 esp_err_t err = ESP_OK;
                 if (strcmp(type->valuestring, "heartbeat") == 0) {
-                    err = send_heartbeat_ack(session_id);
+                    err = send_simple("heartbeat_ack", session_id);
                 } else if (strcmp(type->valuestring, "close") == 0) {
-                    cJSON *close = cJSON_CreateObject();
-                    if (!close) err = ESP_ERR_NO_MEM;
-                    else {
-                        cJSON_AddNumberToObject(close, "v", 1);
-                        cJSON_AddStringToObject(close, "type", "close_ack");
-                        cJSON_AddNumberToObject(close, "request_id", 0);
-                        cJSON_AddStringToObject(close, "session_id", session_id);
-                        cJSON_AddItemToObject(close, "payload", cJSON_CreateObject());
-                        err = send_json(close);
-                        cJSON_Delete(close);
-                    }
+                    err = send_simple("close_ack", session_id);
                     cJSON_Delete(root);
                     return err;
                 } else if (strcmp(type->valuestring, "request") == 0) {
@@ -300,9 +334,9 @@ static esp_err_t run_session(const char *session_id)
                 if (err != ESP_OK) return err;
             }
         }
-        char record[USB_LOG_RECORD_MAX]; size_t record_length;
-        while (pop_log(record, &record_length)) {
-            esp_err_t err = send_event_log(record, record_length);
+        size_t record_length;
+        while (pop_log(s_record, &record_length)) {
+            esp_err_t err = send_event_log(s_record, record_length);
             if (err != ESP_OK) return err;
         }
         if (xTaskGetTickCount() - last_input > pdMS_TO_TICKS(USB_SESSION_IDLE_TIMEOUT_MS)) return ESP_ERR_TIMEOUT;
@@ -312,10 +346,9 @@ static esp_err_t run_session(const char *session_id)
 
 static esp_err_t flush_raw_logs(void)
 {
-    char record[USB_LOG_RECORD_MAX];
     size_t length;
-    while (pop_log(record, &length)) {
-        esp_err_t err = write_bytes((const uint8_t *)record, length);
+    while (pop_log(s_record, &length)) {
+        esp_err_t err = write_bytes((const uint8_t *)s_record, length);
         if (err != ESP_OK) return err;
     }
     return ESP_OK;
@@ -342,8 +375,9 @@ static esp_err_t run_negotiation(void)
     size_t residual_newlines = 2;
     TickType_t start = xTaskGetTickCount();
     while (xTaskGetTickCount() - start < pdMS_TO_TICKS(USB_NEGOTIATION_TIMEOUT_MS)) {
-        uint8_t bytes[64];
+        uint8_t bytes[1];
         int received = uart_read_bytes(USB_UART, bytes, sizeof(bytes), pdMS_TO_TICKS(USB_READ_TIMEOUT_MS));
+        if (received < 0) return ESP_FAIL;
         for (int i = 0; i < received; i++) {
             if (line_length == 0 && residual_newlines != 0 && (bytes[i] == '\r' || bytes[i] == '\n')) {
                 residual_newlines--;
@@ -359,23 +393,53 @@ static esp_err_t run_negotiation(void)
             snprintf(ack, sizeof(ack), "DMUSB/1 ACK %s\r\n", nonce);
             esp_err_t err = write_text(ack);
             if (err != ESP_OK) return err;
-            uint32_t high = esp_random(), low = esp_random();
-            char session_id[17];
-            snprintf(session_id, sizeof(session_id), "%08" PRIx32 "%08" PRIx32, high, low);
-            cJSON *hello = cJSON_CreateObject();
-            if (!hello) return ESP_ERR_NO_MEM;
-            cJSON_AddNumberToObject(hello, "v", 1);
-            cJSON_AddStringToObject(hello, "type", "hello_ack");
-            cJSON_AddNumberToObject(hello, "request_id", 0);
-            cJSON_AddStringToObject(hello, "session_id", session_id);
-            cJSON *payload = cJSON_AddObjectToObject(hello, "payload");
-            cJSON_AddNumberToObject(payload, "version", 1);
-            cJSON_AddStringToObject(payload, "session_id", session_id);
-            s_session_active = true;
-            err = send_json(hello);
-            cJSON_Delete(hello);
-            if (err != ESP_OK) return err;
-            return run_session(session_id);
+            s_stage = "hello";
+            size_t frame_length = 0;
+            TickType_t hello_start = xTaskGetTickCount();
+            while (xTaskGetTickCount() - hello_start < pdMS_TO_TICKS(USB_NEGOTIATION_TIMEOUT_MS)) {
+                uint8_t byte;
+                int n = uart_read_bytes(USB_UART, &byte, 1, pdMS_TO_TICKS(USB_READ_TIMEOUT_MS));
+                if (n < 0) return ESP_FAIL;
+                if (n == 0) continue;
+                if (frame_length >= sizeof(s_frame)) return ESP_ERR_INVALID_SIZE;
+                s_frame[frame_length++] = byte;
+                if (byte != 0) continue;
+                size_t json_length = 0;
+                if (dongle_usb_decode(s_frame, frame_length, s_json, DONGLE_USB_JSON_MAX, &json_length) != DONGLE_USB_CODEC_OK)
+                    return ESP_ERR_INVALID_ARG;
+                s_json[json_length] = 0;
+                cJSON *request = cJSON_ParseWithLengthOpts((const char *)s_json, json_length + 1, NULL, true);
+                const cJSON *type = cJSON_GetObjectItemCaseSensitive(request, "type");
+                const cJSON *version = cJSON_GetObjectItemCaseSensitive(request, "v");
+                const cJSON *id = cJSON_GetObjectItemCaseSensitive(request, "request_id");
+                const cJSON *payload = cJSON_GetObjectItemCaseSensitive(request, "payload");
+                const cJSON *min = cJSON_GetObjectItemCaseSensitive(payload, "min_version");
+                const cJSON *max = cJSON_GetObjectItemCaseSensitive(payload, "max_version");
+                bool valid = cJSON_IsObject(request) && cJSON_IsString(type) && strcmp(type->valuestring, "hello") == 0 &&
+                    cJSON_IsNumber(version) && version->valuedouble == 1 && cJSON_IsNumber(id) && id->valuedouble == 0 &&
+                    cJSON_IsNumber(min) && min->valuedouble <= 1 && cJSON_IsNumber(max) && max->valuedouble >= 1;
+                cJSON_Delete(request);
+                if (!valid) return ESP_ERR_INVALID_ARG;
+                uint32_t high = esp_random(), low = esp_random();
+                char session_id[17];
+                snprintf(session_id, sizeof(session_id), "%08" PRIx32 "%08" PRIx32, high, low);
+                cJSON *reply_payload = NULL;
+                cJSON *hello = make_envelope("hello_ack", 0, session_id, &reply_payload);
+                if (!hello) return ESP_ERR_NO_MEM;
+                if (!cJSON_AddNumberToObject(reply_payload, "version", 1) ||
+                    !cJSON_AddStringToObject(reply_payload, "session_id", session_id)) {
+                    cJSON_Delete(hello);
+                    return ESP_ERR_NO_MEM;
+                }
+                s_stage = "hello_ack";
+                err = send_json(hello);
+                cJSON_Delete(hello);
+                if (err != ESP_OK) return err;
+                s_session_active = true;
+                s_stage = "session";
+                return run_session(session_id);
+            }
+            return ESP_ERR_TIMEOUT;
         }
         esp_err_t err = flush_raw_logs();
         if (err != ESP_OK) return err;
@@ -383,34 +447,79 @@ static esp_err_t run_negotiation(void)
     return ESP_ERR_TIMEOUT;
 }
 
+static void management_task(void *arg)
+{
+    (void)arg;
+    s_stage = "ready";
+    s_tx_count = s_tx_errors = 0;
+    taskENTER_CRITICAL(&s_logs.mux);
+    s_output_active = true;
+    taskEXIT_CRITICAL(&s_logs.mux);
+    s_session_active = false;
+    s_previous_vprintf = esp_log_set_vprintf(usb_vprintf);
+    /* Drain writers admitted before the ownership transition. */
+    for (;;) {
+        taskENTER_CRITICAL(&s_logs.mux);
+        bool drained = s_console_writers == 0;
+        taskEXIT_CRITICAL(&s_logs.mux);
+        if (drained) break;
+        vTaskDelay(1);
+    }
+    esp_err_t err = uart_wait_tx_done(USB_UART, portMAX_DELAY);
+    if (err == ESP_OK) err = write_text("DMUSB/1 READY\r\n");
+    if (err == ESP_OK) {
+        s_stage = "negotiate";
+        err = run_negotiation();
+    }
+    s_session_active = false;
+    drain_session_residual();
+    esp_err_t tx_done = uart_wait_tx_done(USB_UART, portMAX_DELAY);
+    if (err == ESP_OK && tx_done != ESP_OK) err = tx_done;
+    (void)esp_log_set_vprintf(s_previous_vprintf);
+    s_previous_vprintf = NULL;
+    taskENTER_CRITICAL(&s_logs.mux);
+    s_output_active = false;
+    s_logs.head = s_logs.count = 0;
+    taskEXIT_CRITICAL(&s_logs.mux);
+    s_stack_low_water = uxTaskGetStackHighWaterMark(NULL);
+    s_result = err;
+    xSemaphoreGive(s_done);
+    vTaskDelete(NULL);
+}
+
 esp_err_t dongle_m_usb_management_command(void)
 {
     if (!uart_is_driver_installed(USB_UART)) return ESP_ERR_INVALID_STATE;
-    s_output_mutex = xSemaphoreCreateMutex();
-    if (s_output_mutex == NULL) return ESP_ERR_NO_MEM;
-    /* The VFS driver is already installed by ESP-IDF console.  Do not replace
-     * it: temporarily select literal LF output so encoded frames stay exact. */
-    bool line_endings_changed = false;
-    esp_err_t err = uart_vfs_dev_port_set_tx_line_endings(USB_UART, ESP_LINE_ENDINGS_LF);
-    if (err == ESP_OK) {
-        line_endings_changed = true;
-        s_output_active = true;
-        s_session_active = false;
-        s_previous_vprintf = esp_log_set_vprintf(usb_vprintf);
-        err = write_text("DMUSB/1 READY\r\n");
-        if (err == ESP_OK) err = run_negotiation();
-        s_session_active = false;
-        drain_session_residual();
+    taskENTER_CRITICAL(&s_command_mux);
+    bool busy = s_command_running;
+    if (!busy) s_command_running = true;
+    taskEXIT_CRITICAL(&s_command_mux);
+    if (busy) return ESP_ERR_INVALID_STATE;
+    s_done = xSemaphoreCreateBinary();
+    if (s_done == NULL) {
+        taskENTER_CRITICAL(&s_command_mux);
+        s_command_running = false;
+        taskEXIT_CRITICAL(&s_command_mux);
+        return ESP_ERR_NO_MEM;
     }
-    if (s_output_mutex != NULL) (void)xSemaphoreTake(s_output_mutex, pdMS_TO_TICKS(USB_CONTROL_WRITE_BUDGET_MS));
-    vprintf_like_t previous = s_previous_vprintf;
-    if (s_output_active) (void)esp_log_set_vprintf(previous);
-    s_output_active = false;
-    s_previous_vprintf = NULL;
-    if (s_output_mutex != NULL) xSemaphoreGive(s_output_mutex);
-    if (line_endings_changed) (void)uart_vfs_dev_port_set_tx_line_endings(USB_UART, ESP_LINE_ENDINGS_CRLF);
-    if (s_output_mutex != NULL) { vSemaphoreDelete(s_output_mutex); s_output_mutex = NULL; }
-    return err;
+    if (xTaskCreate(management_task, "usb_mgmt", USB_TASK_STACK_BYTES, NULL, USB_TASK_PRIORITY, NULL) != pdPASS) {
+        vSemaphoreDelete(s_done);
+        taskENTER_CRITICAL(&s_command_mux);
+        s_command_running = false;
+        taskEXIT_CRITICAL(&s_command_mux);
+        return ESP_ERR_NO_MEM;
+    }
+    while (xSemaphoreTake(s_done, portMAX_DELAY) != pdTRUE) {
+        /* Do not release the console before the worker completes cleanup. */
+    }
+    vSemaphoreDelete(s_done);
+    esp_err_t result = s_result;
+    ESP_LOGI(TAG, "stage=%s result=%s tx=%u tx_errors=%u stack_free=%u bytes",
+             s_stage, esp_err_to_name(result), s_tx_count, s_tx_errors, (unsigned)s_stack_low_water);
+    taskENTER_CRITICAL(&s_command_mux);
+    s_command_running = false;
+    taskEXIT_CRITICAL(&s_command_mux);
+    return result;
 }
 
 #else

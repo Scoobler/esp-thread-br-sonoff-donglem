@@ -35,7 +35,15 @@ static void test_bounds(void)
     for (size_t i = 0; i < 2036; i++) json[p++] = 'a';
     json[p++] = '"'; json[p++] = '}'; assert(p == DONGLE_USB_JSON_MAX); json[p] = '\0';
     uint8_t wire[DONGLE_USB_WIRE_MAX]; size_t wire_length = 0; assert(dongle_usb_encode((const uint8_t *)json, p, wire, sizeof(wire), &wire_length) == DONGLE_USB_CODEC_OK); assert(wire_length <= DONGLE_USB_WIRE_MAX);
-    uint8_t too_large[DONGLE_USB_WIRE_MAX + 1] = {0}; size_t decoded_length = 0; assert(dongle_usb_decode(too_large, sizeof(too_large), (uint8_t *)json, sizeof(json), &decoded_length) == DONGLE_USB_CODEC_ARGUMENT);
+    uint8_t decoded[DONGLE_USB_DECODED_MAX + 1];
+    memset(decoded, 0xa5, sizeof(decoded));
+    size_t decoded_length = 0;
+    assert(dongle_usb_decode(wire, wire_length, decoded, DONGLE_USB_JSON_MAX, &decoded_length) == DONGLE_USB_CODEC_OK);
+    assert(decoded_length == p && memcmp(decoded, json, p) == 0);
+    assert(decoded[DONGLE_USB_DECODED_MAX] == 0xa5);
+    decoded[decoded_length] = 0;
+    assert(strlen((const char *)decoded) == p);
+    uint8_t too_large[DONGLE_USB_WIRE_MAX + 1] = {0}; assert(dongle_usb_decode(too_large, sizeof(too_large), (uint8_t *)json, sizeof(json), &decoded_length) == DONGLE_USB_CODEC_ARGUMENT);
 }
 
 int main(void) { test_vector(); test_validation(); test_recovery(); test_bounds(); puts("dongle_usb_codec_test: 4 groups passed"); return 0; }

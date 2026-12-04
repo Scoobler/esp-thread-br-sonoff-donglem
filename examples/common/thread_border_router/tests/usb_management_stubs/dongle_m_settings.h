@@ -1,0 +1,4 @@
+#pragma once
+#include "cJSON.h"
+bool dongle_m_settings_add_rcp_status(cJSON *);
+bool dongle_m_settings_add_usb_readonly(cJSON *);

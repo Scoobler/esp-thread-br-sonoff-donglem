@@ -7,6 +7,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Move the USB management session to a dedicated task with bounded
+  session buffers, checked UART writes, and HELLO negotiation before session
+  establishment. This change still requires target and hardware validation.
+
 ### Added
 
 - Private Stage 5 candidate: activate the common embedded-RCP manager at

@@ -20,3 +20,8 @@ endif()
 if(CONFIG_ESP_BR_SETTINGS)
     idf_component_optional_requires(PRIVATE esp_br_settings)
 endif()
+
+# Keep asynchronous OpenThread CLI vprintf output out of Dongle-M USB frames.
+if(CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=vprintf")
+endif()

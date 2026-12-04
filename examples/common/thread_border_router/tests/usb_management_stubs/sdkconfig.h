@@ -1,0 +1,2 @@
+#pragma once
+#define CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M 1

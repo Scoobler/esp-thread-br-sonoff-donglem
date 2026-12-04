@@ -671,30 +671,28 @@ void dongle_m_settings_cache_rcp(const dongle_m_rcp_observation_t *observation)
     s_cached_rcp_valid = true;
 }
 
-void dongle_m_settings_add_rcp_status(cJSON *result)
+bool dongle_m_settings_add_rcp_status(cJSON *result)
 {
-    if (result == NULL) return;
-    cJSON_AddBoolToObject(result, "available", s_cached_rcp_valid);
-    cJSON_AddStringToObject(result, "identity_source", s_cached_rcp_valid ? "cached" : "unavailable");
-    cJSON_AddStringToObject(result, "probe", "not_run");
-    cJSON_AddStringToObject(result, "uart_owner", "openthread_or_not_started");
-    if (s_cached_rcp_valid) {
-        cJSON_AddStringToObject(result, "version", s_cached_rcp.version);
-        cJSON_AddNumberToObject(result, "baud", s_cached_rcp.baud);
-    }
+    if (!result || !cJSON_AddBoolToObject(result, "available", s_cached_rcp_valid) ||
+        !cJSON_AddStringToObject(result, "identity_source", s_cached_rcp_valid ? "cached" : "unavailable") ||
+        !cJSON_AddStringToObject(result, "probe", "not_run") ||
+        !cJSON_AddStringToObject(result, "uart_owner", "openthread_or_not_started")) return false;
+    if (s_cached_rcp_valid && (!cJSON_AddStringToObject(result, "version", s_cached_rcp.version) ||
+                               !cJSON_AddNumberToObject(result, "baud", s_cached_rcp.baud))) return false;
+    return true;
 }
 
-void dongle_m_settings_add_usb_readonly(cJSON *result)
+bool dongle_m_settings_add_usb_readonly(cJSON *result)
 {
-    if (result == NULL) return;
+    if (!result) return false;
     cJSON *device = cJSON_AddObjectToObject(result, "device");
-    cJSON_AddStringToObject(device, "netmode", k_netmode_names[stored_netmode()]);
+    if (!device || !cJSON_AddStringToObject(device, "netmode", k_netmode_names[stored_netmode()])) return false;
     char hostname[HOSTNAME_MAX_LEN + 1] = {0};
     bool custom = stored_hostname(hostname, sizeof(hostname));
-    cJSON_AddStringToObject(device, "hostname", custom ? hostname : CONFIG_ESP_BR_DONGLE_M_HOSTNAME);
-    cJSON_AddStringToObject(result, "scope", "non_sensitive_device_settings");
-    cJSON_AddBoolToObject(result, "credentials_included", false);
-    cJSON_AddBoolToObject(result, "dataset_included", false);
+    return cJSON_AddStringToObject(device, "hostname", custom ? hostname : CONFIG_ESP_BR_DONGLE_M_HOSTNAME) &&
+        cJSON_AddStringToObject(result, "scope", "non_sensitive_device_settings") &&
+        cJSON_AddBoolToObject(result, "credentials_included", false) &&
+        cJSON_AddBoolToObject(result, "dataset_included", false);
 }
 
 #endif
