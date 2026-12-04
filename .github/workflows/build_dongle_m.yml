@@ -135,6 +135,7 @@ jobs:
           set -euo pipefail
           source_sdkconfig="examples/basic_thread_border_router/sdkconfig.sonoff_dongle_m"
           generated_sdkconfig="examples/basic_thread_border_router/build-sonoff-dongle-m/config/sdkconfig.json"
+          python3 tools/release/validate_no_fault_injection.py "${generated_sdkconfig}"
           for option in \
             CONFIG_ESP_BR_DONGLE_M_BOOTLOADER_DIAGNOSTIC \
             CONFIG_ESP_BR_DONGLE_M_RCP_UPDATE_DIAGNOSTIC; do

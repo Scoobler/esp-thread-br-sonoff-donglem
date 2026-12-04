@@ -9,6 +9,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Fail the release build if the generated configuration does not explicitly
+  disable private RCP fault injection.
+
 - Initialize normal USB management connections with separately awaited RTS
   false then DTR false calls, following a physically tested non-resetting
   sequence. The integrated browser change still requires hardware retesting.
