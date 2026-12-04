@@ -804,9 +804,29 @@ input until a fresh activation attempt.  This limitation is explicit and must
 be exercised during hardware qualification.  Target-side production-source
 ASan/UBSan tests cover a coalesced CLOSE/release read, invalid cleanup and log
 hook cleanup; browser transport tests cover repeated sessions and matching
-release handling.  A new ESP-IDF v5.5.6 candidate is required before physical
-qualification.  This record authorizes neither release promotion nor public
-publication.
+release handling.
+
+Local hardware-qualification candidate:
+
+- Firmware-relevant source commit: `50b81f4b2568e34772dd1a8bda5796effab11200`;
+  ESP-IDF v5.5.6; incorporated upstream baseline
+  `847d04f9211d37f082d660fa1f54944d496fca16`.
+- Clean build directory:
+  `examples/basic_thread_border_router/build-sonoff-dongle-m-stage6d-release-fence`;
+  requested project version `v3.0.0-dev-stage6d-release-fence` (the fixed-size
+  ESP-IDF app descriptor displays the truncated `v3.0.0-dev-stage6d-release-fenc`).
+- Application SHA-256:
+  `6cc3a778d41abd4143d26bf86ee3356edd1e7c83fa83187a3fdf332d5652696f`;
+  ELF SHA-256:
+  `f0d7d1aec5373aae6ecaca4a8c0381a5a989feb9ea9366d501d286626240f576`.
+- Merged image (offset `0x0`):
+  `artifacts/stage6d-release-fence/sonoff-dongle-m-otbr-stage6d-release-fence.bin`,
+  6,946,816 bytes, SHA-256
+  `5154ba0b55370725d8d016abf6859fa7b2a0135cf6a28eff7d94e6863efbb3e6`.
+
+This candidate has software validation only.  It requires physical normal and
+fault-hold qualification; this record authorizes neither release promotion nor
+public publication.
 
 ---
 
