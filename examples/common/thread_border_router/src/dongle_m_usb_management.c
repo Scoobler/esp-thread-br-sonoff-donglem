@@ -28,6 +28,7 @@
 #define USB_UART UART_NUM_0
 #define USB_NEGOTIATION_TIMEOUT_MS 2000
 #define USB_SESSION_IDLE_TIMEOUT_MS 6000
+#define USB_RELEASE_TIMEOUT_MS 1000
 #define USB_HEARTBEAT_INTERVAL_MS 2000
 #define USB_READ_TIMEOUT_MS 20
 #define USB_LINE_MAX 80
@@ -153,6 +154,20 @@ static bool parse_negotiation(const char *line, char nonce[33])
     memcpy(nonce, line + prefix_length, 32);
     nonce[32] = '\0';
     return nonce_valid(nonce);
+}
+
+/* A normal CLOSE is not the UART ownership boundary.  The browser must echo
+ * this fresh token before the synchronous command returns to the REPL.  That
+ * establishes a fenced handoff, including when the close frame and release
+ * line arrive in one UART read.  The browser waits for CONSOLE before sending
+ * subsequent console input. */
+static bool parse_release(const char *line, const char token[17])
+{
+    static const char prefix[] = "DMUSB/1 RELEASE ";
+    size_t prefix_length = sizeof(prefix) - 1;
+    size_t length = strlen(line);
+    return length == prefix_length + 16 + 2 && strncmp(line, prefix, prefix_length) == 0 &&
+           memcmp(line + prefix_length, token, 16) == 0 && line[length - 2] == '\r' && line[length - 1] == '\n';
 }
 
 static esp_err_t write_text(const char *text)
@@ -296,6 +311,46 @@ static esp_err_t handle_request(const cJSON *root, const char *session_id, uint3
     return send_response(id, session_id, result, NULL);
 }
 
+static esp_err_t run_release(const uint8_t *pending, size_t pending_length)
+{
+    char token[17];
+    snprintf(token, sizeof(token), "%08" PRIx32 "%08" PRIx32, esp_random(), esp_random());
+    char idle[48];
+    snprintf(idle, sizeof(idle), "DMUSB/1 IDLE %s\r\n", token);
+    esp_err_t err = write_text(idle);
+    if (err != ESP_OK) return err;
+
+    char line[USB_LINE_MAX] = {0};
+    size_t length = 0;
+    TickType_t start = xTaskGetTickCount();
+    while (xTaskGetTickCount() - start < pdMS_TO_TICKS(USB_RELEASE_TIMEOUT_MS)) {
+        uint8_t byte;
+        int received;
+        if (pending_length != 0) {
+            byte = *pending++;
+            pending_length--;
+            received = 1;
+        } else {
+            received = uart_read_bytes(USB_UART, &byte, 1, pdMS_TO_TICKS(USB_READ_TIMEOUT_MS));
+        }
+        if (received < 0) return ESP_FAIL;
+        if (received == 0) continue;
+        if (length + 1 >= sizeof(line)) {
+            length = 0;
+            continue;
+        }
+        line[length++] = (char)byte;
+        line[length] = '\0';
+        if (byte != '\n') continue;
+        if (!parse_release(line, token)) {
+            length = 0;
+            continue;
+        }
+        return write_text("DMUSB/1 CONSOLE\r\n");
+    }
+    return ESP_ERR_TIMEOUT;
+}
+
 static esp_err_t run_session(const char *session_id)
 {
     size_t frame_length = 0;
@@ -326,7 +381,8 @@ static esp_err_t run_session(const char *session_id)
                 } else if (strcmp(type->valuestring, "close") == 0) {
                     err = send_simple("close_ack", session_id);
                     cJSON_Delete(root);
-                    return err;
+                    if (err != ESP_OK) return err;
+                    return run_release(s_input + i + 1, (size_t)(received - i - 1));
                 } else if (strcmp(type->valuestring, "request") == 0) {
                     err = handle_request(root, session_id, &last_request_id);
                 }
@@ -472,7 +528,9 @@ static void management_task(void *arg)
         err = run_negotiation();
     }
     s_session_active = false;
-    drain_session_residual();
+    /* A successful CLOSE consumed the explicit release fence.  Do not race the
+     * resumed REPL by draining bytes the browser may send after CONSOLE. */
+    if (err != ESP_OK) drain_session_residual();
     esp_err_t tx_done = uart_wait_tx_done(USB_UART, portMAX_DELAY);
     if (err == ESP_OK && tx_done != ESP_OK) err = tx_done;
     (void)esp_log_set_vprintf(s_previous_vprintf);

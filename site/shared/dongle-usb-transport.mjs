@@ -5,6 +5,8 @@ const error = (code) => Object.assign(new Error(code), { code });
 const WRITE_BUDGET_MS = 1000;
 const MANAGEMENT_COMMAND = 'dongle usb-management\r\n';
 const MANAGEMENT_READY = 'DMUSB/1 READY\r\n';
+const MANAGEMENT_IDLE_PREFIX = 'DMUSB/1 IDLE ';
+const MANAGEMENT_CONSOLE_PREFIX = 'DMUSB/1 CONSOLE';
 const CONSOLE_CURSOR_QUERY = '\x1b[6n';
 const CONSOLE_CURSOR_REPLY = new TextEncoder().encode('\x1b[1;80R');
 const CONSOLE_SYNC_TIMEOUT_MS = 2500;
@@ -345,6 +347,30 @@ export class DongleUsbTransport {
     }
     throw error('MANAGEMENT_UNAVAILABLE');
   }
+  async readIdle(timeout) {
+    const start = this.now();
+    while (this.now() - start < timeout) {
+      const line = await this.readLine(timeout - (this.now() - start));
+      const token = line.startsWith(MANAGEMENT_IDLE_PREFIX) ? line.slice(MANAGEMENT_IDLE_PREFIX.length, -2) : '';
+      if (/^[0-9a-f]{16}$/.test(token)) return token;
+      this.emit('raw', line);
+    }
+    throw error('RELEASE_TIMEOUT');
+  }
+  async releaseConsole(timeout) {
+    const token = await this.readIdle(timeout);
+    const epoch = this.ioEpoch;
+    await this.write(new TextEncoder().encode(`DMUSB/1 RELEASE ${token}\r\n`), () => {
+      if (this.readFault || epoch !== this.ioEpoch) throw error('DISCONNECTED');
+    });
+    const start = this.now();
+    while (this.now() - start < timeout) {
+      const line = await this.readLine(timeout - (this.now() - start));
+      if (line === `${MANAGEMENT_CONSOLE_PREFIX}\r\n`) return;
+      this.emit('raw', line);
+    }
+    throw error('RELEASE_TIMEOUT');
+  }
   async readFrame(timeout) { const start = this.now(); const bytes = this.readBuffer.splice(0); const finish = () => { const end = bytes.indexOf(0); if (end < 0) return null; this.readBuffer.push(...bytes.slice(end + 1)); return decodeFrame(new Uint8Array(bytes.slice(0, end + 1))); }; while (this.now() - start < timeout) { const existing = finish(); if (existing) return existing; const chunk = await this.readChunk(Math.min(20, timeout - (this.now() - start))); if (!chunk) continue; bytes.push(...chunk); const frame = finish(); if (frame) return frame; } throw error('NEGOTIATION_TIMEOUT'); }
   async startReader() {
     if (this.reading) return;
@@ -421,6 +447,7 @@ export class DongleUsbTransport {
         const acknowledgement = new Promise((resolve) => { this.closeWaiter = { resolve }; });
         await this.sendRaw({ v: 1, type: 'close', request_id: 0, session_id: this.sessionId, payload: {} });
         await Promise.race([acknowledgement, sleep(500)]);
+        if (this.closingAcknowledged) await this.releaseConsole(1000);
       } catch (cause) {
         if (cause.code !== 'SESSION_EXPIRED' && cause.code !== 'NOT_NEGOTIATED') throw cause;
       } finally {

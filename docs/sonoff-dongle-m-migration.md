@@ -697,6 +697,117 @@ The shared browser tests are simulated; target compilation checks the real
 integration, and physical qualification must exercise the console/management
 handoff and fault-hold path before release.
 
+### Stage 6D console-session candidate watchdog failure (2026-12-04; review required)
+
+Physical activation of commit `3ec5b3966c909838a8d25e7e1faef13a20344631`
+reaches the synchronous `dongle usb-management` handler, sends
+`DMUSB/1 READY\r\n`, and accepts the browser nonce negotiation.  It then
+panics with the CPU0 interrupt watchdog and resets (`SW_CPU_RESET`) before the
+browser receives the nonce ACK.  This is a confirmed software failure; it is
+not hardware validation and no candidate is approved for promotion, release,
+tagging or publication.
+
+The supplied ELF identity was verified against
+`examples/basic_thread_border_router/build-sonoff-dongle-m-stage6d-console-20bc0863-r2/esp_ot_br.elf`:
+
+- SHA-256: `f91b8590ac51e67333c15eca7877a23f46befd35041da34fc757e5a5fe3a5351`.
+- Source: the commit above; project version `v3.0.0-dev-stage6d-console`;
+  target ESP32; ESP-IDF v5.5.6.
+
+The CPU0 trace resolves through `run_negotiation()` (line 375), `send_json()`
+and `write_bytes()` (line 63), then through console VFS `console_write()`,
+UART VFS `uart_write()`, `uart_write_bytes()`/`uart_tx_all()`, and finally
+`xQueueSemaphoreTake()`/`xPortEnterCriticalTimeout()`.  Thus the interrupted
+operation is emission of the framed `hello_ack`, not parsing or receiving the
+nonce.  CPU1 is the ordinary FreeRTOS idle task.
+
+Correction (2026-12-04): the following earlier root-cause conclusion was
+overstated. The trace locates the stall in the UART TX mutex queue's internal
+spinlock acquisition; it does not establish the spinlock owner, mutex owner,
+memory integrity, or why acquisition stalled. CPU1's idle snapshot does not
+establish its earlier state. The pinned `uart_tx_chars()` also takes the same
+`tx_mux` with `portMAX_DELAY`, so its old deadline cannot bound that call.
+Do not implement the proposed replacement or claim a confirmed root cause
+without further evidence. The prior interpretation follows for context:
+
+The suspected cause was the Stage 6D replacement of the direct console-UART
+write with `write(STDOUT_FILENO, ...)` while the synchronous session has
+installed its global log hook.  The management serializer holds its own mutex
+and enters the normal console-VFS-to-UART-VFS forwarding stack; UART VFS emits
+each byte through the UART driver's non-recursive `tx_mux`.  That driver-mutex
+acquisition is unbounded and the trace is at the point at which FreeRTOS tries to
+enter the queue critical section when the CPU0 interrupt watchdog fires. The
+200 ms board mutex timeout does not bound this lower driver path.
+
+There is no recursive `usb_vprintf()` callback in the captured stack.  While
+active that callback formats and queues logs under the separate `s_logs.mux`;
+it does not call VFS or the management serializer.  It remains an unsafe
+global interception surface that must be covered by regression testing, but it
+is not evidence for a recursive log-write cause for this panic.  Nor does the
+console VFS forwarding call itself form a recursive stdout loop: it forwards
+to its separately opened `/dev/uart/0` descriptor.  The offending lock layer
+is the UART driver's `tx_mux`, reached through that VFS serializer stack.
+
+The previously proposed correction for review was local to the Dongle-M management module:
+remove the session's `write(STDOUT_FILENO, ...)` VFS serializer path and use
+one bounded management TX routine that does not retain the board mutex across
+an unbounded UART-driver wait.  Keep the synchronous console-command design,
+the existing log queue, and upstream/ESP-IDF sources unchanged.  Do not relax
+the interrupt watchdog.  The precise primitive and its error/timeout handling
+require review before implementation.
+
+Required regression evidence before another physical candidate includes a
+target-side UART/console harness which: (a) drives READY, nonce ACK and framed
+hello/replies while asserting no nested management serializer entry; (b)
+forces an occupied or stalled UART TX path and proves bounded failure and
+cleanup without a watchdog reset; (c) generates logs concurrently with every
+management output transition and proves that the hook neither re-enters TX nor
+holds its critical section across output; and (d) confirms normal console
+commands after CLOSE, timeout and error cleanup.  Hardware retest must then
+exercise a full browser negotiation, read-only request, CLOSE and return to
+the console.
+
+Separately, browser connection/disconnection has intermittently rebooted the
+device, including disconnects before any nonce negotiation.  That observation
+has no captured watchdog backtrace and is not attributed to the confirmed
+CPU0 `tx_mux` watchdog failure above.  It remains an independent, unresolved
+USB host-line/reset investigation (including DTR/RTS behavior) and must be
+recorded and tested separately.
+
+### Stage 6D deterministic CLOSE-to-console boundary (2026-12-04; hardware validation pending)
+
+The synchronous-command architecture retains the stock ESP-IDF REPL as the
+normal UART0 receiver and makes the management worker the only receiver while
+the command is running.  The prior finite residual drain did not define which
+owner receives bytes that arrive at the busy-to-idle boundary: it could discard
+the first human console input, or a late binary-session byte could reach the
+REPL.  A permanent parallel reader or a board-local replacement editor would
+expand scope and risk the protected linenoise/history/completion behavior, so
+neither is used.
+
+For a normal protocol CLOSE, the worker now sends framed `close_ack`, remains
+the receiver, then emits a fresh 64-bit hexadecimal `DMUSB/1 IDLE <token>`
+line.  The browser must echo exactly `DMUSB/1 RELEASE <token>` within one
+second.  Only after consuming that exact line does the worker emit
+`DMUSB/1 CONSOLE` and return to the REPL.  The browser waits for CONSOLE before
+sending further console input, and successful release no longer performs a
+residual drain that could race those bytes.  Stale, malformed and mismatched
+lines remain worker-owned until the bounded lease expires.  The session parser
+passes any bytes remaining in the same UART read after CLOSE directly to this
+release parser, which is the critical coalesced-read case.  The token is
+freshness/correlation only, not an authentication mechanism.
+
+Expiry, malformed traffic, read failure and host loss remain bounded failure
+paths.  They retain the existing finite residual discard because no cooperating
+host can establish a safe return boundary; the browser does not send console
+input until a fresh activation attempt.  This limitation is explicit and must
+be exercised during hardware qualification.  Target-side production-source
+ASan/UBSan tests cover a coalesced CLOSE/release read, invalid cleanup and log
+hook cleanup; browser transport tests cover repeated sessions and matching
+release handling.  A new ESP-IDF v5.5.6 candidate is required before physical
+qualification.  This record authorizes neither release promotion nor public
+publication.
+
 ---
 
 ## Upstream maintenance

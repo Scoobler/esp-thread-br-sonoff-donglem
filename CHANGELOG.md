@@ -9,6 +9,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Make the private USB-management console return deterministic after a normal
+  CLOSE: firmware retains UART receive ownership through a fresh release token,
+  and the browser waits for its matching console-return marker before resuming
+  raw-console monitoring. Hardware qualification remains pending.
+
 - Recover the browser serial reader from bounded non-fatal stream errors and
   require a fresh console prompt after data loss. Hardware retesting is pending.
 

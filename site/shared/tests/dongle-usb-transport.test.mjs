@@ -11,7 +11,7 @@ class FakeSerial {
   }
   read() { if (this.queue.length) return Promise.resolve({ value: this.queue.shift(), done: false }); return new Promise((resolve) => this.waiters.push(resolve)); }
   push(bytes) { const value = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(bytes); const waiter = this.waiters.shift(); if (waiter) waiter({ value, done: false }); else this.queue.push(value); }
-  write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text === 'dongle usb-management\r\n') { if (this.rawBeforeReady) this.push(`${this.rawBeforeReady}\r\n`); if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; if (frame.type === 'close') this.push(encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} })); else if (frame.type === 'hello') this.push(encodeFrame({ v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
+  write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text === 'dongle usb-management\r\n') { if (this.rawBeforeReady) this.push(`${this.rawBeforeReady}\r\n`); if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (text.startsWith('DMUSB/1 RELEASE ')) { this.push('DMUSB/1 CONSOLE\r\n'); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; if (frame.type === 'close') { this.push(encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} })); this.push('DMUSB/1 IDLE 0000000000000000\r\n'); } else if (frame.type === 'hello') this.push(encodeFrame({ v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
 }
 
 test('management open awaits RTS then DTR before any reader or negotiation', async () => {
@@ -90,6 +90,13 @@ test('simulated serial negotiates only after printable nonce acknowledgement', a
   const ack = await transport.negotiate('0123456789abcdef0123456789abcdef');
   assert.equal(ack.session_id, '0123456789abcdef'); assert.equal(transport.state, 'NEGOTIATED_SESSION');
   await transport.close(); assert.equal(transport.state, 'RAW_CONSOLE');
+});
+
+test('CLOSE retains transport ownership until the fresh release challenge is echoed', async () => {
+  const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
+  await transport.negotiate('0123456789abcdef0123456789abcdef'); await transport.close();
+  assert.equal(new TextDecoder().decode(serial.writes.at(-1)), 'DMUSB/1 RELEASE 0000000000000000\r\n');
+  assert.equal(transport.state, 'RAW_CONSOLE'); await transport.disconnect();
 });
 
 test('negotiation scans raw log lines and releases the writer for repeated sessions', async () => {
@@ -223,7 +230,7 @@ test('raw monitoring shares the reader across repeated activation, RPC and CLOSE
     assert.deepEqual(await response, { cycle: i });
     // Simulate CLOSE ACK and trailing worker output in a single serial read.
     const write = serial.write.bind(serial);
-    serial.write = (bytes) => { let frame; try { frame = decodeFrame(bytes).object; } catch {} if (frame?.type !== 'close') return write(bytes); serial.writes.push(new Uint8Array(bytes)); const ack = encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} }); const tail = new TextEncoder().encode('worker stopped\r\n> '); serial.push(Uint8Array.from([...ack, ...tail])); return Promise.resolve(); };
+    serial.write = (bytes) => { const text = new TextDecoder().decode(bytes); if (text.startsWith('DMUSB/1 RELEASE ')) { serial.writes.push(new Uint8Array(bytes)); const tail = new TextEncoder().encode('DMUSB/1 CONSOLE\r\nworker stopped\r\n> '); serial.push(tail); return Promise.resolve(); } let frame; try { frame = decodeFrame(bytes).object; } catch {} if (frame?.type !== 'close') return write(bytes); serial.writes.push(new Uint8Array(bytes)); const ack = encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} }); const idle = new TextEncoder().encode('DMUSB/1 IDLE 0000000000000000\r\n'); serial.push(Uint8Array.from([...ack, ...idle])); return Promise.resolve(); };
     await transport.close(); serial.write = write;
     transport.startRawMonitor();
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -237,6 +244,15 @@ class CursorConsoleSerial extends FakeSerial {
   constructor(ansi) { super(); this.ansi = ansi; this.queryCount = 0; this.readyForCommand = true; this.events = []; }
   write(bytes) {
     const text = new TextDecoder().decode(bytes);
+    if (text.startsWith('DMUSB/1 RELEASE ')) {
+      this.writes.push(new Uint8Array(bytes)); this.push('DMUSB/1 CONSOLE\r\n');
+      setTimeout(() => {
+        this.push('worker stopped\r\n');
+        if (this.ansi) { this.push('\x1b['); setTimeout(() => this.push('6n\0'), 5); }
+        else { this.readyForCommand = true; this.push('> '); }
+      }, 20);
+      return Promise.resolve();
+    }
     if (text === '\x1b[1;80R') {
       this.events.push('reply'); this.queryCount += 1;
       if (this.queryCount % 2 === 1) {
@@ -252,11 +268,7 @@ class CursorConsoleSerial extends FakeSerial {
     if (frame?.type === 'close') {
       this.writes.push(new Uint8Array(bytes));
       this.push(encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} }));
-      setTimeout(() => {
-        this.push('worker stopped\r\n');
-        if (this.ansi) { this.push('\x1b['); setTimeout(() => this.push('6n\0'), 5); }
-        else { this.readyForCommand = true; this.push('> '); }
-      }, 20);
+      this.push('DMUSB/1 IDLE 0000000000000000\r\n');
       return Promise.resolve();
     }
     return super.write(bytes);
