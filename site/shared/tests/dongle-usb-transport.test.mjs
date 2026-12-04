@@ -325,3 +325,97 @@ test('initial fragmented query cannot be mistaken for an idle plain console', as
   await transport.activate('0123456789abcdef0123456789abcdef');
   assert.deepEqual(serial.events, ['reply', 'reply', 'command']); await transport.disconnect();
 });
+
+class ErrorStreamSerial extends FakeSerial {
+  constructor() { super(); this.pendingError = null; this.releases = 0; this.readable = this.makeStream(); }
+  makeStream() {
+    const owner = this;
+    return { getReader() {
+      if (owner.readerLocked) throw new TypeError('readable locked'); owner.readerLocked = true;
+      const reader = {
+        read() {
+          if (owner.pendingError) { const item = owner.pendingError; owner.pendingError = null; if (item.replace) owner.readable = owner.makeStream(); return Promise.reject(item.error); }
+          if (owner.queue.length) return Promise.resolve({ value: owner.queue.shift(), done: false });
+          return new Promise((resolve, reject) => owner.waiters.push({ resolve, reject }));
+        },
+        cancel() { while (owner.waiters.length) owner.waiters.shift().resolve({ done: true }); return Promise.resolve(); },
+        releaseLock() { assert.equal(owner.readerLocked, true); owner.readerLocked = false; owner.releases += 1; },
+      }; return reader;
+    } };
+  }
+  push(bytes) { const value = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(bytes); const waiter = this.waiters.shift(); if (waiter) waiter.resolve({ value, done: false }); else this.queue.push(value); }
+  fail(name, replace = true) {
+    const cause = Object.assign(new Error(name), { name }); const waiter = this.waiters.shift();
+    if (waiter) { if (replace) this.readable = this.makeStream(); waiter.reject(cause); }
+    else this.pendingError = { error: cause, replace };
+  }
+}
+
+const waitUntil = async (predicate, timeout = 1000) => {
+  const end = Date.now() + timeout; while (!predicate()) { if (Date.now() >= end) throw new Error('condition timeout'); await new Promise((resolve) => setTimeout(resolve, 5)); }
+};
+
+test('initial overrun releases reader, replaces stream and waits for a fresh prompt', async () => {
+  const serial = new ErrorStreamSerial(); const calls = []; let openOptions;
+  serial.open = async (options) => { openOptions = options; calls.push('open'); };
+  serial.setSignals = async (signals) => calls.push(Object.keys(signals)[0]); serial.close = async () => {};
+  serial.fail('BufferOverrunError');
+  const transport = await DongleUsbTransport.open(serial); const recovered = [];
+  transport.on('read-recovered', (event) => recovered.push(event.name));
+  transport.startRawMonitor();
+  await waitUntil(() => recovered.length === 1);
+  assert.deepEqual(calls, ['open', 'requestToSend', 'dataTerminalReady']); assert.equal(openOptions.bufferSize, 65536);
+  assert.ok(serial.releases >= 1); assert.equal(serial.writes.length, 0);
+  const activation = transport.activate('0123456789abcdef0123456789abcdef');
+  await new Promise((resolve) => setTimeout(resolve, 30)); assert.equal(serial.writes.length, 0);
+  serial.push('\r\n> '); await activation; assert.equal(transport.state, 'NEGOTIATED_SESSION');
+  await transport.disconnect(); assert.equal(serial.readerLocked, false);
+});
+
+test('recoverable read error during console sync discards partial query and resumes on replacement', async () => {
+  const serial = new ErrorStreamSerial(); const transport = new DongleUsbTransport(serial);
+  const activation = transport.activate('0123456789abcdef0123456789abcdef');
+  await waitUntil(() => serial.waiters.length > 0); serial.push('\x1b[');
+  await waitUntil(() => serial.waiters.length > 0); serial.fail('FramingError');
+  await waitUntil(() => serial.releases === 1); serial.push('\r\n> ');
+  await activation; assert.equal(serial.writes.some((b) => new TextDecoder().decode(b) === '\x1b[1;80R'), false);
+  await transport.disconnect();
+});
+
+test('fatal read error blocks management and releases reader', async () => {
+  const serial = new ErrorStreamSerial(); const transport = new DongleUsbTransport(serial); const faults = [];
+  transport.on('read-fault', (failure) => faults.push(failure.code)); transport.startRawMonitor();
+  await waitUntil(() => serial.waiters.length > 0); serial.fail('NetworkError', false);
+  await waitUntil(() => faults.length > 0); assert.deepEqual(faults, ['READ_FATAL']); assert.equal(serial.readerLocked, false);
+  await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef'), (e) => e.code === 'READ_FATAL');
+  await assert.rejects(transport.negotiate('0123456789abcdef0123456789abcdef'), (e) => e.code === 'READ_FATAL');
+  assert.equal(serial.writes.length, 0); await transport.disconnect();
+});
+
+test('missing replacement stream fails boundedly without issuing a command', async () => {
+  const serial = new ErrorStreamSerial(); const transport = new DongleUsbTransport(serial); transport.startRawMonitor();
+  await waitUntil(() => serial.waiters.length > 0); serial.fail('BufferOverrunError', false);
+  await waitUntil(() => !!transport.readFault); assert.equal(transport.readFault.code, 'READ_REPLACEMENT_UNAVAILABLE');
+  assert.equal(serial.readerLocked, false); assert.equal(serial.writes.length, 0); await transport.disconnect();
+});
+
+test('session read loss rejects pending RPC and does not replay it', async () => {
+  const serial = new ErrorStreamSerial(); const transport = new DongleUsbTransport(serial);
+  await transport.activate('0123456789abcdef0123456789abcdef');
+  let admission; transport.on('read-error', () => { admission = transport.request('device.get_info').catch((e) => e.code); });
+  const request = transport.request('device.get_info', {}, 30000); await waitUntil(() => serial.waiters.length > 0);
+  serial.fail('BufferOverrunError'); await assert.rejects(request, (e) => e.code === 'READ_DATA_LOSS');
+  assert.equal(await admission, 'READ_DATA_LOSS');
+  const frames = serial.writes.map((b) => { try { return decodeFrame(b).object; } catch { return null; } }).filter((f) => f?.type === 'request');
+  assert.equal(frames.length, 1); assert.notEqual(transport.state, 'NEGOTIATED_SESSION');
+  await transport.disconnect(); assert.equal(serial.readerLocked, false);
+});
+
+test('repeated recoverable stream errors stop after the bounded retry limit', async () => {
+  const serial = new ErrorStreamSerial(); const transport = new DongleUsbTransport(serial); let recovered = 0;
+  transport.on('read-recovered', () => { recovered += 1; serial.fail('BufferOverrunError'); });
+  serial.fail('BufferOverrunError'); transport.startRawMonitor();
+  await waitUntil(() => !!transport.readFault);
+  assert.equal(recovered, 3); assert.equal(transport.readFault.code, 'READ_RECOVERY_EXHAUSTED');
+  assert.equal(serial.writes.length, 0); assert.equal(serial.readerLocked, false); await transport.disconnect();
+});

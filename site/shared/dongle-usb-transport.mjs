@@ -9,6 +9,10 @@ const CONSOLE_CURSOR_QUERY = '\x1b[6n';
 const CONSOLE_CURSOR_REPLY = new TextEncoder().encode('\x1b[1;80R');
 const CONSOLE_SYNC_TIMEOUT_MS = 2500;
 const INITIAL_CONSOLE_LISTEN_MS = 150;
+const SERIAL_BUFFER_SIZE = 65536;
+const READ_RECOVERY_LIMIT = 3;
+const READ_REPLACEMENT_WAIT_MS = 250;
+const RECOVERABLE_READ_ERRORS = new Set(['BufferOverrunError', 'FramingError', 'ParityError', 'BreakError']);
 // Stop sending before the firmware's six-second idle timeout.
 const SESSION_SEND_DEADLINE_MS = 5500;
 const SESSION_RECOVERY_MS = 7000;
@@ -17,7 +21,7 @@ export class DongleUsbTransport {
   // The normal management connection owns opening and signal initialization.
   // Keep these calls separate and ordered: this sequence was validated on the
   // integrated Dongle-M USB connection. It is not the flasher reset sequence.
-  static async open(serial, { serialOptions = { baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' }, transportOptions = {} } = {}) {
+  static async open(serial, { serialOptions = { baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none', bufferSize: SERIAL_BUFFER_SIZE }, transportOptions = {} } = {}) {
     await serial.open(serialOptions);
     let stage = 'requestToSend';
     try {
@@ -30,7 +34,10 @@ export class DongleUsbTransport {
       catch (cleanupError) { failure.cleanupError = cleanupError; }
       throw failure;
     }
-    return new DongleUsbTransport(serial, transportOptions);
+    const transport = new DongleUsbTransport(serial, transportOptions);
+    // Start a read immediately after the validated signal sequence, before UI work.
+    transport.primeRead();
+    return transport;
   }
   constructor(serial, { now = () => globalThis.performance?.now() ?? Date.now(), setTimer = (...args) => globalThis.setTimeout(...args), clearTimer = (...args) => globalThis.clearTimeout(...args) } = {}) {
     this.serial = serial; this.now = now; this.setTimer = setTimer; this.clearTimer = clearTimer;
@@ -38,6 +45,7 @@ export class DongleUsbTransport {
     this.lastInput = 0; this.readBuffer = []; this.reader = null; this.reading = false; this.listeners = new Map();
     this.writeTail = Promise.resolve(); this.cleanupPromise = null;
     this.closeWaiter = null; this.pendingRead = null; this.rawMonitoring = false; this.rawWanted = false; this.rawTask = null; this.sessionTask = null;
+    this.readFault = null; this.readErrors = 0; this.ioEpoch = 0; this.inputLost = false;
     this.consoleTail = ''; this.consoleReady = false; this.consoleQuerySeen = false; this.consoleHandover = false; this.consoleSyncing = false;
     this.sessionEpoch = 0; this.sessionClosing = false; this.disconnectPromise = null; this.lastSend = 0; this.deadlineTimer = null; this.heartbeatEnabled = false; this.closePromise = null;
   }
@@ -61,11 +69,15 @@ export class DongleUsbTransport {
     return operation;
   }
   async negotiate(nonce) {
+    if (this.readFault) throw this.readFault;
     if (this.state !== 'RAW_CONSOLE') throw error('BUSY');
     await this.pauseRawMonitor();
     this.emit('stage', 'negotiation-start');
     try {
-      await this.write(new TextEncoder().encode(negotiationLine(nonce)));
+      const epoch = this.ioEpoch;
+      await this.write(new TextEncoder().encode(negotiationLine(nonce)), () => {
+        if (this.readFault || this.state !== 'RAW_CONSOLE' || epoch !== this.ioEpoch) throw error('DISCONNECTED');
+      });
       this.emit('stage', 'negotiation-command-written');
       const line = await this.readAcknowledgement(nonce, 1000);
       if (!validAcknowledgement(line, nonce)) throw error('NEGOTIATION_FAILED');
@@ -85,6 +97,7 @@ export class DongleUsbTransport {
     }
   }
   async activate(nonce) {
+    if (this.readFault) throw this.readFault;
     if (this.state !== 'RAW_CONSOLE' || this.consoleSyncing) throw error('BUSY');
     this.consoleSyncing = true;
     await this.pauseRawMonitor();
@@ -94,7 +107,10 @@ export class DongleUsbTransport {
       await this.synchronizeConsole();
       this.emit('stage', 'console-sync-complete');
       this.consoleReady = false; this.consoleQuerySeen = false; this.consoleTail = '';
-      await this.write(new TextEncoder().encode(MANAGEMENT_COMMAND));
+      const epoch = this.ioEpoch;
+      await this.write(new TextEncoder().encode(MANAGEMENT_COMMAND), () => {
+        if (this.readFault || this.state !== 'RAW_CONSOLE' || epoch !== this.ioEpoch) throw error('DISCONNECTED');
+      });
       this.emit('stage', 'console-command-written');
       const ready = await this.readReady(2000);
       if (ready !== MANAGEMENT_READY) throw error('MANAGEMENT_UNAVAILABLE');
@@ -127,6 +143,8 @@ export class DongleUsbTransport {
     });
   }
   assertSession(epoch = this.sessionEpoch) {
+    if (this.readFault) throw this.readFault;
+    if (this.inputLost) throw error('READ_DATA_LOSS');
     if (this.state !== 'NEGOTIATED_SESSION' || epoch !== this.sessionEpoch) throw error('NOT_NEGOTIATED');
     if (this.now() - Math.min(this.lastSend, this.lastInput) >= SESSION_SEND_DEADLINE_MS) {
       this.recoverSession('SESSION_EXPIRED');
@@ -134,7 +152,10 @@ export class DongleUsbTransport {
     }
   }
   async sendRaw(object) {
-    if (this.state === 'NEGOTIATING' && object.type === 'hello') return this.write(encodeFrame(object));
+    if (this.state === 'NEGOTIATING' && object.type === 'hello') {
+      const epoch = this.ioEpoch;
+      return this.write(encodeFrame(object), () => { if (this.readFault || this.state !== 'NEGOTIATING' || epoch !== this.ioEpoch) throw error('DISCONNECTED'); });
+    }
     this.assertSession();
     const epoch = this.sessionEpoch;
     return this.write(encodeFrame(object), () => {
@@ -185,26 +206,73 @@ export class DongleUsbTransport {
       if (object.payload?.ok) pending.resolve(object.payload.result); else pending.reject(Object.assign(error(object.payload?.error?.code || 'ERROR'), { detail: object.payload?.error }));
     } else if (object.type === 'event') this.emit('event', object);
   }
-  async readChunk(timeout) {
-    if (!this.reader) this.reader = this.serial.readable.getReader();
-    const reader = this.reader; let timer;
-    if (!this.pendingRead) this.pendingRead = reader.read();
+  primeRead() {
+    if (this.reader || this.readFault) return;
+    const stream = this.serial.readable;
+    if (!stream) { this.setReadFault(error('DISCONNECTED')); return; }
+    try {
+      this.reader = stream.getReader(); this.readerStream = stream;
+      this.pendingRead = this.reader.read();
+      // A read can fail before the page has installed its listeners.
+      this.pendingRead.catch(() => {});
+    } catch (cause) { this.setReadFault(Object.assign(error('READ_UNAVAILABLE'), { cause })); }
+  }
+  setReadFault(cause) {
+    if (!this.readFault) { this.readFault = cause; this.ioEpoch += 1; this.emit('read-fault', cause); }
+  }
+  resetInputAfterLoss() {
+    this.ioEpoch += 1; this.inputLost = true; this.readBuffer = []; this.consoleTail = ''; this.consoleReady = false;
+    this.consoleQuerySeen = false; this.consoleHandover = true;
+  }
+  async readChunk(timeout, { recoverRaw = false } = {}) {
+    if (this.readFault) throw this.readFault;
+    if (!this.reader) this.primeRead();
+    if (this.readFault) throw this.readFault;
+    const reader = this.reader; const stream = this.readerStream; let timer;
+    if (!this.pendingRead) { this.pendingRead = reader.read(); this.pendingRead.catch(() => {}); }
     const read = this.pendingRead;
-    const result = await Promise.race([read, new Promise((resolve) => { timer = this.setTimer(() => resolve({ timeout: true }), timeout); })]);
-    if (timer) this.clearTimer(timer);
+    let result;
+    try {
+      result = await Promise.race([read, new Promise((resolve) => { timer = this.setTimer(() => resolve({ timeout: true }), timeout); })]);
+    } catch (cause) {
+      if (this.pendingRead === read) this.pendingRead = null;
+      if (this.reader === reader) { this.reader = null; this.readerStream = null; reader.releaseLock(); }
+      this.resetInputAfterLoss();
+      if (!RECOVERABLE_READ_ERRORS.has(cause?.name)) {
+        const failure = Object.assign(error('READ_FATAL'), { cause }); this.setReadFault(failure); throw failure;
+      }
+      this.readErrors += 1;
+      this.emit('read-error', { name: cause.name, recovering: recoverRaw && this.state === 'RAW_CONSOLE' });
+      if (!recoverRaw || this.state !== 'RAW_CONSOLE') throw Object.assign(error('READ_DATA_LOSS'), { cause });
+      if (this.readErrors > READ_RECOVERY_LIMIT) {
+        const failure = Object.assign(error('READ_RECOVERY_EXHAUSTED'), { cause }); this.setReadFault(failure); throw failure;
+      }
+      const deadline = (globalThis.performance?.now() ?? Date.now()) + READ_REPLACEMENT_WAIT_MS;
+      while ((globalThis.performance?.now() ?? Date.now()) < deadline) {
+        const replacement = this.serial.readable;
+        if (replacement && replacement !== stream) { this.emit('read-recovered', { name: cause.name }); return null; }
+        await sleep(10);
+      }
+      const failure = Object.assign(error('READ_REPLACEMENT_UNAVAILABLE'), { cause }); this.setReadFault(failure); throw failure;
+    } finally { if (timer) this.clearTimer(timer); }
     if (result.timeout) return null;
     if (this.pendingRead === read) this.pendingRead = null;
-    if (result.done) throw error('DISCONNECTED');
+    if (result.done) {
+      if (this.reader === reader) { this.reader = null; this.readerStream = null; reader.releaseLock(); }
+      const failure = error('DISCONNECTED'); if (this.state !== 'RECOVERING') this.setReadFault(failure); throw failure;
+    }
+    this.readErrors = 0;
     return [...result.value];
   }
   startRawMonitor() {
     this.rawWanted = true; this.rawMonitoring = true;
+    if (this.readFault) return;
     if (this.state !== 'RAW_CONSOLE' || this.rawTask) return;
     this.rawTask = (async () => {
       try {
         while (this.rawMonitoring && this.state === 'RAW_CONSOLE') {
           if (this.readBuffer.length) await this.consumeConsoleBytes(this.readBuffer.splice(0));
-          const chunk = await this.readChunk(20);
+          const chunk = await this.readChunk(20, { recoverRaw: true });
           if (chunk) this.readBuffer.push(...chunk);
         }
       } catch (cause) { if (this.rawMonitoring && this.state === 'RAW_CONSOLE') this.emit('raw-error', cause); }
@@ -216,8 +284,9 @@ export class DongleUsbTransport {
       this.consoleTail = (this.consoleTail + String.fromCharCode(byte)).slice(-32);
       if (this.consoleTail.endsWith(CONSOLE_CURSOR_QUERY)) {
         this.consoleQuerySeen = true; this.consoleReady = false;
+        const epoch = this.ioEpoch;
         await this.write(CONSOLE_CURSOR_REPLY, () => {
-          if (this.state !== 'RAW_CONSOLE') throw error('NOT_RAW_CONSOLE');
+          if (epoch !== this.ioEpoch || this.readFault || this.state !== 'RAW_CONSOLE') throw error('NOT_RAW_CONSOLE');
         });
       }
       if (/(?:^|[\r\n\0])> $/.test(this.consoleTail)) this.consoleReady = true;
@@ -229,12 +298,12 @@ export class DongleUsbTransport {
     const start = clock();
     while (true) {
       if (this.readBuffer.length) await this.consumeConsoleBytes(this.readBuffer.splice(0));
-      if (this.consoleReady) { this.consoleHandover = false; return; }
+      if (this.consoleReady) { this.consoleHandover = false; this.inputLost = false; return; }
       const elapsed = clock() - start;
       const partialQuery = [1, 2, 3].some((length) => this.consoleTail.endsWith(CONSOLE_CURSOR_QUERY.slice(0, length)));
       if (!this.consoleHandover && !this.consoleQuerySeen && !partialQuery && elapsed >= INITIAL_CONSOLE_LISTEN_MS) return;
       if (elapsed >= CONSOLE_SYNC_TIMEOUT_MS) throw error('CONSOLE_SYNC_TIMEOUT');
-      const chunk = await this.readChunk(Math.min(20, CONSOLE_SYNC_TIMEOUT_MS - elapsed));
+      const chunk = await this.readChunk(Math.min(20, CONSOLE_SYNC_TIMEOUT_MS - elapsed), { recoverRaw: true });
       if (chunk) this.readBuffer.push(...chunk);
     }
   }
@@ -326,16 +395,16 @@ export class DongleUsbTransport {
   }
   async performDisconnect(reason) {
     if (this.cleanupPromise) await this.cleanupPromise;
-    this.rawWanted = false;
+    this.rawWanted = false; this.ioEpoch += 1;
     this.state = 'RECOVERING'; this.invalidateSession(reason);
     await this.pauseRawMonitor();
     // Snapshot the promise before cancel: the reader loop may clear the field.
     const reader = this.reader; const pendingRead = this.pendingRead;
-    if (reader && pendingRead && reader.cancel) await reader.cancel();
+    if (reader && pendingRead && reader.cancel) { try { await reader.cancel(); } catch (_) { /* an errored stream may already be closed */ } }
     if (pendingRead) await pendingRead.catch(() => {});
     if (this.sessionTask) await this.sessionTask;
     this.sessionTask = null; this.pendingRead = null;
-    if (reader) { reader.releaseLock(); if (this.reader === reader) this.reader = null; }
+    if (reader && this.reader === reader) { reader.releaseLock(); this.reader = null; this.readerStream = null; }
     await this.writeTail.catch(() => {});
     this.state = 'RAW_CONSOLE'; this.emit('state', this.state);
   }

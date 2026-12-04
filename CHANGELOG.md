@@ -9,6 +9,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Recover the browser serial reader from bounded non-fatal stream errors and
+  require a fresh console prompt after data loss. Hardware retesting is pending.
+
 - Synchronize browser USB management with the console prompt after a session,
   answering fragmented cursor-position queries before reactivation. Physical
   validation of this browser change is pending.
