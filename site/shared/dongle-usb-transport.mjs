@@ -10,6 +10,24 @@ const SESSION_SEND_DEADLINE_MS = 5500;
 const SESSION_RECOVERY_MS = 7000;
 
 export class DongleUsbTransport {
+  // The normal management connection owns opening and signal initialization.
+  // Keep these calls separate and ordered: this sequence was validated on the
+  // integrated Dongle-M USB connection. It is not the flasher reset sequence.
+  static async open(serial, { serialOptions = { baudRate: 115200, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' }, transportOptions = {} } = {}) {
+    await serial.open(serialOptions);
+    let stage = 'requestToSend';
+    try {
+      await serial.setSignals({ requestToSend: false });
+      stage = 'dataTerminalReady';
+      await serial.setSignals({ dataTerminalReady: false });
+    } catch (cause) {
+      const failure = Object.assign(error('SIGNAL_SETUP_FAILED'), { stage, cause, portOpen: true });
+      try { await serial.close(); failure.portOpen = false; }
+      catch (cleanupError) { failure.cleanupError = cleanupError; }
+      throw failure;
+    }
+    return new DongleUsbTransport(serial, transportOptions);
+  }
   constructor(serial, { now = () => globalThis.performance?.now() ?? Date.now(), setTimer = (...args) => globalThis.setTimeout(...args), clearTimer = (...args) => globalThis.clearTimeout(...args) } = {}) {
     this.serial = serial; this.now = now; this.setTimer = setTimer; this.clearTimer = clearTimer;
     this.state = 'RAW_CONSOLE'; this.sessionId = null; this.pending = null; this.usedIds = new Set(); this.nextId = 1;

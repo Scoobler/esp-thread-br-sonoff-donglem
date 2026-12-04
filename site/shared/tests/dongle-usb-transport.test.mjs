@@ -14,6 +14,58 @@ class FakeSerial {
   write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text === 'dongle usb-management\r\n') { if (this.rawBeforeReady) this.push(`${this.rawBeforeReady}\r\n`); if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; if (frame.type === 'close') this.push(encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} })); else if (frame.type === 'hello') this.push(encodeFrame({ v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
 }
 
+test('management open awaits RTS then DTR before any reader or negotiation', async () => {
+  const serial = new FakeSerial(); const calls = []; let finishRts; let finishDtr;
+  serial.open = async (options) => { calls.push(['open', options]); };
+  serial.setSignals = (signals) => { calls.push(['signal', signals]); return new Promise((resolve) => { if ('requestToSend' in signals) finishRts = resolve; else finishDtr = resolve; }); };
+  serial.close = async () => { calls.push(['close']); };
+  const opening = DongleUsbTransport.open(serial);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls.map((item) => item[0]), ['open', 'signal']);
+  assert.deepEqual(calls[1][1], { requestToSend: false });
+  assert.equal(serial.readerLocked, false); assert.equal(serial.writes.length, 0);
+  finishRts(); await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls[2], ['signal', { dataTerminalReady: false }]);
+  assert.equal(serial.readerLocked, false); assert.equal(serial.writes.length, 0);
+  finishDtr(); const transport = await opening;
+  await transport.activate('0123456789abcdef0123456789abcdef'); await transport.close();
+  await transport.disconnect(); await serial.close();
+  assert.deepEqual(calls.map((item) => item[0]), ['open', 'signal', 'signal', 'close']);
+});
+
+for (const failingSignal of ['requestToSend', 'dataTerminalReady']) {
+  test(`management open handles ${failingSignal} failure without starting serial I/O`, async () => {
+    const serial = new FakeSerial(); const calls = []; const cause = new Error('signal rejected');
+    serial.open = async () => { calls.push('open'); };
+    serial.setSignals = async (signals) => { const name = Object.keys(signals)[0]; calls.push(name); if (name === failingSignal) throw cause; };
+    serial.close = async () => { calls.push('close'); };
+    await assert.rejects(DongleUsbTransport.open(serial), (e) => e.code === 'SIGNAL_SETUP_FAILED' && e.stage === failingSignal && e.cause === cause && e.portOpen === false);
+    assert.deepEqual(calls, failingSignal === 'requestToSend' ? ['open', 'requestToSend', 'close'] : ['open', 'requestToSend', 'dataTerminalReady', 'close']);
+    assert.equal(serial.readerLocked, false); assert.equal(serial.writes.length, 0);
+  });
+}
+
+test('failed serial open does not set signals or attempt close', async () => {
+  const serial = new FakeSerial(); const calls = []; const cause = new Error('open failed');
+  serial.open = async () => { calls.push('open'); throw cause; };
+  serial.setSignals = async () => { calls.push('signal'); }; serial.close = async () => { calls.push('close'); };
+  await assert.rejects(DongleUsbTransport.open(serial), (e) => e === cause);
+  assert.deepEqual(calls, ['open']);
+});
+
+test('management open retains close failure and open-port status for caller recovery', async () => {
+  const serial = new FakeSerial(); const signalError = new Error('signal failure'); const closeError = new Error('close failure');
+  serial.open = async () => {}; serial.setSignals = async () => { throw signalError; }; serial.close = async () => { throw closeError; };
+  await assert.rejects(DongleUsbTransport.open(serial), (e) => e.code === 'SIGNAL_SETUP_FAILED' && e.cause === signalError && e.cleanupError === closeError && e.portOpen === true);
+});
+
+test('each reopened management connection initializes signals again', async () => {
+  const serial = new FakeSerial(); const calls = [];
+  serial.open = async () => calls.push('open'); serial.setSignals = async (signals) => calls.push(Object.keys(signals)[0]); serial.close = async () => calls.push('close');
+  for (let i = 0; i < 2; i += 1) { const transport = await DongleUsbTransport.open(serial); await transport.disconnect(); await serial.close(); }
+  assert.deepEqual(calls, ['open', 'requestToSend', 'dataTerminalReady', 'close', 'open', 'requestToSend', 'dataTerminalReady', 'close']);
+});
+
 test('console activation waits for exact READY before negotiation and binary HELLO', async () => {
   const serial = new FakeSerial({ rawBeforeReady: 'esp32>' }); const transport = new DongleUsbTransport(serial);
   await transport.activate('0123456789abcdef0123456789abcdef');

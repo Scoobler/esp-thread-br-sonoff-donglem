@@ -9,6 +9,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Initialize normal USB management connections with separately awaited RTS
+  false then DTR false calls, following a physically tested non-resetting
+  sequence. The integrated browser change still requires hardware retesting.
+
 - Recover browser USB management after a session deadline even if heartbeat
   transmission is suspended; reject stale queued operations and restore raw
   monitoring before a new session. Physical validation is still required.
