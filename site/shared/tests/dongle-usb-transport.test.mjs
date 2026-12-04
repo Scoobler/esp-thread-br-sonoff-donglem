@@ -5,8 +5,8 @@ import { decodeFrame, encodeFrame } from '../dongle-usb-protocol.mjs';
 
 class FakeSerial {
   constructor({ rawBeforeAck = '', rawBeforeReady = '', badFirstAck = false, blockedWrites = false, unavailable = false } = {}) {
-    this.queue = []; this.waiters = []; this.writes = []; this.writerLocked = false; this.rawBeforeAck = rawBeforeAck; this.rawBeforeReady = rawBeforeReady; this.badFirstAck = badFirstAck; this.negotiateCount = 0; this.blockedWrites = blockedWrites; this.unavailable = unavailable;
-    this.readable = { getReader: () => { const owner = this; const reader = { read() { if (this !== reader) throw new TypeError('Illegal invocation'); return owner.read(); }, cancel() { if (this !== reader) throw new TypeError('Illegal invocation'); while (owner.waiters.length) owner.waiters.shift()({ done: true }); return Promise.resolve(); }, releaseLock() { if (this !== reader) throw new TypeError('Illegal invocation'); } }; return reader; } };
+    this.readerLocked = false; this.queue = []; this.waiters = []; this.writes = []; this.writerLocked = false; this.rawBeforeAck = rawBeforeAck; this.rawBeforeReady = rawBeforeReady; this.badFirstAck = badFirstAck; this.negotiateCount = 0; this.blockedWrites = blockedWrites; this.unavailable = unavailable;
+    this.readable = { getReader: () => { if (this.readerLocked) throw new TypeError('readable locked'); this.readerLocked = true; const owner = this; const reader = { read() { if (this !== reader) throw new TypeError('Illegal invocation'); return owner.read(); }, cancel() { if (this !== reader) throw new TypeError('Illegal invocation'); while (owner.waiters.length) owner.waiters.shift()({ done: true }); return Promise.resolve(); }, releaseLock() { if (this !== reader) throw new TypeError('Illegal invocation'); owner.readerLocked = false; } }; return reader; } };
     this.writable = { getWriter: () => { if (this.writerLocked) throw new TypeError('locked'); this.writerLocked = true; const owner = this; const writer = { write(bytes) { if (this !== writer) throw new TypeError('Illegal invocation'); return owner.write(bytes); }, abort() { if (this !== writer) throw new TypeError('Illegal invocation'); return Promise.resolve(); }, releaseLock() { if (this !== writer) throw new TypeError('Illegal invocation'); owner.writerLocked = false; } }; return writer; } };
   }
   read() { if (this.queue.length) return Promise.resolve({ value: this.queue.shift(), done: false }); return new Promise((resolve) => this.waiters.push(resolve)); }
@@ -103,4 +103,28 @@ test('default native timer bindings preserve the required global receiver', asyn
     const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
     await transport.negotiate('0123456789abcdef0123456789abcdef'); await transport.disconnect();
   } finally { globalThis.setTimeout = originalSet; globalThis.clearTimeout = originalClear; }
+});
+
+test('raw monitoring shares the reader across repeated activation, RPC and CLOSE', async () => {
+  const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial); const raw = [];
+  transport.on('raw', (text) => raw.push(text));
+  transport.startRawMonitor(); serial.push('startup\r\n');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  for (let i = 0; i < 3; i += 1) {
+    await transport.activate('0123456789abcdef0123456789abcdef');
+    const response = transport.request('device.get_info');
+    await new Promise((resolve) => setImmediate(resolve));
+    const request = serial.writes.map((bytes) => { try { return decodeFrame(bytes).object; } catch { return null; } }).filter((frame) => frame?.type === 'request').at(-1);
+    serial.push(encodeFrame({ v: 1, type: 'response', session_id: transport.sessionId, request_id: request.request_id, payload: { ok: true, result: { cycle: i } } }));
+    assert.deepEqual(await response, { cycle: i });
+    // Simulate CLOSE ACK and trailing worker output in a single serial read.
+    const write = serial.write.bind(serial);
+    serial.write = (bytes) => { let frame; try { frame = decodeFrame(bytes).object; } catch {} if (frame?.type !== 'close') return write(bytes); serial.writes.push(new Uint8Array(bytes)); const ack = encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} }); const tail = new TextEncoder().encode('worker stopped\r\n'); serial.push(Uint8Array.from([...ack, ...tail])); return Promise.resolve(); };
+    await transport.close(); serial.write = write;
+    transport.startRawMonitor();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  assert.match(raw.join(''), /startup/);
+  assert.equal(raw.join('').split('worker stopped').length - 1, 3);
+  await transport.disconnect(); assert.equal(serial.readerLocked, false); assert.equal(serial.waiters.length, 0);
 });

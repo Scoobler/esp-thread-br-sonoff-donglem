@@ -9,6 +9,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Share one browser serial reader between raw monitoring and USB management,
+  preserving trailing console output across repeated sessions. Simulated
+  regression tests passed; hardware validation remains outstanding.
+
 - Move the USB management session to a dedicated task with bounded
   session buffers, checked UART writes, and HELLO negotiation before session
   establishment. This change still requires target and hardware validation.
