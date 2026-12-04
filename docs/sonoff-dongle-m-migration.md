@@ -2,7 +2,7 @@
 
 This document records the important engineering decisions behind migrating the original Sonoff Dongle-M OpenThread Border Router proof-of-concept to the current upstream-based implementation.
 
-It is intended as a reference for future maintenance and upstream updates. Installation and user documentation belongs in the main `README.md`.
+It is intended as a historical technical reference for future maintenance and upstream updates, not an active instruction document. Candidate-specific gates, old baselines, plans and decisions describe the state at the time recorded. Follow the current `AGENTS.md` and user-approved scope for ongoing work. Installation and user documentation belongs in the main `README.md`.
 
 ---
 
@@ -824,9 +824,11 @@ Local hardware-qualification candidate:
   6,946,816 bytes, SHA-256
   `5154ba0b55370725d8d016abf6859fa7b2a0135cf6a28eff7d94e6863efbb3e6`.
 
-This candidate has software validation only.  It requires physical normal and
-fault-hold qualification; this record authorizes neither release promotion nor
-public publication.
+This candidate has software validation only. Normal CLOSE fencing is not the
+complete deterministic USB architecture: the subsequent readiness review
+identified unresolved busy-to-idle admission and abnormal recovery. Complete
+those implementation gaps before full physical normal/fault-hold qualification.
+This record authorizes neither flashing, release promotion nor public publication.
 
 ---
 
@@ -834,9 +836,9 @@ public publication.
 
 Future upstream updates should follow a simple gated process:
 
-1. Fetch/rebase against current Espressif upstream.
+1. Fetch current `origin/main` and Espressif upstream; inspect the upstream-only range. Merge on a dedicated upstream-sync branch using the normal merge workflow in `AGENTS.md`; do not rebase published `main`.
 2. Review the Dongle-M-specific delta.
-3. Build with the validated ESP-IDF toolchain.
+3. Build with the ESP-IDF toolchain required by the upstream revision and record its exact version.
 4. Generate the merged ESP32 image.
 5. Hardware test the generated image.
 6. Publish only after hardware validation passes.
