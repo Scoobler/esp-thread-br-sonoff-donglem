@@ -38,6 +38,7 @@
 #include "dongle_m_rcp_update.h"
 #include "dongle_m_rcp_probe.h"
 #include "dongle_m_usb_management.h"
+#include "dongle_m_console.h"
 #include "esp_br_board.h"
 #include "esp_br_web.h"
 #include "ot_examples_common.h"
@@ -143,7 +144,7 @@ void app_main(void)
     /* Essential diagnostics must survive an unavailable/exhausted RCP. */
     dongle_m_led_init();
 #if CONFIG_OPENTHREAD_CLI
-    ot_console_start();
+    ESP_ERROR_CHECK(dongle_m_console_start());
 #endif
     /* The manager re-validates before every destructive attempt; this catches
      * a bad linked bundle before network initialization as well. */

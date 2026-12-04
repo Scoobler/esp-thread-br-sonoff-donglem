@@ -4,14 +4,14 @@ import { DongleUsbTransport } from '../dongle-usb-transport.mjs';
 import { decodeFrame, encodeFrame } from '../dongle-usb-protocol.mjs';
 
 class FakeSerial {
-  constructor({ rawBeforeAck = '', rawBeforeReady = '', badFirstAck = false, blockedWrites = false, unavailable = false } = {}) {
-    this.readerLocked = false; this.queue = []; this.waiters = []; this.writes = []; this.writerLocked = false; this.rawBeforeAck = rawBeforeAck; this.rawBeforeReady = rawBeforeReady; this.badFirstAck = badFirstAck; this.negotiateCount = 0; this.blockedWrites = blockedWrites; this.unavailable = unavailable;
+  constructor({ rawBeforeAck = '', rawBeforeReady = '', badFirstAck = false, blockedWrites = false, unavailable = false, busyReservation = false, busyActivation = false, challengeNonce = null } = {}) {
+    this.readerLocked = false; this.queue = []; this.waiters = []; this.writes = []; this.writerLocked = false; this.rawBeforeAck = rawBeforeAck; this.rawBeforeReady = rawBeforeReady; this.badFirstAck = badFirstAck; this.negotiateCount = 0; this.blockedWrites = blockedWrites; this.unavailable = unavailable; this.busyReservation = busyReservation; this.busyActivation = busyActivation; this.challengeNonce = challengeNonce;
     this.readable = { getReader: () => { if (this.readerLocked) throw new TypeError('readable locked'); this.readerLocked = true; const owner = this; const reader = { read() { if (this !== reader) throw new TypeError('Illegal invocation'); return owner.read(); }, cancel() { if (this !== reader) throw new TypeError('Illegal invocation'); while (owner.waiters.length) owner.waiters.shift()({ done: true }); return Promise.resolve(); }, releaseLock() { if (this !== reader) throw new TypeError('Illegal invocation'); owner.readerLocked = false; } }; return reader; } };
     this.writable = { getWriter: () => { if (this.writerLocked) throw new TypeError('locked'); this.writerLocked = true; const owner = this; const writer = { write(bytes) { if (this !== writer) throw new TypeError('Illegal invocation'); return owner.write(bytes); }, abort() { if (this !== writer) throw new TypeError('Illegal invocation'); return Promise.resolve(); }, releaseLock() { if (this !== writer) throw new TypeError('Illegal invocation'); owner.writerLocked = false; } }; return writer; } };
   }
   read() { if (this.queue.length) return Promise.resolve({ value: this.queue.shift(), done: false }); return new Promise((resolve) => this.waiters.push(resolve)); }
   push(bytes) { const value = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(bytes); const waiter = this.waiters.shift(); if (waiter) waiter({ value, done: false }); else this.queue.push(value); }
-  write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text === 'dongle usb-management\r\n') { if (this.rawBeforeReady) this.push(`${this.rawBeforeReady}\r\n`); if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (text.startsWith('DMUSB/1 RELEASE ')) { this.push('DMUSB/1 CONSOLE\r\n'); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; if (frame.type === 'close') { this.push(encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} })); this.push('DMUSB/1 IDLE 0000000000000000\r\n'); } else if (frame.type === 'hello') this.push(encodeFrame({ v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
+  write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text.startsWith('\x1dDMCON/1 RESERVE ')) { const nonce = text.slice('\x1dDMCON/1 RESERVE '.length).trim(); if (this.busyReservation) this.push(`DMCON/1 BUSY ${nonce}\r\n`); else { this.challenge = 'fedcba9876543210fedcba9876543210'; this.push(`DMCON/1 CHALLENGE ${this.challengeNonce || nonce} ${this.challenge}\r\n`); } } else if (text.startsWith('\x1dDMCON/1 ACTIVATE ')) { const nonce = text.split(' ')[2]; if (this.busyActivation) this.push(`DMCON/1 BUSY ${nonce}\r\n`); else if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text === 'dongle usb-management\r\n') { if (this.rawBeforeReady) this.push(`${this.rawBeforeReady}\r\n`); if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (text.startsWith('DMUSB/1 RELEASE ')) { this.push('DMUSB/1 CONSOLE\r\n'); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; if (frame.type === 'close') { this.push(encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} })); this.push('DMUSB/1 IDLE 0000000000000000\r\n'); } else if (frame.type === 'hello') this.push(encodeFrame({ v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
 }
 
 test('management open awaits RTS then DTR before any reader or negotiation', async () => {
@@ -28,7 +28,7 @@ test('management open awaits RTS then DTR before any reader or negotiation', asy
   assert.deepEqual(calls[2], ['signal', { dataTerminalReady: false }]);
   assert.equal(serial.readerLocked, false); assert.equal(serial.writes.length, 0);
   finishDtr(); const transport = await opening;
-  await transport.activate('0123456789abcdef0123456789abcdef'); await transport.close();
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' }); await transport.close();
   await transport.disconnect(); await serial.close();
   assert.deepEqual(calls.map((item) => item[0]), ['open', 'signal', 'signal', 'close']);
 });
@@ -66,22 +66,51 @@ test('each reopened management connection initializes signals again', async () =
   assert.deepEqual(calls, ['open', 'requestToSend', 'dataTerminalReady', 'close', 'open', 'requestToSend', 'dataTerminalReady', 'close']);
 });
 
-test('console activation waits for exact READY before negotiation and binary HELLO', async () => {
-  const serial = new FakeSerial({ rawBeforeReady: 'esp32>' }); const transport = new DongleUsbTransport(serial);
-  await transport.activate('0123456789abcdef0123456789abcdef');
+test('Stage 6D activation echoes a fresh board challenge before READY and binary HELLO', async () => {
+  const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'stage6d' });
   const textWrites = serial.writes.map((bytes) => new TextDecoder().decode(bytes));
-  assert.equal(textWrites[0], 'dongle usb-management\r\n');
-  assert.match(textWrites[1], /^DMUSB\/1 NEGOTIATE /);
-  assert.equal(serial.writes[2].at(-1), 0);
+  assert.equal(textWrites[0], '\x1dDMCON/1 RESERVE 0123456789abcdef0123456789abcdef\r\n');
+  assert.equal(textWrites[1], '\x1dDMCON/1 ACTIVATE 0123456789abcdef0123456789abcdef fedcba9876543210fedcba9876543210\r\n');
+  assert.match(textWrites[2], /^DMUSB\/1 NEGOTIATE /);
+  assert.equal(serial.writes[3].at(-1), 0);
   await transport.close();
+});
+
+test('activation requires deliberate firmware selection before any control write', async () => {
+  const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
+  await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef'), (e) => e.code === 'FIRMWARE_MODE_REQUIRED');
+  assert.equal(serial.writes.length, 0);
+  await transport.disconnect();
+});
+
+test('board BUSY at reservation or activation never sends negotiation or binary data', async () => {
+  for (const busyOption of ['busyReservation', 'busyActivation']) {
+    const serial = new FakeSerial({ [busyOption]: true }); const transport = new DongleUsbTransport(serial);
+    await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'stage6d' }), (e) => e.code === 'BUSY');
+    const writes = serial.writes.map((bytes) => new TextDecoder().decode(bytes));
+    assert.equal(writes.length, busyOption === 'busyReservation' ? 1 : 2);
+    assert.equal(writes.some((line) => line.startsWith('DMUSB/1 NEGOTIATE ')), false);
+    assert.equal(serial.writes.some((bytes) => bytes.at(-1) === 0), false);
+    await transport.disconnect();
+  }
+});
+
+test('mismatched board challenge never produces an ACTIVATE or negotiation write', async () => {
+  const serial = new FakeSerial({ challengeNonce: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }); const transport = new DongleUsbTransport(serial);
+  await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'stage6d' }));
+  const writes = serial.writes.map((bytes) => new TextDecoder().decode(bytes));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].startsWith('\x1dDMCON/1 RESERVE '), true);
+  await transport.disconnect();
 });
 
 test('unavailable console management fails without negotiation bytes and permits retry', async () => {
   const serial = new FakeSerial({ unavailable: true }); const transport = new DongleUsbTransport(serial);
-  await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef'), (e) => e.code === 'NEGOTIATION_TIMEOUT');
+  await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' }), (e) => e.code === 'NEGOTIATION_TIMEOUT');
   assert.equal(serial.writes.length, 1);
   serial.unavailable = false;
-  await transport.activate('0123456789abcdef0123456789abcdef');
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' });
   await transport.disconnect();
 });
 
@@ -151,7 +180,7 @@ test('suspending heartbeat retains expiry detection and recovers raw output befo
   let now = 10000; const serial = new FakeSerial(); const raw = []; const states = [];
   const transport = new DongleUsbTransport(serial, { now: () => now });
   transport.on('raw', (text) => raw.push(text)); transport.on('state', (state) => states.push(state));
-  transport.startRawMonitor(); await transport.activate('0123456789abcdef0123456789abcdef');
+  transport.startRawMonitor(); await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' });
   transport.suspendHeartbeat();
   const pending = transport.request('device.get_info', {}, 30000);
   await new Promise((resolve) => setImmediate(resolve));
@@ -168,7 +197,7 @@ test('suspending heartbeat retains expiry detection and recovers raw output befo
   await new Promise((resolve) => setTimeout(resolve, 35));
   assert.match(raw.join(''), /delayed worker output/);
   assert.equal(serial.writes.length, beforeExpiry, 'no RPC or CLOSE bytes after expiry');
-  await transport.activate('fedcba9876543210fedcba9876543210');
+  await transport.activate('fedcba9876543210fedcba9876543210', { firmwareMode: 'legacy-v2' });
   assert.equal(transport.state, 'NEGOTIATED_SESSION');
   assert.ok(states.includes('RECOVERING')); assert.ok(states.includes('RAW_CONSOLE'));
   await transport.close(); await transport.disconnect();
@@ -176,7 +205,7 @@ test('suspending heartbeat retains expiry detection and recovers raw output befo
 
 test('expired queued session writes never reach the serial port', async () => {
   let now = 10000; const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial, { now: () => now });
-  await transport.activate('0123456789abcdef0123456789abcdef'); transport.suspendHeartbeat();
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' }); transport.suspendHeartbeat();
   let release; transport.writeTail = new Promise((resolve) => { release = resolve; });
   const pending = transport.request('device.get_info', {}, 30000); const count = serial.writes.length;
   now += 7001; transport.deadlineTimer._onTimeout();
@@ -187,17 +216,17 @@ test('expired queued session writes never reach the serial port', async () => {
 
 test('recovery holds activation until the device idle window has elapsed', async () => {
   let now = 10000; const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial, { now: () => now });
-  await transport.activate('0123456789abcdef0123456789abcdef'); transport.suspendHeartbeat();
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' }); transport.suspendHeartbeat();
   now += 5500; transport.deadlineTimer._onTimeout();
   assert.equal(transport.state, 'RECOVERING');
-  await assert.rejects(transport.activate('fedcba9876543210fedcba9876543210'), (e) => e.code === 'BUSY');
+  await assert.rejects(transport.activate('fedcba9876543210fedcba9876543210', { firmwareMode: 'legacy-v2' }), (e) => e.code === 'BUSY');
   await transport.close(); assert.equal(transport.state, 'RAW_CONSOLE');
   await transport.disconnect();
 });
 
 test('a request that times out while queued is not transmitted later', async () => {
   const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
-  await transport.activate('0123456789abcdef0123456789abcdef'); transport.suspendHeartbeat();
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' }); transport.suspendHeartbeat();
   let release; transport.writeTail = new Promise((resolve) => { release = resolve; });
   const count = serial.writes.length;
   await assert.rejects(transport.request('device.get_info', {}, 10), (e) => e.code === 'TIMEOUT');
@@ -222,7 +251,7 @@ test('raw monitoring shares the reader across repeated activation, RPC and CLOSE
   transport.startRawMonitor(); serial.push('startup\r\n');
   await new Promise((resolve) => setTimeout(resolve, 30));
   for (let i = 0; i < 3; i += 1) {
-    await transport.activate('0123456789abcdef0123456789abcdef');
+    await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' });
     const response = transport.request('device.get_info');
     await new Promise((resolve) => setImmediate(resolve));
     const request = serial.writes.map((bytes) => { try { return decodeFrame(bytes).object; } catch { return null; } }).filter((frame) => frame?.type === 'request').at(-1);
@@ -281,14 +310,14 @@ for (const monitoring of [true, false]) {
     transport.on('raw', (text) => raw.push(text));
     if (monitoring) transport.startRawMonitor();
     for (let i = 0; i < 3; i += 1) {
-      await transport.activate('0123456789abcdef0123456789abcdef');
+      await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' });
       const rpc = transport.request('device.get_info');
       await new Promise((resolve) => setImmediate(resolve));
       const requests = serial.writes.filter((b) => b.at(-1) === 0).map((b) => { try { return decodeFrame(b).object; } catch { return null; } }).filter((o) => o?.type === 'request');
       serial.push(encodeFrame({ v: 1, type: 'response', session_id: transport.sessionId, request_id: requests.at(-1).request_id, payload: { ok: true, result: { cycle: i } } }));
       assert.deepEqual(await rpc, { cycle: i }); await transport.close();
     }
-    await transport.activate('fedcba9876543210fedcba9876543210');
+    await transport.activate('fedcba9876543210fedcba9876543210', { firmwareMode: 'legacy-v2' });
     assert.deepEqual(serial.events, ['command', 'reply', 'reply', 'command', 'reply', 'reply', 'command', 'reply', 'reply', 'command']);
     assert.match(raw.join(''), /worker stopped/); await transport.disconnect(); assert.equal(serial.readerLocked, false);
   });
@@ -296,33 +325,33 @@ for (const monitoring of [true, false]) {
 
 test('plain console prompt supports repeated activation without cursor responses', async () => {
   const serial = new CursorConsoleSerial(false); const transport = new DongleUsbTransport(serial);
-  await transport.activate('0123456789abcdef0123456789abcdef'); await transport.close();
-  await transport.activate('fedcba9876543210fedcba9876543210');
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' }); await transport.close();
+  await transport.activate('fedcba9876543210fedcba9876543210', { firmwareMode: 'legacy-v2' });
   assert.deepEqual(serial.events, ['command', 'command']); await transport.disconnect();
 });
 
 test('missing console prompt times out without transmitting a management command', async () => {
   const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
-  await transport.activate('0123456789abcdef0123456789abcdef'); await transport.close();
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' }); await transport.close();
   const count = serial.writes.length;
-  await assert.rejects(transport.activate('fedcba9876543210fedcba9876543210'), (e) => e.code === 'CONSOLE_SYNC_TIMEOUT');
+  await assert.rejects(transport.activate('fedcba9876543210fedcba9876543210', { firmwareMode: 'legacy-v2' }), (e) => e.code === 'CONSOLE_SYNC_TIMEOUT');
   assert.equal(serial.writes.length, count); assert.equal(transport.state, 'RAW_CONSOLE');
-  serial.push('\r\n> '); await transport.activate('fedcba9876543210fedcba9876543210'); await transport.disconnect();
+  serial.push('\r\n> '); await transport.activate('fedcba9876543210fedcba9876543210', { firmwareMode: 'legacy-v2' }); await transport.disconnect();
 });
 
 test('raw monitoring answers queries even before activation is requested', async () => {
   const serial = new CursorConsoleSerial(true); const transport = new DongleUsbTransport(serial);
-  transport.startRawMonitor(); await transport.activate('0123456789abcdef0123456789abcdef'); await transport.close();
+  transport.startRawMonitor(); await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' }); await transport.close();
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.deepEqual(serial.events, ['command', 'reply', 'reply']);
-  await transport.activate('fedcba9876543210fedcba9876543210');
+  await transport.activate('fedcba9876543210fedcba9876543210', { firmwareMode: 'legacy-v2' });
   assert.deepEqual(serial.events, ['command', 'reply', 'reply', 'command']); await transport.disconnect();
 });
 
 test('cursor-query bytes inside a management frame never trigger terminal replies', async () => {
   const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial); const events = [];
   transport.on('event', (item) => events.push(item));
-  await transport.activate('0123456789abcdef0123456789abcdef');
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' });
   serial.push(encodeFrame({ v: 1, type: 'event', session_id: transport.sessionId, payload: { text: '\x1b[6n' } }));
   await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal(events.length, 1);
@@ -334,7 +363,7 @@ test('initial fragmented query cannot be mistaken for an idle plain console', as
   const serial = new CursorConsoleSerial(true); const transport = new DongleUsbTransport(serial);
   serial.readyForCommand = false; serial.push('\x1b[');
   setTimeout(() => serial.push('6n\0'), 200);
-  await transport.activate('0123456789abcdef0123456789abcdef');
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' });
   assert.deepEqual(serial.events, ['reply', 'reply', 'command']); await transport.disconnect();
 });
 
@@ -378,7 +407,7 @@ test('initial overrun releases reader, replaces stream and waits for a fresh pro
   await waitUntil(() => recovered.length === 1);
   assert.deepEqual(calls, ['open', 'requestToSend', 'dataTerminalReady']); assert.equal(openOptions.bufferSize, 65536);
   assert.ok(serial.releases >= 1); assert.equal(serial.writes.length, 0);
-  const activation = transport.activate('0123456789abcdef0123456789abcdef');
+  const activation = transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' });
   await new Promise((resolve) => setTimeout(resolve, 30)); assert.equal(serial.writes.length, 0);
   serial.push('\r\n> '); await activation; assert.equal(transport.state, 'NEGOTIATED_SESSION');
   await transport.disconnect(); assert.equal(serial.readerLocked, false);
@@ -386,7 +415,7 @@ test('initial overrun releases reader, replaces stream and waits for a fresh pro
 
 test('recoverable read error during console sync discards partial query and resumes on replacement', async () => {
   const serial = new ErrorStreamSerial(); const transport = new DongleUsbTransport(serial);
-  const activation = transport.activate('0123456789abcdef0123456789abcdef');
+  const activation = transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' });
   await waitUntil(() => serial.waiters.length > 0); serial.push('\x1b[');
   await waitUntil(() => serial.waiters.length > 0); serial.fail('FramingError');
   await waitUntil(() => serial.releases === 1); serial.push('\r\n> ');
@@ -399,7 +428,7 @@ test('fatal read error blocks management and releases reader', async () => {
   transport.on('read-fault', (failure) => faults.push(failure.code)); transport.startRawMonitor();
   await waitUntil(() => serial.waiters.length > 0); serial.fail('NetworkError', false);
   await waitUntil(() => faults.length > 0); assert.deepEqual(faults, ['READ_FATAL']); assert.equal(serial.readerLocked, false);
-  await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef'), (e) => e.code === 'READ_FATAL');
+  await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' }), (e) => e.code === 'READ_FATAL');
   await assert.rejects(transport.negotiate('0123456789abcdef0123456789abcdef'), (e) => e.code === 'READ_FATAL');
   assert.equal(serial.writes.length, 0); await transport.disconnect();
 });
@@ -413,7 +442,7 @@ test('missing replacement stream fails boundedly without issuing a command', asy
 
 test('session read loss rejects pending RPC and does not replay it', async () => {
   const serial = new ErrorStreamSerial(); const transport = new DongleUsbTransport(serial);
-  await transport.activate('0123456789abcdef0123456789abcdef');
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' });
   let admission; transport.on('read-error', () => { admission = transport.request('device.get_info').catch((e) => e.code); });
   const request = transport.request('device.get_info', {}, 30000); await waitUntil(() => serial.waiters.length > 0);
   serial.fail('BufferOverrunError'); await assert.rejects(request, (e) => e.code === 'READ_DATA_LOSS');

@@ -5,6 +5,7 @@ const error = (code) => Object.assign(new Error(code), { code });
 const WRITE_BUDGET_MS = 1000;
 const MANAGEMENT_COMMAND = 'dongle usb-management\r\n';
 const MANAGEMENT_READY = 'DMUSB/1 READY\r\n';
+const ACTIVATION_PREFIX = '\x1dDMCON/1 RESERVE ';
 const MANAGEMENT_IDLE_PREFIX = 'DMUSB/1 IDLE ';
 const MANAGEMENT_CONSOLE_PREFIX = 'DMUSB/1 CONSOLE';
 const CONSOLE_CURSOR_QUERY = '\x1b[6n';
@@ -98,7 +99,41 @@ export class DongleUsbTransport {
       throw cause;
     }
   }
-  async activate(nonce) {
+  async activate(nonce, { firmwareMode } = {}) {
+    if (firmwareMode !== 'stage6d' && firmwareMode !== 'legacy-v2') throw error('FIRMWARE_MODE_REQUIRED');
+    if (!/^[0-9a-f]{32}$/.test(nonce)) throw error('INVALID_NONCE');
+    if (firmwareMode === 'legacy-v2') return this.#activateLegacy(nonce);
+    return this.#activateStage6D(nonce);
+  }
+  async #activateStage6D(nonce) {
+    if (this.readFault) throw this.readFault;
+    if (this.state !== 'RAW_CONSOLE' || this.consoleSyncing) throw error('BUSY');
+    this.consoleSyncing = true;
+    await this.pauseRawMonitor();
+    this.emit('stage', 'reservation-start');
+    try {
+      const epoch = this.ioEpoch;
+      await this.write(new TextEncoder().encode(`${ACTIVATION_PREFIX}${nonce}\r\n`), () => {
+        if (this.readFault || this.state !== 'RAW_CONSOLE' || epoch !== this.ioEpoch) throw error('DISCONNECTED');
+      });
+      this.emit('stage', 'reservation-written');
+      const challenge = await this.readChallenge(nonce, 1500);
+      await this.write(new TextEncoder().encode(`\x1dDMCON/1 ACTIVATE ${nonce} ${challenge}\r\n`), () => {
+        if (this.readFault || this.state !== 'RAW_CONSOLE' || epoch !== this.ioEpoch) throw error('DISCONNECTED');
+      });
+      this.emit('stage', 'activation-written');
+      const ready = await this.readActivationReady(nonce, 2000);
+      if (ready !== MANAGEMENT_READY) throw error('MANAGEMENT_UNAVAILABLE');
+      this.emit('stage', 'ready-matched');
+      return await this.negotiate(nonce);
+    } catch (cause) {
+      this.emit('stage', 'activation-failed');
+      if (cause.code !== 'BUSY') await this.disconnect(cause.code || 'MANAGEMENT_UNAVAILABLE');
+      else if (this.rawWanted) this.startRawMonitor();
+      throw cause;
+    } finally { this.consoleSyncing = false; }
+  }
+  async #activateLegacy(nonce) {
     if (this.readFault) throw this.readFault;
     if (this.state !== 'RAW_CONSOLE' || this.consoleSyncing) throw error('BUSY');
     this.consoleSyncing = true;
@@ -346,6 +381,32 @@ export class DongleUsbTransport {
       this.emit('raw', line);
     }
     throw error('MANAGEMENT_UNAVAILABLE');
+  }
+  async readActivationReady(nonce, timeout) {
+    const start = this.now();
+    const busy = `DMCON/1 BUSY ${nonce}\r\n`;
+    while (this.now() - start < timeout) {
+      const line = await this.readLine(timeout - (this.now() - start));
+      if (line === MANAGEMENT_READY) return line;
+      if (line === busy) throw error('BUSY');
+      this.emit('raw', line);
+    }
+    throw error('MANAGEMENT_UNAVAILABLE');
+  }
+  async readChallenge(nonce, timeout) {
+    const start = this.now();
+    const prefix = `DMCON/1 CHALLENGE ${nonce} `;
+    const busy = `DMCON/1 BUSY ${nonce}\r\n`;
+    while (this.now() - start < timeout) {
+      const line = await this.readLine(timeout - (this.now() - start));
+      if (line === busy) throw error('BUSY');
+      if (line.startsWith(prefix) && line.endsWith('\r\n')) {
+        const challenge = line.slice(prefix.length, -2);
+        if (/^[0-9a-f]{32}$/.test(challenge)) return challenge;
+      }
+      this.emit('raw', line);
+    }
+    throw error('RESERVATION_TIMEOUT');
   }
   async readIdle(timeout) {
     const start = this.now();

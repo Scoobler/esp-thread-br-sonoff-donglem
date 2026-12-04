@@ -66,6 +66,8 @@ static esp_err_t s_result;
 static const char *s_stage;
 static unsigned s_tx_count, s_tx_errors;
 static UBaseType_t s_stack_low_water;
+static uint8_t s_console_pending[sizeof(s_input)];
+static size_t s_console_pending_length;
 
 static esp_err_t write_bytes(const uint8_t *data, size_t length)
 {
@@ -346,7 +348,13 @@ static esp_err_t run_release(const uint8_t *pending, size_t pending_length)
             length = 0;
             continue;
         }
-        return write_text("DMUSB/1 CONSOLE\r\n");
+        esp_err_t err = write_text("DMUSB/1 CONSOLE\r\n");
+        if (err == ESP_OK && pending_length != 0) {
+            if (pending_length > sizeof(s_console_pending)) pending_length = sizeof(s_console_pending);
+            memcpy(s_console_pending, pending, pending_length);
+            s_console_pending_length = pending_length;
+        }
+        return err;
     }
     return ESP_ERR_TIMEOUT;
 }
@@ -553,6 +561,7 @@ esp_err_t dongle_m_usb_management_command(void)
     if (!busy) s_command_running = true;
     taskEXIT_CRITICAL(&s_command_mux);
     if (busy) return ESP_ERR_INVALID_STATE;
+    s_console_pending_length = 0;
     s_done = xSemaphoreCreateBinary();
     if (s_done == NULL) {
         taskENTER_CRITICAL(&s_command_mux);
@@ -580,6 +589,20 @@ esp_err_t dongle_m_usb_management_command(void)
     return result;
 }
 
+size_t dongle_m_usb_management_take_console_input(uint8_t *destination, size_t capacity)
+{
+    if (destination == NULL || capacity == 0) return 0;
+    size_t length = s_console_pending_length < capacity ? s_console_pending_length : capacity;
+    if (length != 0) {
+        memcpy(destination, s_console_pending, length);
+        memmove(s_console_pending, s_console_pending + length, s_console_pending_length - length);
+        s_console_pending_length -= length;
+    }
+    return length;
+}
+
 #else
 esp_err_t dongle_m_usb_management_command(void) { return ESP_ERR_NOT_SUPPORTED; }
+size_t dongle_m_usb_management_take_console_input(uint8_t *destination, size_t capacity)
+{ (void)destination; (void)capacity; return 0; }
 #endif

@@ -61,7 +61,7 @@ static void test_hello(void) {
     assert(out_len == strlen("DMUSB/1 READY\r\nDMUSB/1 ACK 0123456789abcdef0123456789abcdef\r\n"));
     reset(); append(neg); frame("{\"v\":1,\"type\":\"request\",\"request_id\":0,\"payload\":{}}");
     assert(dongle_m_usb_management_command() == ESP_ERR_INVALID_ARG);
-    reset(); append(neg); frame(hello); frame("{\"v\":1,\"type\":\"close\",\"session_id\":\"0000000000000000\",\"payload\":{}}"); append(release);
+    reset(); append(neg); frame(hello); frame("{\"v\":1,\"type\":\"close\",\"session_id\":\"0000000000000000\",\"payload\":{}}"); append(release); append("version\r\n");
     inject_output = 1;
     assert(dongle_m_usb_management_command() == ESP_OK); assert(!s_command_running && !s_output_active && hook == NULL);
     const char *prefix = "DMUSB/1 READY\r\nDMUSB/1 ACK 0123456789abcdef0123456789abcdef\r\n";
@@ -72,6 +72,11 @@ static void test_hello(void) {
     decoded[n] = 0; assert(strstr((char *)decoded, "\"type\":\"hello_ack\""));
     assert(output_contains("DMUSB/1 IDLE 0000000000000000\r\n"));
     assert(output_contains("DMUSB/1 CONSOLE\r\n"));
+    uint8_t console_input[32] = {0};
+    size_t console_input_length = dongle_m_usb_management_take_console_input(console_input, sizeof(console_input));
+    assert(console_input_length == strlen("version\r\n"));
+    assert(memcmp(console_input, "version\r\n", console_input_length) == 0);
+    assert(dongle_m_usb_management_take_console_input(console_input, sizeof(console_input)) == 0);
 }
 static void test_capabilities(void) {
     reset(); cJSON *result = cJSON_CreateObject(); assert(result && add_capabilities(result));

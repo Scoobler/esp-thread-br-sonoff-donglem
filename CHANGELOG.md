@@ -9,6 +9,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Give the Dongle-M a board-owned UART console reader with bounded command
+  queuing, explicit BUSY replies and a fresh challenge before USB management
+  activation. Preserve coalesced console input after the normal CLOSE release
+  fence and add bounded abnormal-return input quarantine. Physical qualification
+  remains pending.
+
 - Make the private USB-management console return deterministic after a normal
   CLOSE: firmware retains UART receive ownership through a fresh release token,
   and the browser waits for its matching console-return marker before resuming
