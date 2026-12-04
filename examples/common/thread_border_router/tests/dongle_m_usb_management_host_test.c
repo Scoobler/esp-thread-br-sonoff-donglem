@@ -69,6 +69,19 @@ static void test_hello(void) {
     assert(end < out_len && dongle_usb_decode(output_data + start, end - start + 1, decoded, DONGLE_USB_JSON_MAX, &n) == DONGLE_USB_CODEC_OK);
     decoded[n] = 0; assert(strstr((char *)decoded, "\"type\":\"hello_ack\""));
 }
+static void test_capabilities(void) {
+    reset(); cJSON *result = cJSON_CreateObject(); assert(result && add_capabilities(result));
+    const char *enabled[] = {"device_info", "capabilities", "rcp_status", "settings_read"};
+    const char *disabled[] = {"settings_write", "backup", "restore", "rcp_update", "firmware_flash"};
+    for (size_t i = 0; i < sizeof(enabled) / sizeof(enabled[0]); i++) assert(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(result, enabled[i])));
+    for (size_t i = 0; i < sizeof(disabled) / sizeof(disabled[0]); i++) assert(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(result, disabled[i])));
+    cJSON_Delete(result);
+    cJSON *request = cJSON_Parse("{\"request_id\":1,\"operation\":\"rcp.update\"}"); assert(request);
+    uint32_t previous = 0; assert(handle_request(request, "0000000000000000", &previous) == ESP_OK); cJSON_Delete(request);
+    uint8_t decoded[DONGLE_USB_DECODED_MAX + 1]; size_t n = 0;
+    assert(dongle_usb_decode(output_data, out_len, decoded, DONGLE_USB_JSON_MAX, &n) == DONGLE_USB_CODEC_OK);
+    decoded[n] = 0; assert(strstr((char *)decoded, "UNSUPPORTED_OPERATION"));
+}
 static void test_failures(void) {
     reset(); fail_task = 1; assert(dongle_m_usb_management_command() == ESP_ERR_NO_MEM); assert(!s_command_running);
     reset(); fail_semaphore = 1; assert(dongle_m_usb_management_command() == ESP_ERR_NO_MEM); assert(!s_command_running);
@@ -77,4 +90,4 @@ static void test_failures(void) {
     for (size_t i = 1; i < 25; i++) { reset(); append(neg); frame(hello); fail_at = i; esp_err_t err = dongle_m_usb_management_command(); assert(err != ESP_OK); assert(!s_output_active && !s_command_running && hook == NULL); }
     cJSON_InitHooks(NULL);
 }
-int main(void) { test_hello(); test_failures(); puts("management firmware host tests passed"); return 0; }
+int main(void) { test_hello(); test_capabilities(); test_failures(); puts("management firmware host tests passed"); return 0; }
