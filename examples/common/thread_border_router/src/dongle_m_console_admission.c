@@ -1,5 +1,6 @@
 #include "dongle_m_console_admission.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static bool valid_nonce(const char *nonce)
@@ -86,4 +87,19 @@ dongle_m_console_admission_result_t dongle_m_console_activate(
     }
     invalidate(reservation);
     return DONGLE_M_CONSOLE_ADMISSION_ACCEPTED;
+}
+
+size_t dongle_m_console_format_control_response(
+    char *output, size_t output_size, const char *line)
+{
+    if (output == NULL || line == NULL || output_size == 0) return 0;
+    for (const unsigned char *cursor = (const unsigned char *)line; *cursor != '\0'; ++cursor) {
+        if (*cursor < 0x20 || *cursor > 0x7e) return 0;
+    }
+    int length = snprintf(output, output_size, "\r\n%s\r\n", line);
+    if (length < 0 || (size_t)length >= output_size) {
+        output[0] = '\0';
+        return 0;
+    }
+    return (size_t)length;
 }

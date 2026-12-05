@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct {
@@ -34,3 +35,10 @@ dongle_m_console_admission_result_t dongle_m_console_reserve(
 dongle_m_console_admission_result_t dongle_m_console_activate(
     dongle_m_console_reservation_t *reservation, const char *host_nonce,
     const char *challenge, uint32_t now, bool busy);
+
+/* Format one control response as an independently delimited UART line. The
+ * surrounding CRLF protects the frame from adjacent asynchronous console text.
+ * Returns the number of bytes to transmit (excluding NUL), or zero on invalid
+ * input or insufficient output space. */
+size_t dongle_m_console_format_control_response(
+    char *output, size_t output_size, const char *line);

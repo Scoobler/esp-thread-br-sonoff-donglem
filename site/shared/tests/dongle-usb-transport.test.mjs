@@ -4,14 +4,14 @@ import { DongleUsbTransport } from '../dongle-usb-transport.mjs';
 import { decodeFrame, encodeFrame } from '../dongle-usb-protocol.mjs';
 
 class FakeSerial {
-  constructor({ rawBeforeAck = '', rawBeforeReady = '', badFirstAck = false, blockedWrites = false, unavailable = false, busyReservation = false, busyActivation = false, challengeNonce = null } = {}) {
-    this.readerLocked = false; this.queue = []; this.waiters = []; this.writes = []; this.writerLocked = false; this.rawBeforeAck = rawBeforeAck; this.rawBeforeReady = rawBeforeReady; this.badFirstAck = badFirstAck; this.negotiateCount = 0; this.blockedWrites = blockedWrites; this.unavailable = unavailable; this.busyReservation = busyReservation; this.busyActivation = busyActivation; this.challengeNonce = challengeNonce;
+  constructor({ rawBeforeAck = '', rawBeforeReady = '', badFirstAck = false, blockedWrites = false, unavailable = false, busyReservation = false, busyActivation = false, challengeNonce = null, interleavedBusyReservation = false, framedControlResponses = false } = {}) {
+    this.readerLocked = false; this.queue = []; this.waiters = []; this.writes = []; this.writerLocked = false; this.rawBeforeAck = rawBeforeAck; this.rawBeforeReady = rawBeforeReady; this.badFirstAck = badFirstAck; this.negotiateCount = 0; this.blockedWrites = blockedWrites; this.unavailable = unavailable; this.busyReservation = busyReservation; this.busyActivation = busyActivation; this.challengeNonce = challengeNonce; this.interleavedBusyReservation = interleavedBusyReservation; this.framedControlResponses = framedControlResponses;
     this.readable = { getReader: () => { if (this.readerLocked) throw new TypeError('readable locked'); this.readerLocked = true; const owner = this; const reader = { read() { if (this !== reader) throw new TypeError('Illegal invocation'); return owner.read(); }, cancel() { if (this !== reader) throw new TypeError('Illegal invocation'); while (owner.waiters.length) owner.waiters.shift()({ done: true }); return Promise.resolve(); }, releaseLock() { if (this !== reader) throw new TypeError('Illegal invocation'); owner.readerLocked = false; } }; return reader; } };
     this.writable = { getWriter: () => { if (this.writerLocked) throw new TypeError('locked'); this.writerLocked = true; const owner = this; const writer = { write(bytes) { if (this !== writer) throw new TypeError('Illegal invocation'); return owner.write(bytes); }, abort() { if (this !== writer) throw new TypeError('Illegal invocation'); return Promise.resolve(); }, releaseLock() { if (this !== writer) throw new TypeError('Illegal invocation'); owner.writerLocked = false; } }; return writer; } };
   }
   read() { if (this.queue.length) return Promise.resolve({ value: this.queue.shift(), done: false }); return new Promise((resolve) => this.waiters.push(resolve)); }
   push(bytes) { const value = bytes instanceof Uint8Array ? bytes : new TextEncoder().encode(bytes); const waiter = this.waiters.shift(); if (waiter) waiter({ value, done: false }); else this.queue.push(value); }
-  write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text.startsWith('\x1dDMCON/1 RESERVE ')) { const nonce = text.slice('\x1dDMCON/1 RESERVE '.length).trim(); if (this.busyReservation) this.push(`DMCON/1 BUSY ${nonce}\r\n`); else { this.challenge = 'fedcba9876543210fedcba9876543210'; this.push(`DMCON/1 CHALLENGE ${this.challengeNonce || nonce} ${this.challenge}\r\n`); } } else if (text.startsWith('\x1dDMCON/1 ACTIVATE ')) { const nonce = text.split(' ')[2]; if (this.busyActivation) this.push(`DMCON/1 BUSY ${nonce}\r\n`); else if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text === 'dongle usb-management\r\n') { if (this.rawBeforeReady) this.push(`${this.rawBeforeReady}\r\n`); if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (text.startsWith('DMUSB/1 RELEASE ')) { this.push('DMUSB/1 CONSOLE\r\n'); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; if (frame.type === 'close') { this.push(encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} })); this.push('DMUSB/1 IDLE 0000000000000000\r\n'); } else if (frame.type === 'hello') this.push(encodeFrame({ v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
+  write(bytes) { if (this.blockedWrites) return new Promise(() => {}); this.writes.push(new Uint8Array(bytes)); const text = new TextDecoder().decode(bytes); if (text.startsWith('\x1dDMCON/1 RESERVE ')) { const nonce = text.slice('\x1dDMCON/1 RESERVE '.length).trim(); if (this.busyReservation) { const body = `DMCON/1 BUSY ${nonce}\r\n`; const busy = this.framedControlResponses ? `\r\n${body}\r\n` : body; this.push(this.interleavedBusyReservation ? `Nam\r\n${body}\r\ne of command\r\n` : busy); } else { this.challenge = 'fedcba9876543210fedcba9876543210'; const challenge = `DMCON/1 CHALLENGE ${this.challengeNonce || nonce} ${this.challenge}\r\n`; this.push(this.framedControlResponses ? `\r\n${challenge}\r\n` : challenge); } } else if (text.startsWith('\x1dDMCON/1 ACTIVATE ')) { const nonce = text.split(' ')[2]; if (this.busyActivation) this.push(`DMCON/1 BUSY ${nonce}\r\n`); else if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text === 'dongle usb-management\r\n') { if (this.rawBeforeReady) this.push(`${this.rawBeforeReady}\r\n`); if (!this.unavailable) this.push('DMUSB/1 READY\r\n'); } else if (text.startsWith('DMUSB/1 NEGOTIATE ')) { const nonce = text.split(' ')[2].trim(); this.negotiateCount += 1; if (this.rawBeforeAck) this.push(`${this.rawBeforeAck}\r\n`); this.push(`DMUSB/1 ACK ${this.badFirstAck && this.negotiateCount === 1 ? 'ffffffffffffffffffffffffffffffff' : nonce}\r\n`); } else if (text.startsWith('DMUSB/1 RELEASE ')) { this.push('DMUSB/1 CONSOLE\r\n'); } else if (bytes.at(-1) === 0) { const frame = decodeFrame(bytes).object; if (frame.type === 'close') { this.push(encodeFrame({ v: 1, type: 'close_ack', session_id: frame.session_id, payload: {} })); this.push('DMUSB/1 IDLE 0000000000000000\r\n'); } else if (frame.type === 'hello') this.push(encodeFrame({ v: 1, type: 'hello_ack', session_id: '0123456789abcdef', payload: {} })); } return Promise.resolve(); }
 }
 
 test('management open awaits RTS then DTR before any reader or negotiation', async () => {
@@ -77,6 +77,16 @@ test('Stage 6D activation echoes a fresh board challenge before READY and binary
   await transport.close();
 });
 
+test('production activation accepts CRLF-guarded control responses', async () => {
+  const serial = new FakeSerial({ framedControlResponses: true }); const transport = new DongleUsbTransport(serial);
+  await transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'stage6d' });
+  const textWrites = serial.writes.map((bytes) => new TextDecoder().decode(bytes));
+  assert.equal(textWrites[0], '\x1dDMCON/1 RESERVE 0123456789abcdef0123456789abcdef\r\n');
+  assert.equal(textWrites[1], '\x1dDMCON/1 ACTIVATE 0123456789abcdef0123456789abcdef fedcba9876543210fedcba9876543210\r\n');
+  assert.match(textWrites[2], /^DMUSB\/1 NEGOTIATE /);
+  await transport.close();
+});
+
 test('activation requires deliberate firmware selection before any control write', async () => {
   const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
   await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef'), (e) => e.code === 'FIRMWARE_MODE_REQUIRED');
@@ -94,6 +104,14 @@ test('board BUSY at reservation or activation never sends negotiation or binary 
     assert.equal(serial.writes.some((bytes) => bytes.at(-1) === 0), false);
     await transport.disconnect();
   }
+});
+
+test('production parser recognizes a framed BUSY response amid console output', async () => {
+  const serial = new FakeSerial({ busyReservation: true, interleavedBusyReservation: true }); const transport = new DongleUsbTransport(serial);
+  await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'stage6d' }), (e) => e.code === 'BUSY');
+  assert.equal(serial.writes.length, 1);
+  assert.match(new TextDecoder().decode(serial.writes[0]), /^\x1dDMCON\/1 RESERVE /);
+  await transport.disconnect();
 });
 
 test('mismatched board challenge never produces an ACTIVATE or negotiation write', async () => {

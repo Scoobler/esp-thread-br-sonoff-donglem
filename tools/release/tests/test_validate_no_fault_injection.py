@@ -13,8 +13,11 @@ class ProductionGuardTest(unittest.TestCase):
     def test_release_workflow_calls_guard_before_packaging(self):
         workflow = (MODULE_PATH.parents[2] / ".github/workflows/build_dongle_m.yml").read_text(encoding="utf-8")
         guard = 'python3 tools/release/validate_no_fault_injection.py "${generated_sdkconfig}"'
-        self.assertIn(guard, workflow)
+        self.assertIn('generated_sdkconfig="examples/basic_thread_border_router/build-sonoff-dongle-m/config/sdkconfig.json"', workflow)
+        guard_step = workflow.index("- name: Reject development diagnostics in production sdkconfig")
+        self.assertLess(guard_step, workflow.index("- name: Create merged flash image"))
         self.assertLess(workflow.index(guard), workflow.index("- name: Create merged flash image"))
+        self.assertLess(workflow.index(guard), workflow.index("- name: Create persistent-settings-preserving USB upgrade image"))
 
     def test_only_explicit_false_is_accepted(self):
         with tempfile.TemporaryDirectory() as directory:

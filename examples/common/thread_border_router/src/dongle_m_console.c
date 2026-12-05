@@ -101,11 +101,22 @@ static void quarantine_abnormal_return(void)
     if (total == RECOVERY_MAX_BYTES) (void)uart_flush_input(CONSOLE_UART);
 }
 
+static void write_control_response(const char *line)
+{
+    /* uart_write_bytes holds the driver TX mutex for this whole bounded write.
+     * VFS console output writes a character at a time, so guard both sides of
+     * the frame with CRLF to keep protocol records line-delimited even when a
+     * command is printing concurrently. This never waits for command completion. */
+    char framed[128];
+    size_t length = dongle_m_console_format_control_response(framed, sizeof(framed), line);
+    if (length != 0) (void)uart_write_bytes(CONSOLE_UART, framed, length);
+}
+
 static void send_busy(const char *nonce)
 {
     char response[64];
-    snprintf(response, sizeof(response), "DMCON/1 BUSY %s\r\n", nonce);
-    write_text(response);
+    snprintf(response, sizeof(response), "DMCON/1 BUSY %s", nonce);
+    write_control_response(response);
 }
 
 static bool is_management_command(const char *input)
@@ -143,8 +154,8 @@ static void handle_control_line(const char *line)
         }
         if (result != DONGLE_M_CONSOLE_ADMISSION_RESERVED) return;
         char response[112];
-        snprintf(response, sizeof(response), "DMCON/1 CHALLENGE %s %s\r\n", nonce, s_reservation.challenge);
-        write_text(response);
+        snprintf(response, sizeof(response), "DMCON/1 CHALLENGE %s %s", nonce, s_reservation.challenge);
+        write_control_response(response);
         return;
     }
     if (control != DONGLE_M_CONSOLE_CONTROL_ACTIVATE) return;

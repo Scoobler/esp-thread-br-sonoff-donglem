@@ -7,6 +7,43 @@
 static const char host[] = "0123456789abcdef0123456789abcdef";
 static const char challenge[] = "fedcba9876543210fedcba9876543210";
 
+
+static bool contains_crlf_line(const char *stream, const char *expected)
+{
+    size_t expected_length = strlen(expected);
+    const char *line = stream;
+    for (const char *cursor = stream; ; ++cursor) {
+        if (cursor[0] == '\r' && cursor[1] == '\n') {
+            if ((size_t)(cursor - line) == expected_length &&
+                memcmp(line, expected, expected_length) == 0) return true;
+            line = cursor + 2;
+            ++cursor;
+        } else if (*cursor == '\0') {
+            return false;
+        }
+    }
+}
+
+static void test_control_response_stays_delimited_during_console_output(void)
+{
+    const char expected[] = "DMCON/1 BUSY 0123456789abcdef0123456789abcdef";
+    char framed[128];
+    size_t length = dongle_m_console_format_control_response(framed, sizeof(framed), expected);
+    assert(length == strlen(expected) + 4);
+    assert(memcmp(framed, "\r\nDMCON/1 BUSY ", strlen("\r\nDMCON/1 BUSY ")) == 0);
+    assert(memcmp(framed + length - 2, "\r\n", 2) == 0);
+
+    /* Model independent console writes on either side of the atomic UART
+     * control write. The protocol record must still occupy its own line. */
+    char stream[256];
+    size_t used = (size_t)snprintf(stream, sizeof(stream), "Nam%s%s", framed, "e of command\r\n");
+    assert(used < sizeof(stream));
+    assert(contains_crlf_line(stream, expected));
+
+    assert(dongle_m_console_format_control_response(framed, sizeof(framed), "DMCON/1 BUSY\r\n") == 0);
+    assert(dongle_m_console_format_control_response(framed, 4, expected) == 0);
+}
+
 static void test_control_grammar(void)
 {
     char parsed_host[33], parsed_challenge[33];
@@ -60,6 +97,7 @@ int main(void)
     test_stale_mismatch_and_expiry();
     test_busy_invalid_and_wraparound();
     test_control_grammar();
-    puts("dongle_m_console_admission_test: 4 groups passed");
+    test_control_response_stays_delimited_during_console_output();
+    puts("dongle_m_console_admission_test: 5 groups passed");
     return 0;
 }
