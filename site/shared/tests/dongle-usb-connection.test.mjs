@@ -75,6 +75,7 @@ test('physical Web Serial disconnect clears state and reconnect auto-opens with 
   const port = new Port(); const serial = new Serial(port);
   const manager = new DongleUsbConnection(serial, { nonceFactory: () => '1234567890abcdef'.repeat(2) });
   const sessions = []; manager.on('connected', (session) => sessions.push(session.session_id));
+  const states = []; manager.on('state', (state) => states.push(state));
   await manager.start();
   let disconnected;
   manager.on('disconnected', (reason) => { disconnected = reason; });
@@ -87,6 +88,7 @@ test('physical Web Serial disconnect clears state and reconnect auto-opens with 
   assert.ok(manager.port); assert.equal(manager.transport.state, 'NEGOTIATED_SESSION');
   assert.equal(serial.requestCount, 1); // the previously granted physical port was reopened
   assert.equal(sessions.length, 2); assert.notEqual(sessions[0], sessions[1]);
+  assert.equal(states.filter((state) => state === 'CONNECTING').length, 2);
   await manager.close();
 });
 

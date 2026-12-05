@@ -70,6 +70,7 @@ export class DongleUsbConnection {
     if (!this.serial?.requestPort || !this.serial?.addEventListener) throw failure('WEB_SERIAL_UNAVAILABLE');
     if (this.disconnectCleanup) await this.disconnectCleanup;
     this.port = port;
+    this.emit('state', 'CONNECTING');
     this.serial.addEventListener('disconnect', this.onSerialDisconnect);
     try {
       await this.openTransport(port);
