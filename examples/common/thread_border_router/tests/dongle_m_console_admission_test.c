@@ -42,7 +42,12 @@ static void test_stale_mismatch_and_expiry(void)
 static void test_busy_invalid_and_wraparound(void)
 {
     dongle_m_console_reservation_t reservation = {0};
+    assert(dongle_m_console_reserve(&reservation, host, challenge, 1, 50, false) == DONGLE_M_CONSOLE_ADMISSION_RESERVED);
     assert(dongle_m_console_reserve(&reservation, host, challenge, 1, 50, true) == DONGLE_M_CONSOLE_ADMISSION_BUSY);
+    assert(!reservation.active);
+    assert(dongle_m_console_activate(&reservation, host, challenge, 2, false) == DONGLE_M_CONSOLE_ADMISSION_STALE);
+    assert(dongle_m_console_reserve(&reservation, host, challenge, 1, 50, false) == DONGLE_M_CONSOLE_ADMISSION_RESERVED);
+    assert(dongle_m_console_activate(&reservation, host, challenge, 2, true) == DONGLE_M_CONSOLE_ADMISSION_BUSY);
     assert(!reservation.active);
     assert(dongle_m_console_reserve(&reservation, "0123456789abcdef0123456789abcdeZ", challenge, 1, 50, false) == DONGLE_M_CONSOLE_ADMISSION_INVALID);
     assert(dongle_m_console_reserve(&reservation, host, challenge, UINT32_MAX - 10, 20, false) == DONGLE_M_CONSOLE_ADMISSION_RESERVED);

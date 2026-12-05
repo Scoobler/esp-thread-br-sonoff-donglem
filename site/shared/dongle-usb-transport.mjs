@@ -112,6 +112,10 @@ export class DongleUsbTransport {
     await this.pauseRawMonitor();
     this.emit('stage', 'reservation-start');
     try {
+      // Receive loss invalidates the console boundary. Require a fresh prompt
+      // before sending another reservation so stale control/input bytes cannot
+      // be mistaken for a new owner handoff.
+      if (this.inputLost || this.consoleHandover) await this.synchronizeConsole();
       const epoch = this.ioEpoch;
       await this.write(new TextEncoder().encode(`${ACTIVATION_PREFIX}${nonce}\r\n`), () => {
         if (this.readFault || this.state !== 'RAW_CONSOLE' || epoch !== this.ioEpoch) throw error('DISCONNECTED');
@@ -326,7 +330,7 @@ export class DongleUsbTransport {
           if (epoch !== this.ioEpoch || this.readFault || this.state !== 'RAW_CONSOLE') throw error('NOT_RAW_CONSOLE');
         });
       }
-      if (/(?:^|[\r\n\0])> $/.test(this.consoleTail)) this.consoleReady = true;
+      if (/(?:^|[\r\n\0])(?:dongle)?> $/.test(this.consoleTail)) this.consoleReady = true;
     }
     this.emit('raw', new TextDecoder().decode(new Uint8Array(bytes)));
   }

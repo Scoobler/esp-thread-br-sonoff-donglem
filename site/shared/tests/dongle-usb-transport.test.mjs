@@ -105,6 +105,18 @@ test('mismatched board challenge never produces an ACTIVATE or negotiation write
   await transport.disconnect();
 });
 
+test('Stage 6D activation waits for a fresh console prompt after receive loss', async () => {
+  const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
+  transport.resetInputAfterLoss();
+  const activation = transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'stage6d' });
+  await waitUntil(() => serial.waiters.length > 0);
+  assert.equal(serial.writes.length, 0);
+  serial.push('\r\ndongle> ');
+  await activation;
+  assert.equal(new TextDecoder().decode(serial.writes[0]), '\x1dDMCON/1 RESERVE 0123456789abcdef0123456789abcdef\r\n');
+  await transport.close(); await transport.disconnect();
+});
+
 test('unavailable console management fails without negotiation bytes and permits retry', async () => {
   const serial = new FakeSerial({ unavailable: true }); const transport = new DongleUsbTransport(serial);
   await assert.rejects(transport.activate('0123456789abcdef0123456789abcdef', { firmwareMode: 'legacy-v2' }), (e) => e.code === 'NEGOTIATION_TIMEOUT');
