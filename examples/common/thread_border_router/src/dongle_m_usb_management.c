@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "cJSON.h"
@@ -21,6 +22,9 @@
 #include "dongle_m_rcp_manager.h"
 #include "dongle_m_settings.h"
 #include "dongle_usb_codec.h"
+#if CONFIG_ESP_BR_SETTINGS
+#include "esp_br_settings.h"
+#endif
 
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
 
@@ -38,6 +42,13 @@
 #define USB_TASK_PRIORITY 5
 #define USB_RESIDUAL_DRAIN_MS 20
 #define USB_RESIDUAL_DRAIN_MAX DONGLE_USB_WIRE_MAX
+#if CONFIG_ESP_BR_SETTINGS
+#define USB_BACKUP_MAX_BYTES ESP_BR_SETTINGS_RESTORE_MAX_JSON_BYTES
+#else
+#define USB_BACKUP_MAX_BYTES 0u
+#endif
+#define USB_BACKUP_CHUNK_BYTES 512u
+#define USB_TRANSFER_IDLE_TIMEOUT_MS 30000u
 
 typedef struct {
     char records[USB_LOG_RECORDS][USB_LOG_RECORD_MAX];
@@ -68,6 +79,30 @@ static unsigned s_tx_count, s_tx_errors;
 static UBaseType_t s_stack_low_water;
 static uint8_t s_console_pending[sizeof(s_input)];
 static size_t s_console_pending_length;
+typedef struct {
+    uint8_t *bytes;
+    size_t length;
+    size_t offset;
+    uint32_t crc;
+    uint32_t next_sequence;
+    TickType_t touched;
+    bool restoring;
+} usb_transfer_t;
+static usb_transfer_t s_transfer;
+
+static void wipe_json_strings(cJSON *item)
+{
+    for (; item; item = item->next) {
+        if (cJSON_IsString(item) && item->valuestring) memset(item->valuestring, 0, strlen(item->valuestring));
+        wipe_json_strings(item->child);
+    }
+}
+
+static void secure_delete_json(cJSON *item)
+{
+    wipe_json_strings(item);
+    cJSON_Delete(item);
+}
 
 static esp_err_t write_bytes(const uint8_t *data, size_t length)
 {
@@ -179,11 +214,20 @@ static esp_err_t write_text(const char *text)
 
 static esp_err_t send_json(const cJSON *object)
 {
-    if (!cJSON_PrintPreallocated((cJSON *)object, s_print, sizeof(s_print), false)) return ESP_ERR_INVALID_SIZE;
+    if (!cJSON_PrintPreallocated((cJSON *)object, s_print, sizeof(s_print), false)) {
+        memset(s_print, 0, sizeof(s_print));
+        return ESP_ERR_INVALID_SIZE;
+    }
     size_t wire_length = 0;
     dongle_usb_codec_error_t codec = dongle_usb_encode((const uint8_t *)s_print, strlen(s_print), s_wire, sizeof(s_wire), &wire_length);
-    if (codec != DONGLE_USB_CODEC_OK) return ESP_ERR_INVALID_SIZE;
-    return write_bytes(s_wire, wire_length);
+    if (codec != DONGLE_USB_CODEC_OK) {
+        memset(s_print, 0, sizeof(s_print)); memset(s_wire, 0, sizeof(s_wire));
+        return ESP_ERR_INVALID_SIZE;
+    }
+    esp_err_t error = write_bytes(s_wire, wire_length);
+    memset(s_print, 0, sizeof(s_print));
+    memset(s_wire, 0, sizeof(s_wire));
+    return error;
 }
 
 /* Envelope builders take ownership of result/error even on failure. */
@@ -209,12 +253,12 @@ static esp_err_t send_response(uint32_t request_id, const char *session_id, cJSO
     if (!item && !error) item = cJSON_CreateObject();
     if (!root || !item || !cJSON_AddBoolToObject(payload, "ok", error == NULL) ||
         !cJSON_AddItemToObject(payload, error ? "error" : "result", item)) {
-        cJSON_Delete(item);
-        cJSON_Delete(root);
+        secure_delete_json(item);
+        secure_delete_json(root);
         return ESP_ERR_NO_MEM;
     }
     esp_err_t err = send_json(root);
-    cJSON_Delete(root);
+    secure_delete_json(root);
     return err;
 }
 
@@ -276,12 +320,76 @@ static bool add_capabilities(cJSON *result)
     if (!cJSON_AddBoolToObject(result, "capabilities", true)) return false;
     if (!cJSON_AddBoolToObject(result, "rcp_status", true)) return false;
     if (!cJSON_AddBoolToObject(result, "settings_read", true)) return false;
-    if (!cJSON_AddBoolToObject(result, "settings_write", false)) return false;
-    if (!cJSON_AddBoolToObject(result, "backup", false)) return false;
-    if (!cJSON_AddBoolToObject(result, "restore", false)) return false;
+    if (!cJSON_AddBoolToObject(result, "settings_write", CONFIG_ESP_BR_SETTINGS != 0)) return false;
+    if (!cJSON_AddBoolToObject(result, "backup", CONFIG_ESP_BR_SETTINGS != 0)) return false;
+    if (!cJSON_AddBoolToObject(result, "restore", CONFIG_ESP_BR_SETTINGS != 0)) return false;
+    if (!cJSON_AddNumberToObject(result, "transfer_max_bytes", USB_BACKUP_MAX_BYTES)) return false;
+    if (!cJSON_AddNumberToObject(result, "transfer_chunk_bytes", USB_BACKUP_CHUNK_BYTES)) return false;
     if (!cJSON_AddBoolToObject(result, "rcp_update", false)) return false;
     if (!cJSON_AddBoolToObject(result, "firmware_flash", false)) return false;
     return true;
+}
+
+static void clear_transfer(void)
+{
+    if (s_transfer.bytes) {
+        memset(s_transfer.bytes, 0, s_transfer.length + 1);
+        free(s_transfer.bytes);
+    }
+    memset(&s_transfer, 0, sizeof(s_transfer));
+}
+
+static bool transfer_expired(void)
+{
+    if (!s_transfer.bytes) return false;
+    if (xTaskGetTickCount() - s_transfer.touched <= pdMS_TO_TICKS(USB_TRANSFER_IDLE_TIMEOUT_MS)) return false;
+    clear_transfer();
+    return true;
+}
+
+static bool get_u32(const cJSON *object, const char *key, uint32_t *value)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(object, key);
+    if (!cJSON_IsNumber(item) || item->valuedouble < 0 || item->valuedouble > UINT32_MAX ||
+        item->valuedouble != (double)(uint32_t)item->valuedouble) return false;
+    *value = (uint32_t)item->valuedouble;
+    return true;
+}
+
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool read_hex_bytes(const cJSON *item, uint8_t *bytes, size_t capacity, size_t *length)
+{
+    if (!cJSON_IsString(item)) return false;
+    size_t hex_length = strlen(item->valuestring);
+    if (hex_length == 0 || (hex_length & 1) || hex_length / 2 > capacity) return false;
+    for (size_t i = 0; i < hex_length / 2; i++) {
+        int hi = hex_digit(item->valuestring[i * 2]);
+        int lo = hex_digit(item->valuestring[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        bytes[i] = (uint8_t)((hi << 4) | lo);
+    }
+    *length = hex_length / 2;
+    return true;
+}
+
+static bool add_hex_bytes(cJSON *result, const uint8_t *bytes, size_t length)
+{
+    static const char digits[] = "0123456789abcdef";
+    char *text = malloc(length * 2 + 1);
+    if (!text) return false;
+    for (size_t i = 0; i < length; i++) { text[i * 2] = digits[bytes[i] >> 4]; text[i * 2 + 1] = digits[bytes[i] & 15]; }
+    text[length * 2] = '\0';
+    bool ok = cJSON_AddStringToObject(result, "data_hex", text) != NULL;
+    memset(text, 0, length * 2);
+    free(text);
+    return ok;
 }
 
 
@@ -300,17 +408,155 @@ static esp_err_t handle_request(const cJSON *root, const char *session_id, uint3
     if (!request_id_valid(request_id, *last_request_id, &id)) return send_error(0, session_id, "DUPLICATE_REQUEST_ID", false);
     *last_request_id = id;
     const cJSON *operation = cJSON_GetObjectItemCaseSensitive(root, "operation");
+    const cJSON *payload = cJSON_GetObjectItemCaseSensitive(root, "payload");
     if (!cJSON_IsString(operation)) return send_error(id, session_id, "INVALID_ARGUMENT", false);
+    if (transfer_expired()) return send_error(id, session_id, "TRANSFER_EXPIRED", false);
     cJSON *result = cJSON_CreateObject();
     if (!result) return ESP_ERR_NO_MEM;
-    bool ok;
+    bool ok = false;
     if (strcmp(operation->valuestring, "device.get_info") == 0) ok = add_info(result);
     else if (strcmp(operation->valuestring, "capabilities.get") == 0) ok = add_capabilities(result);
     else if (strcmp(operation->valuestring, "rcp.get_status") == 0) ok = dongle_m_settings_add_rcp_status(result);
     else if (strcmp(operation->valuestring, "settings.get") == 0) ok = dongle_m_settings_add_usb_readonly(result);
+#if CONFIG_ESP_BR_SETTINGS
+    else if (strcmp(operation->valuestring, "settings.set") == 0) {
+        const cJSON *changes = cJSON_GetObjectItemCaseSensitive(payload, "changes");
+        cJSON *errors = cJSON_CreateObject();
+        ok = errors && esp_br_settings_management_set(changes, result, errors) == ESP_OK;
+        if (!ok && errors) cJSON_AddItemToObject(result, "errors", errors); else cJSON_Delete(errors);
+    } else if (strcmp(operation->valuestring, "wifi.get") == 0) {
+        ok = esp_br_settings_management_wifi_get(result) == ESP_OK;
+    } else if (strcmp(operation->valuestring, "wifi.set") == 0) {
+        ok = esp_br_settings_management_wifi_set(payload, result) == ESP_OK;
+        if (!ok) cJSON_AddStringToObject(result, "status", "failed; configuration unchanged or rollback attempted");
+    } else if (strcmp(operation->valuestring, "dataset.get") == 0) {
+        ok = esp_br_settings_management_dataset_get(result) == ESP_OK;
+    } else if (strcmp(operation->valuestring, "dataset.set") == 0) {
+        ok = esp_br_settings_management_dataset_set(payload, result) == ESP_OK;
+    } else if (strcmp(operation->valuestring, "backup.begin") == 0) {
+        if (s_transfer.bytes) { cJSON_Delete(result); return send_error(id, session_id, "TRANSFER_BUSY", true); }
+        const cJSON *sections = cJSON_GetObjectItemCaseSensitive(payload, "sections");
+        bool device = !sections || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(sections, "device"));
+        bool settings = !sections || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(sections, "advanced_thread"));
+        bool wifi = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(sections, "wifi"));
+        bool dataset = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(sections, "active_thread_dataset"));
+        cJSON *backup = NULL;
+        esp_err_t error = esp_br_settings_management_backup(device, settings, wifi, dataset, &backup);
+        const cJSON *backup_sections = backup ? cJSON_GetObjectItemCaseSensitive(backup, "sections") : NULL;
+        const char *names[] = {"device", "advanced_thread", "wifi", "active_thread_dataset"};
+        bool selected[] = {device, settings, wifi, dataset};
+        bool unavailable = false;
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+            const cJSON *section = cJSON_GetObjectItemCaseSensitive(backup_sections, names[i]);
+            const cJSON *available = cJSON_GetObjectItemCaseSensitive(section, "available");
+            if (selected[i] && cJSON_IsFalse(available)) unavailable = true;
+        }
+        if (unavailable) {
+            secure_delete_json(backup); cJSON_Delete(result);
+            return send_error(id, session_id, "SECTION_UNAVAILABLE", false);
+        }
+        char *json = error == ESP_OK ? cJSON_PrintUnformatted(backup) : NULL;
+        size_t length = json ? strlen(json) : 0;
+        if (!json || length == 0 || length > USB_BACKUP_MAX_BYTES) {
+            if (json) cJSON_free(json);
+            secure_delete_json(backup); cJSON_Delete(result);
+            return send_error(id, session_id, error == ESP_OK ? "TRANSFER_TOO_LARGE" : "SECTION_UNAVAILABLE", false);
+        }
+        s_transfer.bytes = malloc(length + 1);
+        if (!s_transfer.bytes) {
+            cJSON_free(json); secure_delete_json(backup); cJSON_Delete(result);
+            return send_error(id, session_id, "RESOURCE_UNAVAILABLE", true);
+        }
+        memcpy(s_transfer.bytes, json, length);
+        s_transfer.length = length; s_transfer.crc = dongle_usb_crc32(s_transfer.bytes, length);
+        s_transfer.touched = xTaskGetTickCount();
+        memset(json, 0, length);
+        cJSON_free(json); secure_delete_json(backup);
+        ok = cJSON_AddNumberToObject(result, "total_bytes", length) &&
+             cJSON_AddNumberToObject(result, "chunk_bytes", USB_BACKUP_CHUNK_BYTES) &&
+             cJSON_AddNumberToObject(result, "crc32", s_transfer.crc);
+    } else if (strcmp(operation->valuestring, "backup.read") == 0) {
+        uint32_t offset, sequence, length;
+        if (!s_transfer.bytes || s_transfer.restoring || !get_u32(payload, "offset", &offset) ||
+            !get_u32(payload, "sequence", &sequence) || !get_u32(payload, "length", &length) ||
+            offset != s_transfer.offset || sequence != s_transfer.next_sequence || length == 0 ||
+            length > USB_BACKUP_CHUNK_BYTES || length > s_transfer.length - s_transfer.offset) {
+            clear_transfer(); cJSON_Delete(result); return send_error(id, session_id, "INVALID_TRANSFER_RANGE", false);
+        }
+        ok = add_hex_bytes(result, s_transfer.bytes + offset, length);
+        cJSON_AddNumberToObject(result, "offset", offset);
+        cJSON_AddNumberToObject(result, "sequence", sequence);
+        cJSON_AddNumberToObject(result, "length", length);
+        cJSON_AddNumberToObject(result, "crc32", dongle_usb_crc32(s_transfer.bytes + offset, length));
+        s_transfer.offset += length; s_transfer.next_sequence++; s_transfer.touched = xTaskGetTickCount();
+        if (s_transfer.offset == s_transfer.length) cJSON_AddBoolToObject(result, "complete", true);
+    } else if (strcmp(operation->valuestring, "backup.abort") == 0) {
+        clear_transfer(); ok = cJSON_AddBoolToObject(result, "aborted", true);
+    } else if (strcmp(operation->valuestring, "restore.begin") == 0) {
+        uint32_t length, crc;
+        if (s_transfer.bytes || !get_u32(payload, "total_bytes", &length) || !get_u32(payload, "crc32", &crc) ||
+            length == 0 || length > USB_BACKUP_MAX_BYTES) {
+            cJSON_Delete(result); return send_error(id, session_id, "INVALID_TRANSFER_SIZE", false);
+        }
+        s_transfer.bytes = malloc((size_t)length + 1);
+        if (!s_transfer.bytes) { cJSON_Delete(result); return send_error(id, session_id, "RESOURCE_UNAVAILABLE", true); }
+        s_transfer.length = length; s_transfer.crc = crc; s_transfer.restoring = true;
+        s_transfer.touched = xTaskGetTickCount();
+        ok = cJSON_AddNumberToObject(result, "chunk_bytes", USB_BACKUP_CHUNK_BYTES) &&
+             cJSON_AddBoolToObject(result, "ready", true);
+    } else if (strcmp(operation->valuestring, "restore.chunk") == 0) {
+        uint32_t offset, sequence, crc; size_t length = 0;
+        uint8_t chunk[USB_BACKUP_CHUNK_BYTES];
+        const cJSON *data = cJSON_GetObjectItemCaseSensitive(payload, "data_hex");
+        if (!s_transfer.bytes || !s_transfer.restoring || !get_u32(payload, "offset", &offset) ||
+            !get_u32(payload, "sequence", &sequence) || !get_u32(payload, "crc32", &crc) ||
+            offset != s_transfer.offset || sequence != s_transfer.next_sequence ||
+            !read_hex_bytes(data, chunk, sizeof(chunk), &length) || length > s_transfer.length - s_transfer.offset ||
+            dongle_usb_crc32(chunk, length) != crc) {
+            memset(chunk, 0, sizeof(chunk)); clear_transfer(); cJSON_Delete(result);
+            return send_error(id, session_id, "INVALID_TRANSFER_CHUNK", false);
+        }
+        memcpy(s_transfer.bytes + offset, chunk, length); memset(chunk, 0, sizeof(chunk));
+        s_transfer.offset += length; s_transfer.next_sequence++; s_transfer.touched = xTaskGetTickCount();
+        s_transfer.bytes[s_transfer.offset] = '\0';
+        ok = cJSON_AddNumberToObject(result, "received_bytes", s_transfer.offset) != NULL;
+        if (s_transfer.offset == s_transfer.length) cJSON_AddBoolToObject(result, "complete", true);
+    } else if (strcmp(operation->valuestring, "restore.abort") == 0) {
+        clear_transfer(); ok = cJSON_AddBoolToObject(result, "aborted", true);
+    } else if (strcmp(operation->valuestring, "restore.commit") == 0) {
+        if (!s_transfer.bytes || !s_transfer.restoring || s_transfer.offset != s_transfer.length ||
+            dongle_usb_crc32(s_transfer.bytes, s_transfer.length) != s_transfer.crc) {
+            clear_transfer(); cJSON_Delete(result); return send_error(id, session_id, "TRANSFER_INCOMPLETE_OR_CORRUPT", false);
+        }
+        /* Commit is the sole mutation boundary and is never replayed by this transport. */
+        cJSON *service_response = NULL;
+        esp_err_t restore_error = esp_br_settings_management_restore_json((const char *)s_transfer.bytes,
+                                                                          s_transfer.length, &service_response);
+        clear_transfer();
+        if (restore_error != ESP_OK || !service_response) {
+            cJSON_Delete(service_response); cJSON_Delete(result);
+            return send_error(id, session_id, "RESTORE_FAILED", false);
+        }
+        const cJSON *service_error = cJSON_GetObjectItemCaseSensitive(service_response, "error");
+        ok = cJSON_IsNumber(service_error) && service_error->valuedouble == 0;
+        cJSON_AddItemToObject(result, "restore", service_response);
+    }
+#endif
     else { cJSON_Delete(result); return send_error(id, session_id, "UNSUPPORTED_OPERATION", false); }
-    if (!ok) { cJSON_Delete(result); return ESP_ERR_NO_MEM; }
-    return send_response(id, session_id, result, NULL);
+    if (!ok) {
+        cJSON *error = cJSON_CreateObject();
+        if (!error || !cJSON_AddStringToObject(error, "code", "OPERATION_FAILED") ||
+            !cJSON_AddStringToObject(error, "message", "operation failed or is unavailable") ||
+            !cJSON_AddBoolToObject(error, "retryable", false)) {
+            cJSON_Delete(error); cJSON_Delete(result); return ESP_ERR_NO_MEM;
+        }
+        return send_response(id, session_id, result, error);
+    }
+    bool completed_backup_read = strcmp(operation->valuestring, "backup.read") == 0 &&
+                                 s_transfer.bytes && s_transfer.offset == s_transfer.length;
+    esp_err_t response_error = send_response(id, session_id, result, NULL);
+    if (completed_backup_read) clear_transfer();
+    return response_error;
 }
 
 static esp_err_t run_release(const uint8_t *pending, size_t pending_length)
@@ -375,26 +621,29 @@ static esp_err_t run_session(const char *session_id)
                 if (s_input[i] != 0) continue;
                 size_t json_length = 0;
                 dongle_usb_codec_error_t codec = dongle_usb_decode(s_frame, frame_length, s_json, DONGLE_USB_JSON_MAX, &json_length);
+                memset(s_frame, 0, sizeof(s_frame));
                 frame_length = 0;
-                if (codec != DONGLE_USB_CODEC_OK) continue;
+                if (codec != DONGLE_USB_CODEC_OK) { memset(s_json, 0, sizeof(s_json)); continue; }
                 s_json[json_length] = 0;
                 cJSON *root = cJSON_ParseWithLengthOpts((const char *)s_json, json_length + 1, NULL, true);
-                if (!root || !cJSON_IsObject(root)) { cJSON_Delete(root); continue; }
+                if (!root || !cJSON_IsObject(root)) { secure_delete_json(root); continue; }
                 const cJSON *sid = cJSON_GetObjectItemCaseSensitive(root, "session_id");
                 const cJSON *type = cJSON_GetObjectItemCaseSensitive(root, "type");
-                if (!cJSON_IsString(sid) || strcmp(sid->valuestring, session_id) != 0 || !cJSON_IsString(type)) { cJSON_Delete(root); continue; }
+                if (!cJSON_IsString(sid) || strcmp(sid->valuestring, session_id) != 0 || !cJSON_IsString(type)) { secure_delete_json(root); continue; }
                 esp_err_t err = ESP_OK;
                 if (strcmp(type->valuestring, "heartbeat") == 0) {
                     err = send_simple("heartbeat_ack", session_id);
                 } else if (strcmp(type->valuestring, "close") == 0) {
                     err = send_simple("close_ack", session_id);
-                    cJSON_Delete(root);
+                    secure_delete_json(root);
+                    memset(s_json, 0, sizeof(s_json));
                     if (err != ESP_OK) return err;
                     return run_release(s_input + i + 1, (size_t)(received - i - 1));
                 } else if (strcmp(type->valuestring, "request") == 0) {
                     err = handle_request(root, session_id, &last_request_id);
                 }
-                cJSON_Delete(root);
+                secure_delete_json(root);
+                memset(s_json, 0, sizeof(s_json));
                 if (err != ESP_OK) return err;
             }
         }
@@ -471,6 +720,7 @@ static esp_err_t run_negotiation(void)
                 size_t json_length = 0;
                 if (dongle_usb_decode(s_frame, frame_length, s_json, DONGLE_USB_JSON_MAX, &json_length) != DONGLE_USB_CODEC_OK)
                     return ESP_ERR_INVALID_ARG;
+                memset(s_frame, 0, sizeof(s_frame));
                 s_json[json_length] = 0;
                 cJSON *request = cJSON_ParseWithLengthOpts((const char *)s_json, json_length + 1, NULL, true);
                 const cJSON *type = cJSON_GetObjectItemCaseSensitive(request, "type");
@@ -482,7 +732,8 @@ static esp_err_t run_negotiation(void)
                 bool valid = cJSON_IsObject(request) && cJSON_IsString(type) && strcmp(type->valuestring, "hello") == 0 &&
                     cJSON_IsNumber(version) && version->valuedouble == 1 && cJSON_IsNumber(id) && id->valuedouble == 0 &&
                     cJSON_IsNumber(min) && min->valuedouble <= 1 && cJSON_IsNumber(max) && max->valuedouble >= 1;
-                cJSON_Delete(request);
+                secure_delete_json(request);
+                memset(s_json, 0, sizeof(s_json));
                 if (!valid) return ESP_ERR_INVALID_ARG;
                 uint32_t high = esp_random(), low = esp_random();
                 char session_id[17];
@@ -501,7 +752,10 @@ static esp_err_t run_negotiation(void)
                 if (err != ESP_OK) return err;
                 s_session_active = true;
                 s_stage = "session";
-                return run_session(session_id);
+                clear_transfer();
+                esp_err_t session_error = run_session(session_id);
+                clear_transfer();
+                return session_error;
             }
             return ESP_ERR_TIMEOUT;
         }

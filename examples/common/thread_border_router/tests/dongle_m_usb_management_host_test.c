@@ -49,7 +49,23 @@ unsigned esp_get_free_heap_size(void) { return 1000; }
 uint32_t esp_random(void) { return 0; }
 bool dongle_m_settings_add_rcp_status(cJSON *o) { (void)o; return true; }
 bool dongle_m_settings_add_usb_readonly(cJSON *o) { (void)o; return true; }
-static void reset(void) { in_len = in_pos = out_len = ticks = 0; fail_write = fail_task = fail_semaphore = done = inject_output = inside_write = 0; hook = NULL; allocations = 0; fail_at = 0; }
+static unsigned restore_calls;
+esp_err_t esp_br_settings_management_set(const cJSON *changes, cJSON *result, cJSON *errors) { (void)changes; (void)errors; return cJSON_AddBoolToObject(result, "saved", true) ? ESP_OK : ESP_FAIL; }
+esp_err_t esp_br_settings_management_wifi_get(cJSON *result) { return cJSON_AddBoolToObject(result, "configured", true) ? ESP_OK : ESP_FAIL; }
+esp_err_t esp_br_settings_management_wifi_set(const cJSON *request, cJSON *result) { (void)request; return cJSON_AddBoolToObject(result, "restart_required", true) ? ESP_OK : ESP_FAIL; }
+esp_err_t esp_br_settings_management_dataset_get(cJSON *result) { return cJSON_AddBoolToObject(result, "present", true) ? ESP_OK : ESP_FAIL; }
+esp_err_t esp_br_settings_management_dataset_set(const cJSON *request, cJSON *result) { (void)request; return cJSON_AddStringToObject(result, "status", "applied") ? ESP_OK : ESP_FAIL; }
+esp_err_t esp_br_settings_management_backup(bool device, bool settings, bool wifi, bool dataset, cJSON **backup) {
+    (void)device; (void)settings; (void)wifi; (void)dataset;
+    *backup = cJSON_CreateObject(); cJSON_AddStringToObject(*backup, "format", "dongle-m-backup");
+    cJSON_AddNumberToObject(*backup, "version", 1); cJSON_AddStringToObject(*backup, "padding", (char[3001]){[0 ... 2999] = 'x'});
+    return ESP_OK;
+}
+esp_err_t esp_br_settings_management_restore_json(const char *json, size_t length, cJSON **response) {
+    assert(length > 2048 && json[length] == '\0'); restore_calls++; *response = cJSON_CreateObject(); cJSON_AddNumberToObject(*response, "error", 0);
+    cJSON_AddItemToObject(*response, "result", cJSON_CreateObject()); return ESP_OK;
+}
+static void reset(void) { clear_transfer(); in_len = in_pos = out_len = ticks = 0; fail_write = fail_task = fail_semaphore = done = inject_output = inside_write = 0; hook = NULL; allocations = 0; fail_at = 0; restore_calls = 0; }
 static void append(const char *s) { size_t n = strlen(s); memcpy(input_data + in_len, s, n); in_len += n; }
 static void frame(const char *s) { size_t n = 0; assert(dongle_usb_encode((const uint8_t *)s, strlen(s), input_data + in_len, sizeof(input_data) - in_len, &n) == DONGLE_USB_CODEC_OK); in_len += n; }
 static bool output_contains(const char *text) { size_t n = strlen(text); for (size_t i = 0; i + n <= out_len; i++) if (!memcmp(output_data + i, text, n)) return true; return false; }
@@ -80,8 +96,8 @@ static void test_hello(void) {
 }
 static void test_capabilities(void) {
     reset(); cJSON *result = cJSON_CreateObject(); assert(result && add_capabilities(result));
-    const char *enabled[] = {"device_info", "capabilities", "rcp_status", "settings_read"};
-    const char *disabled[] = {"settings_write", "backup", "restore", "rcp_update", "firmware_flash"};
+    const char *disabled[] = {"rcp_update", "firmware_flash"};
+    const char *enabled[] = {"device_info", "capabilities", "rcp_status", "settings_read", "settings_write", "backup", "restore"};
     for (size_t i = 0; i < sizeof(enabled) / sizeof(enabled[0]); i++) assert(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(result, enabled[i])));
     for (size_t i = 0; i < sizeof(disabled) / sizeof(disabled[0]); i++) assert(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(result, disabled[i])));
     cJSON_Delete(result);
@@ -91,6 +107,96 @@ static void test_capabilities(void) {
     assert(dongle_usb_decode(output_data, out_len, decoded, DONGLE_USB_JSON_MAX, &n) == DONGLE_USB_CODEC_OK);
     decoded[n] = 0; assert(strstr((char *)decoded, "UNSUPPORTED_OPERATION"));
 }
+
+static uint32_t rpc_id, last_rpc_id;
+static cJSON *rpc(const char *operation, cJSON *payload)
+{
+    cJSON *request = cJSON_CreateObject();
+    cJSON_AddNumberToObject(request, "request_id", ++rpc_id);
+    cJSON_AddStringToObject(request, "operation", operation);
+    cJSON_AddItemToObject(request, "payload", payload ? payload : cJSON_CreateObject());
+    out_len = 0;
+    assert(handle_request(request, "0123456789abcdef", &last_rpc_id) == ESP_OK);
+    secure_delete_json(request);
+    uint8_t decoded[DONGLE_USB_DECODED_MAX + 1]; size_t length = 0;
+    assert(dongle_usb_decode(output_data, out_len, decoded, DONGLE_USB_JSON_MAX, &length) == DONGLE_USB_CODEC_OK);
+    decoded[length] = 0;
+    cJSON *response = cJSON_Parse((const char *)decoded); memset(decoded, 0, sizeof(decoded));
+    assert(response);
+    cJSON *response_payload = cJSON_GetObjectItemCaseSensitive(response, "payload");
+    const cJSON *item = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(response_payload, "ok"))
+                            ? cJSON_GetObjectItemCaseSensitive(response_payload, "result")
+                            : cJSON_GetObjectItemCaseSensitive(response_payload, "error");
+    cJSON *payload_result = cJSON_Duplicate(item, true);
+    cJSON_Delete(response);
+    assert(payload_result);
+    return payload_result;
+}
+
+static void test_bulk_backup_and_restore_transfers(void)
+{
+    reset(); rpc_id = last_rpc_id = 0;
+    cJSON *sections = cJSON_CreateObject(); cJSON_AddBoolToObject(sections, "device", true);
+    cJSON_AddBoolToObject(sections, "advanced_thread", true);
+    cJSON *begin_payload = cJSON_CreateObject(); cJSON_AddItemToObject(begin_payload, "sections", sections);
+    cJSON *begin = rpc("backup.begin", begin_payload);
+    uint32_t total = (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(begin, "total_bytes"));
+    uint32_t whole_crc = (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(begin, "crc32"));
+    assert(total > DONGLE_USB_JSON_MAX && total <= USB_BACKUP_MAX_BYTES);
+    uint8_t *downloaded = malloc((size_t)total + 1); assert(downloaded);
+    uint32_t offset = 0, sequence = 0;
+    while (offset < total) {
+        uint32_t count = total - offset > USB_BACKUP_CHUNK_BYTES ? USB_BACKUP_CHUNK_BYTES : total - offset;
+        cJSON *payload = cJSON_CreateObject(); cJSON_AddNumberToObject(payload, "offset", offset);
+        cJSON_AddNumberToObject(payload, "sequence", sequence); cJSON_AddNumberToObject(payload, "length", count);
+        cJSON *part = rpc("backup.read", payload);
+        const char *hex = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(part, "data_hex")); assert(hex && strlen(hex) == count * 2);
+        for (uint32_t i = 0; i < count; i++) { int hi = hex_digit(hex[2 * i]), lo = hex_digit(hex[2 * i + 1]); assert(hi >= 0 && lo >= 0); downloaded[offset + i] = (uint8_t)((hi << 4) | lo); }
+        assert(dongle_usb_crc32(downloaded + offset, count) == (uint32_t)cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(part, "crc32")));
+        offset += count; sequence++; cJSON_Delete(part);
+    }
+    assert(dongle_usb_crc32(downloaded, total) == whole_crc); downloaded[total] = 0;
+    cJSON *parsed_backup = cJSON_ParseWithLength((const char *)downloaded, total); assert(parsed_backup);
+    assert(cJSON_IsString(cJSON_GetObjectItemCaseSensitive(parsed_backup, "padding")));
+    cJSON_Delete(parsed_backup); free(downloaded); cJSON_Delete(begin);
+
+    char *restore_json = malloc(3001); assert(restore_json);
+    strcpy(restore_json, "{\"format\":\"dongle-m-backup\",\"version\":1,\"sections\":{},\"padding\":\"");
+    size_t json_length = strlen(restore_json); memset(restore_json + json_length, 'z', 2900); json_length += 2900;
+    restore_json[json_length++] = '"'; restore_json[json_length++] = '}'; restore_json[json_length] = '\0';
+    cJSON *upload = cJSON_CreateObject(); cJSON_AddNumberToObject(upload, "total_bytes", json_length);
+    cJSON_AddNumberToObject(upload, "crc32", dongle_usb_crc32((const uint8_t *)restore_json, json_length));
+    cJSON *accepted = rpc("restore.begin", upload); assert(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(accepted, "ready"))); cJSON_Delete(accepted);
+    offset = 0; sequence = 0;
+    while (offset < json_length) {
+        size_t count = json_length - offset > USB_BACKUP_CHUNK_BYTES ? USB_BACKUP_CHUNK_BYTES : json_length - offset;
+        char hex[USB_BACKUP_CHUNK_BYTES * 2 + 1]; static const char digits[] = "0123456789abcdef";
+        for (size_t i = 0; i < count; i++) { uint8_t byte = (uint8_t)restore_json[offset + i]; hex[i * 2] = digits[byte >> 4]; hex[i * 2 + 1] = digits[byte & 15]; }
+        hex[count * 2] = 0;
+        cJSON *payload = cJSON_CreateObject(); cJSON_AddNumberToObject(payload, "offset", offset);
+        cJSON_AddNumberToObject(payload, "sequence", sequence); cJSON_AddNumberToObject(payload, "crc32", dongle_usb_crc32((const uint8_t *)restore_json + offset, count));
+        cJSON_AddStringToObject(payload, "data_hex", hex);
+        cJSON *result = rpc("restore.chunk", payload); cJSON_Delete(result);
+        offset += (uint32_t)count; sequence++;
+    }
+    cJSON *committed = rpc("restore.commit", cJSON_CreateObject());
+    assert(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(committed, "restore"), "error")) == 0);
+    cJSON_Delete(committed); assert(restore_calls == 1); memset(restore_json, 0, 3001); free(restore_json);
+    cJSON *second_commit = rpc("restore.commit", cJSON_CreateObject()); cJSON_Delete(second_commit);
+    assert(restore_calls == 1);
+}
+
+static void test_transfer_invalid_offset_and_timeout_abort_staging(void)
+{
+    reset(); rpc_id = last_rpc_id = 0;
+    cJSON *begin = rpc("backup.begin", cJSON_CreateObject()); cJSON_Delete(begin);
+    cJSON *bad = cJSON_CreateObject(); cJSON_AddNumberToObject(bad, "offset", 1);
+    cJSON_AddNumberToObject(bad, "sequence", 0); cJSON_AddNumberToObject(bad, "length", 1);
+    cJSON *failure = rpc("backup.read", bad); cJSON_Delete(failure); assert(s_transfer.bytes == NULL);
+    begin = rpc("backup.begin", cJSON_CreateObject()); cJSON_Delete(begin);
+    ticks += pdMS_TO_TICKS(USB_TRANSFER_IDLE_TIMEOUT_MS + 1);
+    failure = rpc("backup.read", cJSON_CreateObject()); cJSON_Delete(failure); assert(s_transfer.bytes == NULL);
+}
 static void test_failures(void) {
     reset(); fail_task = 1; assert(dongle_m_usb_management_command() == ESP_ERR_NO_MEM); assert(!s_command_running);
     reset(); fail_semaphore = 1; assert(dongle_m_usb_management_command() == ESP_ERR_NO_MEM); assert(!s_command_running);
@@ -99,4 +205,4 @@ static void test_failures(void) {
     for (size_t i = 1; i < 25; i++) { reset(); append(neg); frame(hello); fail_at = i; esp_err_t err = dongle_m_usb_management_command(); assert(err != ESP_OK); assert(!s_output_active && !s_command_running && hook == NULL); }
     cJSON_InitHooks(NULL);
 }
-int main(void) { test_hello(); test_capabilities(); test_failures(); puts("management firmware host tests passed"); return 0; }
+int main(void) { test_hello(); test_capabilities(); test_bulk_backup_and_restore_transfers(); test_transfer_invalid_offset_and_timeout_abort_staging(); test_failures(); puts("management firmware host tests passed"); return 0; }

@@ -127,10 +127,10 @@ class BackupContractTests(unittest.TestCase):
 
     def test_restore_validates_before_production_writes(self):
         source = SOURCE.read_text()
-        validation = source.index('update_settings(ins, filtered, true, errors, changes, false)')
-        device_validation = source.index('s_device_restore(device_changes, warnings, false)')
-        advanced_apply = source.index('update_settings(ins, filtered, true, errors, changes, true)')
-        restore_start = source.index('static esp_err_t restore_post_handler')
+        restore_start = source.index('static esp_err_t restore_execute')
+        validation = source.index('update_settings(ins, filtered, true, errors, changes, false)', restore_start)
+        device_validation = source.index('s_device_restore(device_changes, warnings, false)', restore_start)
+        advanced_apply = source.index('update_settings(ins, filtered, true, errors, changes, true)', restore_start)
         wifi_write = source.index('esp_ot_wifi_config_set_ssid(wifi_ssid)', restore_start)
         dataset_write = source.index('restore_dataset(ins, &tlvs, &dataset_result)', restore_start)
         self.assertLess(validation, advanced_apply)
@@ -139,6 +139,41 @@ class BackupContractTests(unittest.TestCase):
         self.assertLess(wifi_write, dataset_write)
         self.assertIn('persistence_failed_rollback_attempted', source)
         self.assertIn('failed_rollback_succeeded', source)
+
+    def test_http_and_usb_share_management_settings_wifi_dataset_backup_and_restore_services(self):
+        source = SOURCE.read_text()
+        usb = (ROOT.parents[1] / 'examples' / 'common' / 'thread_border_router' / 'src' /
+               'dongle_m_usb_management.c').read_text()
+        self.assertIn('esp_br_settings_management_set(request, results, errors)', source)
+        self.assertIn('esp_br_settings_management_wifi_set(request, result)', source)
+        self.assertIn('esp_br_settings_management_dataset_get(result)', source)
+        self.assertIn('esp_br_settings_management_dataset_set(request, result)', source)
+        self.assertIn('esp_br_settings_management_backup(include_device', source)
+        self.assertIn('restore_execute(req, NULL, NULL, NULL)', source)
+        self.assertIn('esp_br_settings_management_restore_json((const char *)s_transfer.bytes', usb)
+
+    def test_usb_bulk_transfer_is_bounded_ordered_integrity_checked_and_private(self):
+        usb = (ROOT.parents[1] / 'examples' / 'common' / 'thread_border_router' / 'src' /
+               'dongle_m_usb_management.c').read_text()
+        self.assertIn('#define USB_BACKUP_MAX_BYTES ESP_BR_SETTINGS_RESTORE_MAX_JSON_BYTES', usb)
+        self.assertIn('#define USB_BACKUP_CHUNK_BYTES 512u', usb)
+        self.assertIn('offset != s_transfer.offset', usb)
+        self.assertIn('sequence != s_transfer.next_sequence', usb)
+        self.assertIn('dongle_usb_crc32(chunk, length) != crc', usb)
+        self.assertIn('USB_TRANSFER_IDLE_TIMEOUT_MS', usb)
+        self.assertIn('memset(s_transfer.bytes, 0, s_transfer.length + 1)', usb)
+        self.assertNotIn('ESP_LOG', usb[usb.index('static esp_err_t handle_request'):usb.index('static esp_err_t run_release')])
+
+    def test_fault_hold_restore_persists_advanced_settings_for_next_start_and_gates_thread_operations(self):
+        source = SOURCE.read_text()
+        update = source[source.index('static bool update_settings') : source.index('/*-----------------------------------------------------------------------------------------------\n Status')]
+        restore = source[source.index('static esp_err_t restore_execute') : source.index('static esp_err_t restore_post_handler')]
+        self.assertIn('if (!ins && cJSON_GetArraySize(changes) > 0)', update)
+        self.assertIn('"restart_required"', update)
+        self.assertNotIn('"OpenThread is unavailable"', restore)
+        self.assertIn('if (valid && want_dataset && !ins) valid = false', restore)
+        self.assertIn('if (valid && want_settings) {', restore)
+        self.assertIn('if (!ins) return ESP_ERR_INVALID_STATE;', source[source.index('esp_err_t esp_br_settings_management_dataset_get') :])
 
     def test_saved_device_values_and_section_defaults_are_explicit(self):
         source = SOURCE.read_text()

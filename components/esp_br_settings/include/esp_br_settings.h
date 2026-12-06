@@ -8,8 +8,11 @@
 
 #include "esp_err.h"
 #include <stdbool.h>
+#include <stddef.h>
 
 typedef struct cJSON cJSON;
+
+#define ESP_BR_SETTINGS_RESTORE_MAX_JSON_BYTES 32768u
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,6 +62,16 @@ esp_err_t esp_br_settings_console_reset(const char *key);
 /** Print or update explicit sensitive configuration over the serial console. */
 esp_err_t esp_br_settings_console_wifi(const char *operation, const char *ssid, const char *password);
 esp_err_t esp_br_settings_console_dataset(const char *operation, const char *tlvs_hex);
+
+/** Shared management services used by the network API and the private USB RPC surface. */
+esp_err_t esp_br_settings_management_set(const cJSON *changes, cJSON *result, cJSON *errors);
+esp_err_t esp_br_settings_management_wifi_get(cJSON *result);
+esp_err_t esp_br_settings_management_wifi_set(const cJSON *request, cJSON *result);
+esp_err_t esp_br_settings_management_dataset_get(cJSON *result);
+esp_err_t esp_br_settings_management_dataset_set(const cJSON *request, cJSON *result);
+esp_err_t esp_br_settings_management_backup(bool device, bool settings, bool wifi, bool dataset, cJSON **backup);
+esp_err_t esp_br_settings_management_restore(const cJSON *request, cJSON **response);
+esp_err_t esp_br_settings_management_restore_json(const char *json, size_t length, cJSON **response);
 
 #ifdef __cplusplus
 }

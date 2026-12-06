@@ -9,6 +9,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Add shared USB management services for hostname and backbone settings,
+  Wi-Fi configuration, active Thread datasets, and v1 backup/restore. Backup
+  transfers use bounded integrity-checked chunks and a single explicit restore
+  commit; encrypted sensitive sections remain browser-side. Stage 7 hardware
+  qualification is pending.
+
 - Give the Dongle-M a board-owned UART console reader with bounded command
   queuing, explicit BUSY replies and a fresh challenge before USB management
   activation. Preserve coalesced console input after the normal CLOSE release
