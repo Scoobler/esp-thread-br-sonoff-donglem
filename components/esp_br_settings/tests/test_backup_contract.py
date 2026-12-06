@@ -151,6 +151,14 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn('esp_br_settings_management_backup(include_device', source)
         self.assertIn('restore_execute(req, NULL, NULL, NULL)', source)
         self.assertIn('esp_br_settings_management_restore_json((const char *)s_transfer.bytes', usb)
+        wifi_handler = source[source.index('static esp_err_t wifi_post_handler') :
+                              source.index('/*-----------------------------------------------------------------------------------------------\n Backup and restore')]
+        dataset_handler = source[source.index('static esp_err_t dataset_post_handler') :
+                                 source.index('/*-----------------------------------------------------------------------------------------------\n HTTP handlers')]
+        self.assertIn('secure_delete_json(request)', wifi_handler)
+        self.assertIn('secure_delete_json(request)', dataset_handler)
+        self.assertIn('secure_delete_json(backup)', source[source.index('static esp_err_t backup_get_handler') :
+                                                            source.index('static bool backup_section_included')])
 
     def test_usb_bulk_transfer_is_bounded_ordered_integrity_checked_and_private(self):
         usb = (ROOT.parents[1] / 'examples' / 'common' / 'thread_border_router' / 'src' /

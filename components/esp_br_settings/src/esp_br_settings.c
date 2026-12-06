@@ -1182,7 +1182,7 @@ static esp_err_t wifi_post_handler(httpd_req_t *req)
     }
     cJSON *result = cJSON_CreateObject();
     esp_err_t err = esp_br_settings_management_wifi_set(request, result);
-    cJSON_Delete(request);
+    secure_delete_json(request);
     if (err != ESP_OK) {
         const char *message = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(result, "error"));
         if (!message) message = "Wi-Fi configuration was not changed";
@@ -1555,7 +1555,7 @@ static esp_err_t dataset_post_handler(httpd_req_t *req)
     }
     cJSON *result = cJSON_CreateObject();
     esp_err_t error = esp_br_settings_management_dataset_set(request, result);
-    cJSON_Delete(request);
+    secure_delete_json(request);
     if (error == ESP_ERR_INVALID_STATE) {
         cJSON_Delete(result);
         return send_error(req, "503 Service Unavailable", "Thread is not initialized", NULL);
@@ -1911,7 +1911,7 @@ static esp_err_t backup_get_handler(httpd_req_t *req)
         }
     }
     if (strlen(message) > prefix_len) {
-        cJSON_Delete(backup);
+        secure_delete_json(backup);
         return send_error(req, "409 Conflict", message, NULL);
     }
 
