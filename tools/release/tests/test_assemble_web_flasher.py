@@ -52,10 +52,20 @@ class WebFlasherAssemblyTests(unittest.TestCase):
         self.assertIn("./flasher/flasher.js", (self.output / "index.html").read_text())
         self.assertTrue((self.output / "flasher/vendor/esptool-js/bundle.js").is_file())
         self.assertTrue((self.output / "shared/dongle-usb-connection.mjs").is_file())
+        self.assertTrue((self.output / "flasher/backup-workflow.mjs").is_file())
+        self.assertTrue((self.output / "flasher/flasher-ui-state.mjs").is_file())
         self.assertTrue((self.output / "br/backup_crypto.js").is_file())
         self.assertTrue((self.output / "crypto/noble-ciphers/LICENSE").is_file())
         self.assertFalse((self.output / "flasher/tests").exists())
         self.assertFalse(any("qualification" in str(path).lower() for path in self.output.rglob("*")))
+
+    def test_recursive_dependency_validation_rejects_missing_transitive_module(self):
+        ASSEMBLE.assemble(self.output, self.release, self.version)
+        source = self.output / "flasher/backup-workflow.mjs"
+        source.write_text(source.read_text().replace(
+            '"../shared/dongle-usb-backup.mjs"', '"../shared/missing-backup.mjs"'), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing-backup.mjs"):
+            ASSEMBLE.validate_module_graph(self.output)
 
     def test_rejects_bad_checksum_and_mismatched_full_upgrade_application(self):
         checksum = self.release / f"sonoff-dongle-m-otbr-{self.version}-upgrade.bin.sha256"

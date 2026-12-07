@@ -17,6 +17,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Simplify the Web Flasher into Flash / Update and Settings tabs, guide Fresh
+  and Upgrade through optional backup, and move backup and restore into
+  accessible dialogs. Sensitive fields are masked by default. Stage 8 usability
+  requalification is required before physical acceptance.
+
 - Add shared USB management services for hostname and backbone settings,
   Wi-Fi configuration, active Thread datasets, and v1 backup/restore. Backup
   transfers use bounded integrity-checked chunks and a single explicit restore

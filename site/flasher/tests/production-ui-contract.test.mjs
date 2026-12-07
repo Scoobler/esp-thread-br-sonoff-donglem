@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+const script = await readFile(new URL("../flasher.js", import.meta.url), "utf8");
+const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+
+test("production page opens Flash by default and shares status below both panels", () => {
+  assert.match(html, /id="flash-tab"[^>]*aria-selected="true"/);
+  assert.match(html, /id="settings-tab"[^>]*aria-selected="false"/);
+  assert.match(html, /id="settings-panel"[^>]*hidden/);
+  const settingsEnd = html.indexOf("</section>", html.indexOf('id="settings-panel"'));
+  const statusPanel = html.indexOf('class="status-panel"');
+  assert.ok(statusPanel > settingsEnd);
+  assert.match(html.slice(statusPanel), /id="progress"[\s\S]*id="status"[\s\S]*id="log"/);
+});
+
+test("production controls keep sensitive fields masked and restore selection behind its action", () => {
+  for (const id of ["dataset", "wifi-password", "backup-password", "backup-password-confirm", "restore-password"]) {
+    const input = html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`))?.[0];
+    assert.ok(input, `missing ${id}`);
+    assert.match(input, /type="password"/);
+  }
+  assert.match(html, /id="dataset"[^>]*autocomplete="off"/);
+  assert.match(html, /id="get-dataset"/);
+  assert.match(html, /id="open-restore"[^>]*>Restore backup/);
+  assert.match(html, /id="restore-file"[^>]*class="visually-hidden"/);
+  assert.doesNotMatch(script, /\bwindow\.(?:localStorage|sessionStorage)|\b(?:localStorage|sessionStorage)\b|\bwindow\.prompt\s*\(/);
+});
+
+test("production backup dialog defaults to all four sections and one USB manager owns connections", () => {
+  for (const id of ["backup-device", "backup-settings", "backup-wifi", "backup-dataset"]) {
+    assert.match(html, new RegExp(`id="${id}"[^>]*checked`));
+  }
+  assert.match(html, /id="backup-encrypt"[^>]*checked/);
+  assert.equal((script.match(/new DongleUsbConnection\(/g) || []).length, 1);
+  assert.match(script, /if \(connection\) return connection/);
+  assert.match(script, /selectTab\("settings", \{ internal: true \}\)/);
+  assert.match(script, /box\.id = `restore-choice-\$\{key\}`/);
+  for (const match of script.matchAll(/\$\(["']([^"']+)["']\)/g)) {
+    assert.ok(ids.has(match[1]) || match[1].startsWith("restore-choice-"), `script references missing page element #${match[1]}`);
+  }
+});

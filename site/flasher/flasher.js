@@ -1,56 +1,123 @@
 import { ESPLoader, Transport } from "./vendor/esptool-js/bundle.js";
 import { DongleUsbConnection } from "../shared/dongle-usb-connection.mjs";
-import { downloadBackup, restoreBackup } from "../shared/dongle-usb-backup.mjs";
+import { restoreBackup as restoreBackupTransfer } from "../shared/dongle-usb-backup.mjs";
+import {
+  availableBackupSections, backupDialogState, buildRestorePayload, clearBackupSecrets,
+  createBackup, parseBackupText, unlockBackup,
+} from "./backup-workflow.mjs";
 import { isDmpkg1, parseDmpkg1, parseLegacyRaw, selectPublishedPackage, sha256 } from "./dmpkg.mjs";
 import { programAfterPreflight } from "./flash-preflight.mjs";
 import { createFlashProgress } from "./flash-progress.mjs";
-import { discoverManagement, resolveInstallationGate } from "./installation-flow.mjs";
+import { discoverManagement } from "./installation-flow.mjs";
+import { FlasherUiState, postInstallState, rcpUpdateVerified } from "./flasher-ui-state.mjs";
 import "../br/backup_crypto.js";
 
 const $ = (id) => document.getElementById(id);
 const modeInputs = [...document.querySelectorAll('input[name="mode"]')];
 const developerMode = new URLSearchParams(window.location.search).get("developer") === "1";
+const ui = new FlasherUiState();
 const MODE = { fresh: { label: "Fresh installation", destructive: true }, upgrade: { label: "Upgrade", destructive: false } };
+const RESTORE_KEYS = [
+  ["device", "Device settings"],
+  ["advanced_thread", "Advanced Thread settings"],
+  ["wifi", "Wi-Fi configuration"],
+  ["active_thread_dataset", "Active Thread dataset"],
+];
 let releaseManifest = null;
-let busy = false;
 let connection = null;
+let preferredPort = null;
 let currentCapabilities = null;
+let settingsReady = false;
+let backupResolver = null;
+let backupContext = "settings";
+let backupRun = null;
+let backupAbort = null;
+let backupExitChoice = null;
+let installResolver = null;
+let unlockResolver = null;
+let pendingRestore = null;
+let restoreBusy = false;
 let lastFirmware = null;
-let savedBackup = null;
-let gateResolver = null;
-let rcpRequestSubmitted = false;
 
 const log = (message) => {
   const time = new Date().toLocaleTimeString();
   $("log").textContent += `[${time}] ${String(message)}\n`;
   $("log").scrollTop = $("log").scrollHeight;
 };
-const status = (message) => { $("status").textContent = message; log(message); };
+const status = (message, { record = true } = {}) => {
+  $("status").textContent = message;
+  if (record) log(message);
+};
 const managementStatus = (message) => { $("management-status").textContent = message; };
-const currentModeValue = () => modeInputs.find(i => i.checked).value;
+const currentModeValue = () => modeInputs.find((input) => input.checked)?.value || "fresh";
 const currentMode = () => MODE[currentModeValue()];
 const selection = () => ({ mode: currentModeValue(), forceRcp: $("include-rcp").checked });
+const isBusy = () => ui.operation !== null;
+const isConnected = () => Boolean(connection?.transport?.state === "NEGOTIATED_SESSION");
+const hasCapability = (name) => currentCapabilities?.[name] === true;
 const rpc = (operation, payload = {}, timeout) => {
-  if (!connection?.transport) throw new Error("USB management is not connected");
+  if (!connection?.transport) throw new Error("Connect to your Dongle-M first.");
   return connection.transport.request(operation, payload, timeout);
 };
 
 function refresh() {
   const mode = currentMode();
+  const busy = isBusy();
   const developerFile = developerMode && $("developer-file").files.length > 0;
   $("developer-details").hidden = !developerMode;
-  $("mode-warning").innerHTML = mode.destructive
-    ? "Fresh installation <strong>erases all ESP32 flash</strong> and clears existing network and Thread settings. Use this for first-time installation or when replacing stock Sonoff ESP32 firmware."
-    : "Upgrade is <strong>only for devices already running Scoobler OpenThread Border Router firmware</strong>. It writes the validated partition table, both application slots and Web storage while preserving supported settings. Use Fresh installation when replacing stock Sonoff firmware.";
+  $("fresh-warning").classList.toggle("hidden", !mode.destructive);
+  $("upgrade-warning").classList.toggle("hidden", mode.destructive);
   $("confirmation-label").lastChild.textContent = mode.destructive
-    ? " I understand this erases all ESP32 settings, and have backed up my Thread dataset if one exists."
-    : " This device already runs Scoobler OpenThread Border Router firmware, and I have backed up my Thread dataset.";
+    ? " I understand Fresh installation erases settings on the ESP32."
+    : " This device already runs Scoobler OpenThread Border Router firmware, and I understand the Upgrade restrictions.";
   $("flash").disabled = busy || !$("confirm").checked || (developerMode ? !developerFile : !releaseManifest);
-  $("connect-manage").disabled = busy || Boolean(connection?.transport);
+  $("confirm").disabled = busy;
+  $("include-rcp").disabled = busy;
+  for (const input of modeInputs) input.disabled = busy;
+  $("developer-file").disabled = busy;
+  $("connect-manage").disabled = busy || (ui.operation === "settings") || isConnected();
   $("disconnect-manage").disabled = busy || !connection?.transport;
+  $("management").hidden = !settingsReady;
+  for (const control of $("management").querySelectorAll("button,input,select")) {
+    if (control.type === "file") control.disabled = busy || !isConnected() || !hasCapability("restore");
+    else control.disabled = busy || !isConnected() || (control.id === "save-device" || control.id === "save-wifi" || control.id === "save-dataset") && !hasCapability("settings_write") ||
+      control.id === "open-backup" && !hasCapability("backup") || control.id === "open-restore" && !hasCapability("restore");
+  }
+  for (const tab of [$("flash-tab"), $("settings-tab")]) tab.disabled = !ui.canSwitchTabs();
+  updateBackupDialog();
+  updateRestoreDialog();
 }
 
-modeInputs.forEach(i => i.addEventListener("change", () => {
+function renderTab() {
+  for (const [name, button, panel] of [
+    ["flash", $("flash-tab"), $("flash-panel")],
+    ["settings", $("settings-tab"), $("settings-panel")],
+  ]) {
+    const active = ui.tab === name;
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+    panel.hidden = !active;
+  }
+}
+
+function selectTab(name, { internal = false } = {}) {
+  if (internal) ui.tab = name;
+  else if (!ui.selectTab(name)) return false;
+  renderTab();
+  return true;
+}
+
+for (const [name, button] of [["flash", $("flash-tab")], ["settings", $("settings-tab")]]) {
+  button.addEventListener("click", () => selectTab(name));
+  button.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === "Home" || event.key === "ArrowLeft" ? "flash" : "settings";
+    if (selectTab(next)) $(`${next}-tab`).focus();
+  });
+}
+
+modeInputs.forEach((input) => input.addEventListener("change", () => {
   $("confirm").checked = false;
   refresh();
 }));
@@ -58,110 +125,221 @@ $("developer-file").addEventListener("change", refresh);
 $("confirm").addEventListener("change", refresh);
 
 function addConnectionListeners(manager) {
-  manager.on("attempt-started", (detail) => status(`Connecting to USB management (attempt ${detail.attempt})…`));
+  manager.on("attempt-started", () => status("Connecting to your Dongle-M…", { record: false }));
   manager.on("attempt-stage", (detail) => {
-    if (detail.stage === "activation-written") status("Checking the device’s management capabilities…");
-    else if (detail.stage === "hello-ack-received") status("Management connection negotiated.");
+    if (detail.stage === "activation-written") status("Checking your device…", { record: false });
   });
-  manager.on("recovery-wait-started", (detail) => status(`Recovering USB connection (${detail.delay_ms / 1000}s bounded wait)…`));
-  manager.on("attempt-failed", (detail) => log(`USB attempt ${detail.attempt} did not complete (${detail.code}; ${detail.stage || "stage unknown"}).`));
-  manager.on("connected", () => log("USB management session ready."));
-  manager.on("connection-error", (error) => log(`USB read issue: ${error?.code || error?.name || "transport error"}.`));
+  manager.on("recovery-wait-started", () => status("Checking your device…", { record: false }));
+  manager.on("attempt-failed", (detail) => log(`Connection retry ${detail.attempt} ended (${detail.code || "unknown"}).`));
+  manager.on("connected", () => log("USB session ready."));
+  manager.on("connection-error", (error) => log(`USB read issue (${error?.code || error?.name || "transport error"}).`));
   manager.on("connect-error", (error) => log(`Automatic reconnect could not complete (${error?.code || error?.name || "connection error"}).`));
-  manager.on("disconnected", (reason) => log(`USB management session closed (${reason}).`));
+  manager.on("disconnected", (reason) => {
+    log(`USB session closed (${reason}).`);
+    currentCapabilities = null;
+    settingsReady = false;
+    clearSensitiveInputs();
+    managementStatus("Disconnected.");
+    refresh();
+  });
+}
+
+async function requestPreviouslyApprovedPort(serial) {
+  if (preferredPort) {
+    try {
+      const approved = await serial.getPorts();
+      if (approved.includes(preferredPort)) return preferredPort;
+    } catch { /* fall through to the normal user-selected port flow */ }
+  }
+  return serial.requestPort();
+}
+
+function getConnection() {
+  if (connection) return connection;
+  if (!navigator.serial) throw Object.assign(new Error("Web Serial is unavailable. Use desktop Chrome or Edge over HTTPS."), { code: "WEB_SERIAL_UNAVAILABLE" });
+  connection = new DongleUsbConnection(navigator.serial, {
+    requestPort: () => requestPreviouslyApprovedPort(navigator.serial),
+  });
+  ui.setConnection(connection);
+  addConnectionListeners(connection);
+  return connection;
 }
 
 async function ensureManagement() {
-  if (connection?.transport?.state === "NEGOTIATED_SESSION") return connection;
-  if (!navigator.serial) throw Object.assign(new Error("Web Serial is unavailable. Use desktop Chrome or Edge over HTTPS."), { code: "WEB_SERIAL_UNAVAILABLE" });
-  connection = new DongleUsbConnection(navigator.serial);
-  addConnectionListeners(connection);
-  await connection.start();
+  const manager = getConnection();
+  if (manager.transport?.state === "NEGOTIATED_SESSION" && currentCapabilities) return manager;
+  await manager.start();
+  preferredPort = manager.selectedPort || preferredPort;
   const info = await rpc("device.get_info");
-  log(`Device: ${info.product || "unknown"}; firmware ${info.firmware_version || "unknown"}; chip ${info.chip || "unknown"}.`);
-  const caps = await rpc("capabilities.get");
-  currentCapabilities = caps;
-  return connection;
+  log(`Connected device: ${info.product || "Dongle-M"}; firmware ${info.firmware_version || "unknown"}.`);
+  currentCapabilities = await rpc("capabilities.get");
+  return manager;
+}
+
+function clearSensitiveInputs() {
+  $("dataset").value = "";
+  $("dataset").type = "password";
+  $("dataset-reveal").textContent = "Reveal";
+  $("dataset-reveal").setAttribute("aria-pressed", "false");
+  $("dataset-summary").textContent = "Dataset details have not been loaded.";
+  $("wifi-password").value = "";
+  $("wifi-password").type = "password";
+  $("wifi-reveal").textContent = "Reveal";
+  $("wifi-reveal").setAttribute("aria-pressed", "false");
+  if (pendingRestore) clearBackupSecrets(pendingRestore);
+  pendingRestore = null;
+  $("restore-file").value = "";
 }
 
 async function disconnectManagement(reason = "USER_CLOSED") {
   if (!connection) return;
   const active = connection;
   try { await active.close(reason); }
-  finally { currentCapabilities = null; refresh(); }
-}
-
-function capabilitySupported(capability) {
-  return currentCapabilities?.[capability] === true;
-}
-
-async function connectForManagement() {
-  if (busy) return;
-  try {
-    managementStatus("Choose the device’s USB serial port. Connecting and negotiating capabilities…");
-    await ensureManagement();
-    const device = await rpc("settings.get");
-    const wifi = await rpc("wifi.get");
-    $("hostname").value = device.device?.hostname || "";
-    $("netmode").value = device.device?.netmode || "auto";
-    $("wifi-ssid").value = wifi.ssid || "";
-    $("wifi-password").value = "";
-    $("wifi-clear").checked = false;
-    $("management").classList.remove("hidden");
-    managementStatus(`Connected to ${device.product || "Sonoff Dongle-M"}; management capabilities negotiated.`);
+  finally {
+    preferredPort = active.selectedPort || preferredPort;
+    currentCapabilities = null;
+    settingsReady = false;
+    clearSensitiveInputs();
     refresh();
-  } catch (error) {
-    const explicitUnsupported = error?.code === "UNSUPPORTED_OPERATION";
-    managementStatus(explicitUnsupported
-      ? "This firmware confirmed that the requested management operation is unsupported. Firmware installation remains available."
-      : `Could not complete settings discovery (${error?.code || error?.message || "connection unavailable"}). This does not establish firmware incompatibility; retry or use the flasher below.`);
-    log(`Settings connection failed (${error?.code || error?.message || error}).`);
   }
 }
 
-$("connect-manage").addEventListener("click", connectForManagement);
-$("disconnect-manage").addEventListener("click", () => disconnectManagement());
+function friendlyConnectionError(error) {
+  if (error?.code === "CANCELLED" || error?.name === "NotFoundError") return "Connection cancelled.";
+  if (error?.code === "UNSUPPORTED_OPERATION") return "This firmware does not offer this settings feature.";
+  if (error?.code === "WEB_SERIAL_UNAVAILABLE") return "Use desktop Chrome or Edge over HTTPS to connect by USB.";
+  return "Could not connect. Check the USB cable and close any serial terminal that may be using the device, then try again.";
+}
+
+async function loadSettings() {
+  if (!hasCapability("settings_read")) throw Object.assign(new Error("Settings are unavailable on this firmware."), { code: "UNSUPPORTED_OPERATION" });
+  const device = await rpc("settings.get");
+  const wifi = await rpc("wifi.get");
+  $("hostname").value = device.device?.hostname || "";
+  $("netmode").value = device.device?.netmode || "auto";
+  $("wifi-ssid").value = wifi.ssid || "";
+  $("wifi-password").value = "";
+  $("wifi-clear").checked = false;
+  settingsReady = true;
+  managementStatus(`Connected to ${device.product || "your Dongle-M"}.`);
+  refresh();
+}
+
+async function connectForSettings({ duringInstall = false } = {}) {
+  if (!duringInstall && !ui.beginOperation("settings")) return false;
+  refresh();
+  try {
+    managementStatus("Choose your Dongle-M. Connecting…");
+    status("Connecting to your Dongle-M…", { record: false });
+    await ensureManagement();
+    await loadSettings();
+    return true;
+  } catch (error) {
+    settingsReady = false;
+    managementStatus(error?.code === "UNSUPPORTED_OPERATION"
+      ? "This firmware does not offer Settings over USB. You can still install supported firmware from Flash / Update."
+      : `${friendlyConnectionError(error)} This does not mean your firmware is incompatible.`);
+    log(`Settings connection unavailable (${error?.code || error?.name || "connection error"}).`);
+    refresh();
+    return false;
+  } finally {
+    if (!duringInstall) ui.endOperation("settings");
+    refresh();
+  }
+}
+
+$("connect-manage").addEventListener("click", () => { void connectForSettings(); });
+$("disconnect-manage").addEventListener("click", async () => {
+  if (isBusy()) return;
+  await disconnectManagement();
+  managementStatus("Disconnected. Sensitive fields have been cleared.");
+});
+
+async function runSettingsAction(action) {
+  if (!isConnected() || !ui.beginOperation("settings")) return;
+  refresh();
+  try { await action(); }
+  catch (error) {
+    log(`Settings operation failed (${error?.code || error?.name || "error"}).`);
+    throw error;
+  } finally {
+    ui.endOperation("settings");
+    refresh();
+  }
+}
 
 $("save-device").addEventListener("click", async () => {
-  const changes = { "device.hostname": $("hostname").value.trim(), "device.netmode": $("netmode").value };
   try {
-    const result = await rpc("settings.set", { changes });
-    $("device-status").textContent = "Saved. Hostname/backbone changes require a reboot.";
-    log(`Device settings saved (${Object.keys(result).join(", ") || "restart required"}).`);
-  } catch (error) { $("device-status").textContent = `Save failed: ${error.code || error.message || error}`; }
+    await runSettingsAction(async () => {
+      const changes = { "device.hostname": $("hostname").value.trim(), "device.netmode": $("netmode").value };
+      await rpc("settings.set", { changes });
+      $("device-status").textContent = "Settings saved. A restart may be needed for these changes.";
+    });
+  } catch (error) { $("device-status").textContent = `Could not save settings (${error?.code || "device error"}).`; }
 });
 
 $("save-wifi").addEventListener("click", async () => {
   const payload = { ssid: $("wifi-ssid").value };
-  const password = $("wifi-password").value;
-  if (password) payload.password = password;
+  if ($("wifi-password").value) payload.password = $("wifi-password").value;
   if ($("wifi-clear").checked) payload.clear_password = true;
   try {
-    await rpc("wifi.set", payload);
-    $("wifi-password").value = "";
-    $("wifi-status").textContent = "Wi-Fi settings saved. A reboot is required to apply them.";
-    log("Wi-Fi settings saved; password omitted from diagnostics.");
-  } catch (error) { $("wifi-status").textContent = `Save failed: ${error.code || error.message || error}`; }
+    await runSettingsAction(async () => {
+      await rpc("wifi.set", payload);
+      $("wifi-status").textContent = "Wi-Fi settings saved. Restart the device to apply them.";
+    });
+  } catch (error) { $("wifi-status").textContent = `Could not save Wi-Fi settings (${error?.code || "device error"}).`; }
+  finally { payload.password = ""; $("wifi-password").value = ""; }
 });
 
 $("get-dataset").addEventListener("click", async () => {
+  let value;
   try {
-    const value = await rpc("dataset.get");
-    $("dataset").value = value.tlvs || "";
-    $("dataset-summary").textContent = `Network ${value.network_name || "(name unavailable)"}; channel ${value.channel ?? "unknown"}.`;
-    $("dataset-status").textContent = "Active dataset loaded into this page.";
-  } catch (error) { $("dataset-status").textContent = `Dataset unavailable: ${error.code || error.message || error}`; }
-});
-$("save-dataset").addEventListener("click", async () => {
-  const tlvs = $("dataset").value.trim();
-  if (!tlvs || !window.confirm("Replace the active Thread dataset? This can disconnect Thread devices.")) return;
-  try {
-    await rpc("dataset.set", { tlvs });
-    $("dataset-status").textContent = "Active dataset updated.";
-  } catch (error) { $("dataset-status").textContent = `Update failed: ${error.code || error.message || error}`; }
+    await runSettingsAction(async () => {
+      value = await rpc("dataset.get");
+      $("dataset").value = value.tlvs || "";
+      $("dataset").type = "password";
+      $("dataset-reveal").textContent = "Reveal";
+      $("dataset-reveal").setAttribute("aria-pressed", "false");
+      $("dataset-summary").textContent = `Network ${value.network_name || "(name unavailable)"}; channel ${value.channel ?? "unknown"}.`;
+      $("dataset-status").textContent = "Dataset loaded and hidden.";
+    });
+  } catch (error) { $("dataset-status").textContent = `Could not get the dataset (${error?.code || "device error"}).`; }
+  finally { value = null; }
 });
 
-function selectedSections() {
+$("save-dataset").addEventListener("click", async () => {
+  const tlvs = $("dataset").value.trim();
+  if (!tlvs || !window.confirm("Replace the Active Thread dataset? This can disconnect Thread devices.")) return;
+  try {
+    await runSettingsAction(async () => {
+      await rpc("dataset.set", { tlvs });
+      $("dataset-status").textContent = "Active Thread dataset updated.";
+      $("dataset-summary").textContent = "Dataset has been updated.";
+    });
+  } catch (error) { $("dataset-status").textContent = `Could not update the dataset (${error?.code || "device error"}).`; }
+  finally { $("dataset").value = ""; }
+});
+
+function toggleReveal(input, button) {
+  const reveal = input.type === "password";
+  input.type = reveal ? "text" : "password";
+  button.textContent = reveal ? "Hide" : "Reveal";
+  button.setAttribute("aria-pressed", String(reveal));
+}
+$("dataset-reveal").addEventListener("click", () => toggleReveal($("dataset"), $("dataset-reveal")));
+$("wifi-reveal").addEventListener("click", () => toggleReveal($("wifi-password"), $("wifi-reveal")));
+
+function downloadJson(value, filename) {
+  const blob = new Blob([JSON.stringify(value, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function readBackupSelections() {
   return {
     device: $("backup-device").checked,
     advanced_thread: $("backup-settings").checked,
@@ -169,323 +347,669 @@ function selectedSections() {
     active_thread_dataset: $("backup-dataset").checked,
   };
 }
-function downloadJson(value, filename) {
-  const blob = new Blob([JSON.stringify(value, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a"); anchor.href = url; anchor.download = filename; anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-function requireCrypto() {
-  if (!window.DongleBackupCrypto) throw new Error("Backup encryption module is unavailable. Retry after reloading this page.");
-  return window.DongleBackupCrypto;
-}
 
-async function makeBackup() {
-  const sections = selectedSections();
-  if (!Object.values(sections).some(Boolean)) throw new Error("Select at least one backup section.");
-  const backup = await downloadBackup(rpc, sections);
-  const crypto = requireCrypto();
-  const includeSensitive = sections.wifi || sections.active_thread_dataset;
-  const encrypt = $("backup-encrypt").checked && includeSensitive;
-  if (includeSensitive && encrypt) {
-    const password = $("backup-password").value;
-    if (!password || password !== $("backup-password-confirm").value) throw new Error("Enter matching non-empty backup passwords.");
-    const sensitive = {};
-    if (sections.wifi) {
-      const wifi = backup.sections?.wifi;
-      if (!wifi || wifi.ssid === undefined || wifi.password === undefined) throw new Error("Wi-Fi backup section is unavailable.");
-      sensitive.wifi = { ssid: wifi.ssid, password: wifi.password };
-    }
-    if (sections.active_thread_dataset) {
-      const dataset = backup.sections?.active_thread_dataset;
-      if (!dataset?.tlvs) throw new Error("Active dataset backup section is unavailable.");
-      sensitive.dataset = dataset.tlvs;
-    }
-    backup.encrypted_credentials = await crypto.encryptCredentials(sensitive, password);
-    if (backup.sections.wifi) { delete backup.sections.wifi.ssid; delete backup.sections.wifi.password; }
-    if (backup.sections.active_thread_dataset) delete backup.sections.active_thread_dataset.tlvs;
-    $("backup-password").value = ""; $("backup-password-confirm").value = "";
-  } else if (includeSensitive && !$("backup-plain-ack").checked) {
-    throw new Error("Confirm that you understand the backup contains unencrypted credentials.");
+function updateBackupDialog() {
+  if (!$('backup-dialog').open) return;
+  const sections = readBackupSelections();
+  const state = backupDialogState(sections, $("backup-encrypt").checked,
+    $("backup-password").value, $("backup-password-confirm").value, $("backup-plain-ack").checked);
+  $("backup-security").hidden = !state.sensitive;
+  $("backup-passwords").hidden = !state.showPasswords;
+  $("backup-plain-warning").classList.toggle("hidden", !state.showPlainWarning);
+  $("backup-create").disabled = !state.canCreate || Boolean(backupRun) ||
+    isBusy() && !["install", "backup"].includes(ui.operation);
+  if (!state.sensitive || !$("backup-encrypt").checked) {
+    $("backup-password").value = "";
+    $("backup-password-confirm").value = "";
+    $("backup-password").type = "password";
+    $("backup-password-confirm").type = "password";
+    $("backup-reveal").textContent = "Reveal passwords";
+    $("backup-reveal").setAttribute("aria-pressed", "false");
   }
-  savedBackup = backup;
-  downloadJson(backup, `sonoff-dongle-m-backup-${new Date().toISOString().slice(0, 10)}.json`);
-  return backup;
+  if (!state.selected) $("backup-dialog-status").textContent = "Select at least one section.";
+  else if (state.showPasswords && !state.canCreate) $("backup-dialog-status").textContent = "Enter matching passwords to encrypt this backup.";
+  else if (state.showPlainWarning && !$("backup-plain-ack").checked) $("backup-dialog-status").textContent = "Confirm the warning to create an unencrypted backup.";
+  else if (!backupRun) $("backup-dialog-status").textContent = "";
 }
 
-$("download-backup").addEventListener("click", async () => {
-  $("backup-status").textContent = "Reading selected configuration over the USB management session…";
-  try { await makeBackup(); $("backup-status").textContent = "Backup downloaded and verified."; }
-  catch (error) { $("backup-status").textContent = `Backup failed: ${error.code || error.message || error}`; }
+function settleBackupDialog(action) {
+  if (!$('backup-dialog').open) return;
+  if (backupRun) {
+    backupExitChoice = action;
+    $("backup-dialog-status").textContent = "Cancelling the backup transfer…";
+    if (backupAbort) backupAbort.abort();
+    return;
+  }
+  const resolver = backupResolver;
+  backupResolver = null;
+  $("backup-dialog").close();
+  if (resolver) resolver({ action, backupCreated: false });
+}
+
+function openBackupDialog(context) {
+  if (!context || (context === "settings" && (!isConnected() || !hasCapability("backup")))) return Promise.resolve({ action: "cancel", backupCreated: false });
+  backupContext = context;
+  backupExitChoice = null;
+  for (const id of ["backup-device", "backup-settings", "backup-wifi", "backup-dataset"]) $(id).checked = true;
+  $("backup-encrypt").checked = true;
+  $("backup-plain-ack").checked = false;
+  $("backup-password").value = "";
+  $("backup-password-confirm").value = "";
+  $("backup-dialog-status").textContent = "";
+  $("backup-title").textContent = context === "install" ? "Back up before installing?" : "Create backup";
+  $("backup-description").textContent = context === "install"
+    ? "Would you like to back up your settings before installing? Sensitive sections are read only when selected."
+    : "Choose what to save. Sensitive sections are read only when selected.";
+  $("backup-create").textContent = context === "install" ? "Create and download backup" : "Create backup";
+  $("backup-skip").classList.toggle("hidden", context !== "install");
+  $("backup-cancel").textContent = context === "install" ? "Cancel installation" : "Cancel";
+  return new Promise((resolve) => {
+    backupResolver = resolve;
+    $("backup-dialog").showModal();
+    updateBackupDialog();
+    $("backup-device").focus();
+  });
+}
+
+for (const id of ["backup-device", "backup-settings", "backup-wifi", "backup-dataset", "backup-encrypt", "backup-plain-ack", "backup-password", "backup-password-confirm"]) {
+  $(id).addEventListener("input", updateBackupDialog);
+  $(id).addEventListener("change", updateBackupDialog);
+}
+$("backup-reveal").addEventListener("click", () => {
+  const reveal = $("backup-password").type === "password";
+  for (const id of ["backup-password", "backup-password-confirm"]) $(id).type = reveal ? "text" : "password";
+  $("backup-reveal").textContent = reveal ? "Hide passwords" : "Reveal passwords";
+  $("backup-reveal").setAttribute("aria-pressed", String(reveal));
+});
+$("backup-cancel").addEventListener("click", () => settleBackupDialog("cancel"));
+$("backup-skip").addEventListener("click", () => settleBackupDialog("skip"));
+$("backup-dialog").addEventListener("cancel", (event) => { event.preventDefault(); settleBackupDialog("cancel"); });
+$("backup-dialog").addEventListener("click", (event) => { if (event.target === $("backup-dialog")) settleBackupDialog("cancel"); });
+$("backup-dialog").addEventListener("close", () => {
+  for (const id of ["backup-password", "backup-password-confirm"]) { $(id).value = ""; $(id).type = "password"; }
+  $("backup-plain-ack").checked = false;
+  $("backup-reveal").textContent = "Reveal passwords";
+  $("backup-reveal").setAttribute("aria-pressed", "false");
 });
 
-let restoreValue = null;
+async function handleCreateBackup() {
+  if (backupRun) return;
+  const sections = readBackupSelections();
+  const state = backupDialogState(sections, $("backup-encrypt").checked,
+    $("backup-password").value, $("backup-password-confirm").value, $("backup-plain-ack").checked);
+  if (!state.canCreate) { updateBackupDialog(); return; }
+  if (backupContext === "settings" && !ui.beginOperation("backup")) return;
+  refresh();
+  backupAbort = new AbortController();
+  backupExitChoice = null;
+  let selectedPassword = state.showPasswords ? $("backup-password").value : "";
+  status("Creating your backup…", { record: false });
+  $("backup-dialog-status").textContent = "Creating your backup…";
+  $("backup-create").disabled = true;
+  backupRun = (async () => {
+    let backup;
+    try {
+      backup = await createBackup(rpc, sections, {
+        encrypt: $("backup-encrypt").checked,
+        password: selectedPassword,
+        passwordConfirmation: $("backup-password-confirm").value,
+        acknowledgePlain: $("backup-plain-ack").checked,
+        crypto: window.DongleBackupCrypto,
+        signal: backupAbort.signal,
+      });
+      downloadJson(backup, `sonoff-dongle-m-backup-${new Date().toISOString().slice(0, 10)}.json`);
+      clearBackupSecrets(backup);
+      backup = null;
+      status("Backup file downloaded.");
+      const resolver = backupResolver;
+      backupResolver = null;
+      $("backup-dialog").close();
+      if (resolver) resolver({ action: "backup", backupCreated: true });
+      if (backupContext === "settings") $("backup-status").textContent = "Backup file downloaded.";
+    } catch (error) {
+      if (backupExitChoice) {
+        const action = backupExitChoice;
+        backupExitChoice = null;
+        const resolver = backupResolver;
+        backupResolver = null;
+        $("backup-dialog").close();
+        if (resolver) resolver({ action, backupCreated: false });
+      } else {
+        $("backup-password").value = "";
+        $("backup-password-confirm").value = "";
+        $("backup-dialog-status").textContent = error?.name === "AbortError"
+          ? "Backup cancelled. Choose an action to continue."
+          : "Could not create the backup. Try again, continue without one, or cancel.";
+        log(`Backup failed (${error?.code || error?.name || "transfer error"}).`);
+      }
+    } finally {
+      if (backup) clearBackupSecrets(backup);
+      backup = null;
+      backupAbort = null;
+      backupRun = null;
+      selectedPassword = "";
+      if (backupContext === "settings") ui.endOperation("backup");
+      refresh();
+    }
+  })();
+  await backupRun;
+  selectedPassword; // Drop the local password reference when the operation returns.
+}
+$("backup-create").addEventListener("click", () => { void handleCreateBackup(); });
+
+$("open-backup").addEventListener("click", () => { void openBackupDialog("settings"); });
+$("open-restore").addEventListener("click", () => $("restore-file").click());
+
+function setRestoreApplyState() {
+  const selected = RESTORE_KEYS.some(([key]) => $("restore-choice-" + key)?.checked);
+  const datasetSelected = $("restore-choice-active_thread_dataset")?.checked === true;
+  $("restore-dataset-confirm-wrap").classList.toggle("hidden", !datasetSelected);
+  if (!datasetSelected) $("restore-dataset-confirm").checked = false;
+  $("restore-apply").disabled = !selected || (datasetSelected && !$("restore-dataset-confirm").checked) || !isConnected() || restoreBusy;
+}
+function updateRestoreDialog() {
+  if ($("restore-dialog").open) setRestoreApplyState();
+}
+
+function showRestoreSections(backup) {
+  const available = availableBackupSections(backup);
+  const target = $("restore-sections");
+  target.replaceChildren();
+  for (const [key, label] of RESTORE_KEYS) {
+    if (!available[key]) continue;
+    const row = document.createElement("label");
+    row.className = "section-toggle";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.id = `restore-choice-${key}`;
+    box.checked = true;
+    box.addEventListener("change", setRestoreApplyState);
+    row.append(box, document.createTextNode(label));
+    target.append(row);
+  }
+  if (!target.children.length) throw new Error("This backup has no sections that can be restored.");
+  if (backup.format === "esp-br-backup" || !backup.firmware?.version || /rc[12]\b/i.test(backup.firmware.version)) {
+    $("restore-description").textContent = "This backup was made by an earlier firmware version. Missing settings within selected sections may use defaults. Unselected settings remain unchanged.";
+  } else {
+    $("restore-description").textContent = "Choose the sections to restore. Unselected settings will remain unchanged.";
+  }
+  $("restore-dialog-status").textContent = "Review your choices. Nothing will change until you select Restore.";
+  $("restore-apply").disabled = true;
+  $("restore-dialog").showModal();
+  setRestoreApplyState();
+  $("restore-cancel").focus();
+}
+
+let restoreResolver = null;
+function closeRestoreDialog() {
+  const resolver = restoreResolver;
+  restoreResolver = null;
+  if ($("restore-dialog").open) $("restore-dialog").close();
+  if (pendingRestore) clearBackupSecrets(pendingRestore);
+  pendingRestore = null;
+  $("restore-file").value = "";
+  if (resolver) resolver();
+}
+$("restore-cancel").addEventListener("click", closeRestoreDialog);
+$("restore-dialog").addEventListener("cancel", (event) => { event.preventDefault(); closeRestoreDialog(); });
+$("restore-dialog").addEventListener("click", (event) => { if (event.target === $("restore-dialog")) closeRestoreDialog(); });
+$("restore-dialog").addEventListener("close", () => {
+  if (pendingRestore) clearBackupSecrets(pendingRestore);
+  pendingRestore = null;
+  $("restore-file").value = "";
+});
+$("restore-dataset-confirm").addEventListener("change", setRestoreApplyState);
+
+function unlockBackupDialog(message = "") {
+  $("restore-password").value = "";
+  $("unlock-status").textContent = message;
+  $("restore-password").type = "password";
+  $("restore-reveal").textContent = "Reveal";
+  $("restore-reveal").setAttribute("aria-pressed", "false");
+  return new Promise((resolve) => {
+    unlockResolver = resolve;
+    $("unlock-dialog").showModal();
+    $("restore-password").focus();
+  });
+}
+function resolveUnlock(value) {
+  const resolve = unlockResolver;
+  unlockResolver = null;
+  if ($("unlock-dialog").open) $("unlock-dialog").close();
+  if (resolve) resolve(value);
+}
+$("restore-reveal").addEventListener("click", () => toggleReveal($("restore-password"), $("restore-reveal")));
+$("unlock-cancel").addEventListener("click", () => resolveUnlock(null));
+$("unlock-dialog").addEventListener("cancel", (event) => { event.preventDefault(); resolveUnlock(null); });
+$("unlock-dialog").addEventListener("close", () => {
+  $("restore-password").value = "";
+  $("restore-password").type = "password";
+  $("restore-reveal").textContent = "Reveal";
+});
+$("unlock-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const password = $("restore-password").value;
+  if (!password) { $("unlock-status").textContent = "Enter the backup password."; return; }
+  $("restore-password").value = "";
+  resolveUnlock(password);
+});
+
 $("restore-file").addEventListener("change", async () => {
-  restoreValue = null; $("restore-options").classList.add("hidden");
+  if (isBusy() || !isConnected() || !hasCapability("restore")) return;
   const file = $("restore-file").files?.[0];
   if (!file) return;
+  if (!ui.beginOperation("restore")) return;
+  refresh();
+  let text = "";
+  let backup = null;
   try {
     if (file.size > 1024 * 1024) throw new Error("Choose a backup file smaller than 1 MiB.");
-    const parsed = JSON.parse(await file.text());
-    if (!['dongle-m-backup', 'esp-br-backup'].includes(parsed.format) || parsed.version !== 1 ||
-        (parsed.format === "dongle-m-backup" && !parsed.sections) ||
-        (parsed.format === "esp-br-backup" && ![parsed.device, parsed.settings, parsed.wifi, parsed.dataset].some(Boolean))) {
-      throw new Error("Unsupported v1 backup format.");
-    }
-    if (parsed.encrypted_credentials) {
-      const password = window.prompt("Enter the backup password to decrypt sensitive sections in this browser:");
-      if (password === null) throw new Error("Restore cancelled.");
-      const sensitive = await requireCrypto().decryptCredentials(parsed.encrypted_credentials, password);
-      if (parsed.format === "esp-br-backup") {
-        if (sensitive.dataset) parsed.dataset = { included: true, sensitive: true, tlvs: sensitive.dataset };
-        if (sensitive.wifi) parsed.wifi = { included: true, sensitive: true, ssid: sensitive.wifi.ssid, password: sensitive.wifi.password };
-      } else {
-        parsed.sections = parsed.sections || {};
-        if (sensitive.dataset) parsed.sections.active_thread_dataset = { included: true, sensitive: true, tlvs: sensitive.dataset };
-        if (sensitive.wifi) parsed.sections.wifi = { included: true, sensitive: true, ssid: sensitive.wifi.ssid, password: sensitive.wifi.password };
+    text = await file.text();
+    backup = parseBackupText(text);
+    text = "";
+    if (backup.encrypted_credentials) {
+      let unlocked = false;
+      let unlockMessage = "";
+      while (!unlocked) {
+        let password = await unlockBackupDialog(unlockMessage);
+        unlockMessage = "";
+        if (password === null) throw new DOMException("Restore cancelled.", "AbortError");
+        try {
+          await unlockBackup(backup, password, window.DongleBackupCrypto);
+          unlocked = true;
+        } catch {
+          unlockMessage = "That password did not open this backup. Try again or cancel.";
+        } finally { password = ""; }
       }
     }
-    restoreValue = parsed;
-    const sections = parsed.sections || {
-      device: parsed.device, advanced_thread: parsed.settings,
-      wifi: parsed.wifi, active_thread_dataset: parsed.dataset,
-    };
-    const available = (section, secretKey) => Boolean(section && section.included !== false && section.available !== false &&
-      (section[secretKey] !== undefined || ["device", "settings"].includes(secretKey)));
-    const availability = {
-      device: available(sections.device, "hostname") || Boolean(sections.device),
-      settings: Boolean(sections.advanced_thread),
-      wifi: available(sections.wifi, "ssid"),
-      dataset: available(sections.active_thread_dataset, "tlvs") || Boolean(sections.active_thread_dataset?.active),
-    };
-    for (const [key, available] of Object.entries(availability)) $("restore-" + key).disabled = !available;
-    $("restore-options").classList.remove("hidden");
-    $("backup-status").textContent = "Backup opened. Choose the sections to restore.";
-  } catch (error) { $("backup-status").textContent = error.message || "Could not open backup."; }
-});
-$("restore-backup").addEventListener("click", async () => {
-  if (!restoreValue) return;
-  const restore = {
-    device: $("restore-device").checked, settings: $("restore-settings").checked,
-    wifi: $("restore-wifi").checked, dataset: $("restore-dataset").checked,
-  };
-  if (!Object.values(restore).some(Boolean)) { $("backup-status").textContent = "Select at least one available section."; return; }
-  if (restore.dataset && !window.confirm("Restore the Active Thread dataset? This can disconnect Thread devices.")) return;
-  try {
-    $("backup-status").textContent = "Transferring and validating restore data…";
-    const result = await restoreBackup(rpc, { ...restoreValue, restore });
-    $("backup-status").textContent = `Restore completed. ${JSON.stringify(result.restore?.result || result)}`;
+    pendingRestore = backup;
+    backup = null;
+    showRestoreSections(pendingRestore);
+    await new Promise((resolve) => { restoreResolver = resolve; });
   } catch (error) {
-    $("backup-status").textContent = `Restore failed or outcome unknown: ${error.code || error.message || error}. Do not retry if commit outcome is uncertain; reconnect and inspect settings first.`;
+    if (error?.name !== "AbortError") $("backup-status").textContent = error?.message || "Could not open this backup.";
+    if (backup) clearBackupSecrets(backup);
+    backup = null;
+    $("restore-file").value = "";
+  } finally {
+    text = "";
+    ui.endOperation("restore");
+    refresh();
   }
 });
 
-const formatMiB = (n) => (n / 1024 / 1024).toFixed(2) + " MiB";
-async function decodeFirmware(bytes, source, publishedPackage = false) {
+$("restore-apply").addEventListener("click", async () => {
+  if (!pendingRestore || restoreBusy) return;
+  const selected = Object.fromEntries(RESTORE_KEYS.map(([key]) => [key, $("restore-choice-" + key)?.checked === true]));
+  if (selected.active_thread_dataset && !$("restore-dataset-confirm").checked) return;
+  let payload;
+  try { payload = buildRestorePayload(pendingRestore, selected); }
+  catch (error) { $("restore-dialog-status").textContent = error.message; return; }
+  restoreBusy = true;
+  setRestoreApplyState();
+  $("restore-dialog-status").textContent = "Restoring your selected settings…";
+  status("Restoring selected settings…", { record: false });
+  try {
+    const result = await restoreBackupTransfer(rpc, payload);
+    const outcome = result?.restore?.result || result?.result || {};
+    const details = ["device", "wifi", "dataset"].filter((key) => outcome[key]).map((key) => `${key}: ${outcome[key]}`);
+    const warnings = outcome.warnings && Object.keys(outcome.warnings).length ? ` Review: ${Object.keys(outcome.warnings).join(", ")}.` : "";
+    const message = `Selected settings restored${details.length ? ` (${details.join("; ")})` : ""}.${warnings}`;
+    $("restore-dialog-status").textContent = message;
+    $("backup-status").textContent = message;
+    status(message);
+    closeRestoreDialog();
+  } catch (error) {
+    const message = `The restore did not finish (${error?.code || "connection error"}). If the final step may have completed, reconnect and check your settings before trying again.`;
+    $("restore-dialog-status").textContent = message;
+    $("restore-apply").disabled = true;
+    $("backup-status").textContent = message;
+    log(`Restore stopped (${error?.code || error?.name || "error"}); the final request will not be repeated.`);
+    if (pendingRestore) clearBackupSecrets(pendingRestore);
+    pendingRestore = null;
+  } finally {
+    if (payload) clearBackupSecrets(payload);
+    payload = null;
+    restoreBusy = false;
+    refresh();
+  }
+});
+
+function showInstallDecision(discovery) {
+  const unavailable = discovery.state === "unavailable";
+  $("install-title").textContent = unavailable ? "Could not check settings" : "Settings backup unavailable";
+  $("install-message").textContent = unavailable
+    ? "We could not check this device’s settings. This does not mean the firmware is incompatible. You can try again, continue without a backup, or cancel."
+    : "This device does not offer settings backup over USB. You can continue with supported firmware installation.";
+  $("install-retry").hidden = !unavailable;
+  $("install-continue").textContent = unavailable ? "Continue without backup" : "Continue installation";
+  $("install-dialog-status").textContent = "";
+  return new Promise((resolve) => {
+    installResolver = resolve;
+    $("install-dialog").showModal();
+    $("install-continue").focus();
+  });
+}
+function resolveInstallDecision(action) {
+  const resolve = installResolver;
+  installResolver = null;
+  $("install-dialog").close();
+  if (resolve) resolve(action);
+}
+$("install-continue").addEventListener("click", () => resolveInstallDecision("continue"));
+$("install-retry").addEventListener("click", () => resolveInstallDecision("retry"));
+$("install-cancel").addEventListener("click", () => resolveInstallDecision("cancel"));
+$("install-dialog").addEventListener("cancel", (event) => { event.preventDefault(); resolveInstallDecision("cancel"); });
+$("install-dialog").addEventListener("close", () => { $("install-retry").hidden = true; });
+
+async function getInstallChoice() {
+  while (true) {
+    const result = await discoverManagement(async () => {
+      status("Checking your device…", { record: false });
+      await ensureManagement();
+      return currentCapabilities;
+    });
+    if (result.cancelled) return { action: "cancel" };
+    if (result.state === "compatible" && result.backupAvailable) {
+      const choice = await openBackupDialog("install");
+      if (choice.action === "backup") return { action: "continue", backupCreated: true };
+      if (choice.action === "skip") return { action: "continue", backupCreated: false };
+      return { action: "cancel" };
+    }
+    if (result.state === "compatible") {
+      const action = await showInstallDecision({ state: "unsupported" });
+      if (action === "continue") return { action: "continue", backupCreated: false };
+      if (action === "retry") continue;
+      return { action: "cancel" };
+    }
+    if (result.state === "unsupported") {
+      const action = await showInstallDecision(result);
+      if (action === "continue") return { action: "continue", backupCreated: false };
+      return { action: "cancel" };
+    }
+    if (result.state === "unavailable") {
+      log(`Settings check unavailable (${result.error?.code || result.error?.name || "connection error"}); firmware remains eligible for the selected install method.`);
+      const action = await showInstallDecision(result);
+      if (action === "continue") return { action: "continue", backupCreated: false };
+      if (action === "retry") {
+        if (connection?.transport) await disconnectManagement("RETRY_SETTINGS_CHECK");
+        continue;
+      }
+      return { action: "cancel" };
+    }
+  }
+}
+
+const formatMiB = (n) => `${(n / 1024 / 1024).toFixed(2)} MiB`;
+async function decodeFirmware(bytes, source) {
   if (isDmpkg1(bytes)) {
-    status("Validating package structure and every flash-segment checksum…");
+    status("Checking the firmware package…", { record: false });
     const firmware = await parseDmpkg1(bytes, selection());
-    status(`Validated ${firmware.variant} package with ${firmware.segments.length} explicit ESP32 segments.`);
+    status("Firmware package checked.", { record: false });
     return firmware;
   }
-  const firmware = parseLegacyRaw(bytes, { ...selection(), forceRcp: false });
-  status(`${source} validated as a ${currentModeValue() === "fresh" ? "Full" : "Upgrade"} ESP32 image.`);
+  const firmware = parseLegacyRaw(bytes, { mode: currentModeValue(), forceRcp: false });
+  status(`${source} ready for ${currentModeValue() === "fresh" ? "Fresh installation" : "Upgrade"}.`, { record: false });
   return firmware;
 }
 
 async function getFirmware() {
   if (developerMode) {
     const file = $("developer-file").files[0];
-    if (!file) throw Error("Choose a firmware image");
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    status(`Loaded developer image ${file.name}, ${formatMiB(bytes.length)}`);
-    return decodeFirmware(bytes, "Developer image");
+    if (!file) throw new Error("Choose a firmware image.");
+    return decodeFirmware(new Uint8Array(await file.arrayBuffer()), file.name);
   }
-  if (releaseManifest.packages) {
-    const record = selectPublishedPackage(releaseManifest, selection());
-    const url = new URL(record.file, window.location.href);
-    if (url.origin !== window.location.origin) throw Error("Firmware URL must be hosted on this site");
-    status(`Downloading ${record.file}…`);
-    const response = await fetch(url, { cache: "no-store" });
-    if (!response.ok) throw Error(`Firmware download failed (${response.status})`);
-    const data = await response.arrayBuffer();
-    status(`Verifying SHA-256 of ${formatMiB(data.byteLength)} image…`);
-    if ((await sha256(data)).toLowerCase() !== record.sha256.toLowerCase()) throw Error("SHA-256 mismatch: refusing to flash firmware");
-    return decodeFirmware(new Uint8Array(data), "Published package", true);
-  }
-  const record = selectPublishedPackage(releaseManifest, { ...selection(), forceRcp: false });
+  const firmwareSelection = releaseManifest.packages ? selection() : { ...selection(), forceRcp: false };
+  const record = selectPublishedPackage(releaseManifest, firmwareSelection);
   const url = new URL(record.file, window.location.href);
-  if (url.origin !== window.location.origin) throw Error("Firmware URL must be hosted on this site");
-  status(`Downloading ${record.file}…`);
+  if (url.origin !== window.location.origin) throw new Error("Firmware must be hosted on this site.");
+  status("Downloading firmware…", { record: false });
   const response = await fetch(url, { cache: "no-store" });
-  if (!response.ok) throw Error(`Firmware download failed (${response.status})`);
+  if (!response.ok) throw new Error("Firmware download failed. Check your connection and try again.");
   const data = await response.arrayBuffer();
-  status(`Verifying SHA-256 of ${formatMiB(data.byteLength)} image…`);
-  if ((await sha256(data)).toLowerCase() !== record.sha256.toLowerCase()) throw Error("SHA-256 mismatch: refusing to flash firmware");
-  return decodeFirmware(new Uint8Array(data), "Published firmware");
+  status("Checking the firmware file…", { record: false });
+  if ((await sha256(data)).toLowerCase() !== record.sha256.toLowerCase()) throw new Error("The firmware file did not pass its integrity check. Nothing was written.");
+  return decodeFirmware(new Uint8Array(data), "Firmware");
 }
 
-function showInstallGate(title, message, allowBackup, includeBusy = true) {
-  $("gate-title").textContent = title;
-  $("gate-message").textContent = message;
-  $("gate-backup").hidden = !allowBackup;
-  $("gate-skip").hidden = !includeBusy;
-  $("gate-cancel").hidden = !includeBusy;
-  $("install-gate").classList.remove("hidden");
-  return new Promise((resolve) => { gateResolver = resolve; });
-}
-function hideInstallGate() { $("install-gate").classList.add("hidden"); }
-function gateDecision(value) { if (!gateResolver) return; const resolve = gateResolver; gateResolver = null; hideInstallGate(); resolve(value); }
-$("gate-backup").addEventListener("click", async () => {
-  gateDecision("backup");
-});
-$("gate-skip").addEventListener("click", () => gateDecision("without-backup"));
-$("gate-cancel").addEventListener("click", () => gateDecision("cancel"));
-
-async function waitInstallChoice({ compatible, backupAvailable, discovery }) {
-  return resolveInstallationGate({
-    discovery: { state: discovery, backupAvailable: compatible && backupAvailable },
-    createBackup: makeBackup,
-    choose: async ({ discovery: state, backupAvailable: canBackup, backupError }) => {
-      const message = backupError
-        ? `Backup failed or was cancelled: ${backupError.code || backupError.message || backupError}. Retry, continue explicitly without a backup, or cancel installation.`
-        : canBackup
-          ? "Compatible USB management is available. Save an optional backup before flashing, explicitly continue without one, or cancel."
-          : state === "unsupported"
-            ? "This firmware confirmed that the requested management capability is unsupported. You may continue with installation without a USB backup."
-            : "USB management capability discovery was unsuccessful. This does not mean the firmware is incompatible. Retry connection later, continue without a backup, or cancel.";
-      return showInstallGate("Before firmware installation", message, canBackup);
-    }
-  });
+async function chooseSerialPort() {
+  const manager = getConnection();
+  if (manager.selectedPort) return manager.selectedPort;
+  if (preferredPort) return preferredPort;
+  if (!navigator.serial) throw new Error("USB serial is not available in this browser.");
+  preferredPort = await requestPreviouslyApprovedPort(navigator.serial);
+  return preferredPort;
 }
 
-async function discoverForInstall() {
-  const result = await discoverManagement(async () => {
+function setProgress(value) {
+  const percent = Math.max(0, Math.min(100, Math.round(value)));
+  $("progress").value = percent;
+  $("progress-value").textContent = `${percent}%`;
+}
+
+async function verifyRequestedRcp(target, { submitRequest = false } = {}) {
+  try {
+    status(submitRequest ? "Connecting to send the MG24 update request…" : "Checking the MG24 update…", { record: false });
     await ensureManagement();
-    return currentCapabilities;
+    if (submitRequest) {
+      if (!hasCapability("rcp_update")) throw new Error("The installed firmware cannot accept the MG24 update request.");
+      const result = await rpc("rcp.request_update", {}, 5000);
+      if (result?.restart_after_close !== true) throw new Error("The update request was not confirmed by the device.");
+      await disconnectManagement("RCP_UPDATE_REQUESTED");
+      status("MG24 update requested. Waiting for your Dongle-M to restart…", { record: false });
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      status("Checking your device…", { record: false });
+      await ensureManagement();
+    }
+    const observed = await rpc("rcp.get_status");
+    if (!rcpUpdateVerified(observed, target.version, target.baud)) {
+      throw new Error("The MG24 version has not been confirmed yet.");
+    }
+    return { verified: true, observed };
+  } catch (error) {
+    log(`MG24 update outcome not confirmed (${error?.code || error?.name || "connection or status error"}).`);
+    return { verified: false, error };
+  }
+}
+
+async function prepareSettingsAfterInstall({ verified, rcpRequested, backupCreated, resetConfirmed, connectionAttempted = false }) {
+  let connected = false;
+  try {
+    if (resetConfirmed && !isConnected() && !connectionAttempted) connected = await connectForSettings({ duringInstall: true });
+    else if (isConnected()) { await loadSettings(); connected = true; }
+  } catch (error) {
+    managementStatus(`${friendlyConnectionError(error)} You can try Connect again in Settings.`);
+  }
+  selectTab("settings", { internal: true });
+  $("post-install").classList.remove("hidden");
+  const outcome = postInstallState({
+    imageVerified: true,
+    resetConfirmed: verified,
+    rcpRequested,
+    rcpVerified: Boolean(lastFirmware?.rcpVerified),
   });
-  if (result.state === "unsupported") log("Management is confirmed unsupported by the negotiated capability response.");
-  if (result.state === "unavailable") log(`Management capability discovery unavailable (${result.error?.code || result.error?.message || result.error}); this is not treated as an incompatibility result.`);
-  return { compatible: result.state === "compatible", backupAvailable: result.backupAvailable,
-    discovery: result.state, error: result.error, cancelled: result.cancelled };
+  $("post-reconnect").hidden = connected && outcome !== "rcp-unconfirmed" && outcome !== "restart-unconfirmed";
+
+  if (!verified) {
+    $("post-install-title").textContent = "Installation needs checking";
+    $("post-install-message").textContent = "The firmware was written, but the restart was not confirmed. Keep the Dongle-M powered and use Connect in Settings to check it.";
+    status("Firmware write was verified, but restart is not confirmed.");
+  } else if (rcpRequested && !lastFirmware?.rcpVerified) {
+    $("post-install-title").textContent = "MG24 update not yet confirmed";
+    $("post-install-message").textContent = "The ESP32 firmware is installed, but the requested MG24 update has not been verified. Keep the Dongle-M powered and reconnect to check its radio before treating the update as complete.";
+    status("ESP32 firmware installed. The requested MG24 update is not yet confirmed.");
+  } else {
+    $("post-install-title").textContent = "Installation complete";
+    $("post-install-message").textContent = backupCreated
+      ? "Your backup file was downloaded. Connect to manage settings, then choose Restore backup if you want to apply it."
+      : "Installation complete. You can now configure your Dongle-M.";
+    status(rcpRequested ? "Installation complete. The MG24 update was verified." : "Installation complete. You can now configure your Dongle-M.");
+  }
+  if (!connected) {
+    $("post-reconnect").hidden = false;
+  }
+  $("post-reconnect").textContent = outcome === "rcp-unconfirmed"
+    ? connected ? "Check MG24 update" : "Reconnect to check MG24 update"
+    : "Connect to your Dongle-M";
 }
 
 async function flash() {
-  if (busy || !$("confirm").checked) return;
-  busy = true; refresh(); $("progress").value = 0; $("cancel-operation").classList.remove("hidden");
-  let transport = null;
+  if (!$("confirm").checked || !ui.beginOperation("install")) return;
+  refresh();
+  setProgress(0);
+  $("cancel-operation").classList.remove("hidden");
+  status("Connecting to your Dongle-M…", { record: false });
+  let loaderTransport = null;
+  let firmware = null;
   let chosen = null;
+  let backupCreated = false;
+  let imageVerified = false;
+  let resetConfirmed = false;
+  let port = null;
   try {
-    if (!navigator.serial) throw Error("Web Serial is unavailable. Use desktop Chrome or Edge over HTTPS.");
-    status("Establishing USB management communication and discovering capabilities before installation…");
-    const discovery = await discoverForInstall();
-    if (discovery.cancelled) { status("USB port selection was cancelled. No firmware operation was started."); return; }
-    const choice = await waitInstallChoice(discovery);
-    if (!choice.proceed) { status("Installation cancelled before any flash operation."); return; }
+    if (!navigator.serial) throw new Error("Use desktop Chrome or Edge over HTTPS to connect by USB.");
+    const gate = await getInstallChoice();
+    if (gate.action !== "continue") {
+      status("Installation cancelled. Nothing was changed.");
+      return;
+    }
+    backupCreated = gate.backupCreated;
     chosen = selection();
-    const firmware = await getFirmware();
+    status("Preparing the firmware…", { record: false });
+    firmware = await getFirmware();
+    port = await chooseSerialPort();
+    preferredPort = port;
     if (connection?.transport) {
-      status("Closing USB management cleanly and releasing the serial port to firmware installation…");
+      status("Preparing your Dongle-M for installation…", { record: false });
       await disconnectManagement("FLASH_HANDOFF");
     }
-    const port = connection?.selectedPort;
-    if (!port) throw Error("The selected USB serial port is no longer available. Reconnect and retry.");
-    transport = new Transport(port, true);
+    const transport = new Transport(port, true);
+    loaderTransport = transport;
     const terminal = { clean() {}, writeLine(text) { log(text); }, write(text) { if (String(text).trim()) log(text); } };
     const loader = new ESPLoader({ transport, baudrate: 115200, terminal, debugLogging: false });
+    status("Connecting to your Dongle-M…", { record: false });
     const chip = await loader.main();
-    status(`ESP32 ROM connection ready (${chip}).`);
     const chipMatch = String(chip).match(/\bESP32(?:[-_]?([SCHP]\d+))?\b/i);
-    if (!chipMatch || chipMatch[1]) throw Error(`Unsupported chip ${chip}. Dongle-M requires the original ESP32.`);
-    const fileArray = firmware.segments.map(segment => ({ data: segment.data, address: segment.address }));
-    const flashProgress = createFlashProgress(fileArray);
+    if (!chipMatch || chipMatch[1]) throw new Error("This is not a supported Dongle-M ESP32. No firmware was written.");
+    status("Installing firmware…", { record: false });
+    const fileArray = firmware.segments.map((segment) => ({ data: segment.data, address: segment.address }));
+    const progress = createFlashProgress(fileArray);
     await programAfterPreflight({
-      loader, segments: fileArray, destructive: currentMode().destructive, status,
+      loader, segments: fileArray, destructive: currentMode().destructive, status: (message) => status(message, { record: false }),
       writeOptions: {
         fileArray, eraseAll: false, compress: true,
         flashMode: currentMode().destructive ? "dio" : "keep",
         flashFreq: currentMode().destructive ? "40m" : "keep",
         flashSize: currentMode().destructive ? "16MB" : "keep",
-        reportProgress(index, written, total) { $("progress").value = flashProgress.report(index, written, total); }
-      }
+        reportProgress(index, written, total) { setProgress(progress.report(index, written, total)); },
+      },
     });
-    $("progress").value = flashProgress.verified();
-    lastFirmware = { rcpRequested: chosen.forceRcp && !releaseManifest?.packages, backup: choice.backup || savedBackup };
-    rcpRequestSubmitted = false;
-    status("ESP32 firmware written and verified. Sending the documented hardware reset pulse…");
+    setProgress(progress.verified());
+    imageVerified = true;
+    status("Firmware installed and checked. Restarting your Dongle-M…", { record: false });
     await loader.after("custom_reset", false, "D0|R0|W100|R1|W150|R0|W400");
-    status(currentMode().destructive
-      ? "Fresh installation completed. Connect for settings or choose Reconnect below to restore a saved backup."
-      : "Upgrade completed. Retained settings and Thread dataset remain in place. Choose Reconnect below to manage settings or restore a saved backup.");
-    $("post-install").classList.remove("hidden");
-    if (lastFirmware.rcpRequested) {
-      $("post-install-message").textContent = "The ESP32 image includes the approved MG24 bundle. Reconnect, then confirm the controlled RCP update request; the manager will restart into its bounded verification and retry policy.";
-    }
+    resetConfirmed = true;
   } catch (error) {
-    status(`Installation stopped: ${error.message || error}`);
+    const message = error?.name === "FlashPreflightError"
+      ? "The device check stopped the installation before any erase or write. Follow the recovery guidance in the details below."
+      : `Could not complete installation. ${error?.message || "Check the connection and try again."}`;
+    status(message);
+    if (error?.message && error.name === "FlashPreflightError") log(error.message);
   } finally {
-    if (transport) { try { await transport.disconnect(); } catch (error) { log(`Flasher transport close: ${error.message || error}`); } }
-    if (connection?.transport) { try { await disconnectManagement("FLASH_COMPLETE"); } catch (error) { log(`USB close: ${error.message || error}`); } }
-    busy = false; $("cancel-operation").classList.add("hidden"); refresh();
+    if (loaderTransport) {
+      try { await loaderTransport.disconnect(); }
+      catch (error) { log(`Firmware connection close issue (${error?.name || "error"}).`); }
+    }
+    if (connection?.transport) {
+      try { await disconnectManagement("FLASH_COMPLETE"); }
+      catch (error) { log(`USB close issue (${error?.name || "error"}).`); }
+    }
+    $("cancel-operation").classList.add("hidden");
+    if (imageVerified) {
+      const legacyPackage = Boolean(firmware?.manifest?.rcp);
+      const rcpRequested = Boolean(chosen?.forceRcp);
+      const rcpTarget = legacyPackage
+        ? { version: firmware.manifest.rcp.firmware_version, baud: firmware.manifest.rcp.expected_uart_baud }
+        : { version: "2.4.4", baud: 115200 };
+      lastFirmware = { mode: chosen?.mode, rcpRequested, rcpTarget, rcpVerified: false, backupCreated };
+      if (rcpRequested && resetConfirmed) {
+        const outcome = await verifyRequestedRcp(rcpTarget, { submitRequest: !legacyPackage });
+        lastFirmware.rcpVerified = outcome.verified;
+      }
+      await prepareSettingsAfterInstall({ verified: resetConfirmed, rcpRequested, backupCreated, resetConfirmed, connectionAttempted: rcpRequested });
+    } else if (resetConfirmed) {
+      status("Installation finished.");
+    }
+    ui.endOperation("install");
+    refresh();
   }
 }
-$("flash").addEventListener("click", flash);
-$("cancel-operation").addEventListener("click", async () => {
-  if (connection?.startPromise) await connection.cancelStart();
-  if (gateResolver) gateDecision("cancel");
+$("flash").addEventListener("click", () => { void flash(); });
+$("cancel-operation").addEventListener("click", () => {
+  if (connection?.startPromise) void connection.cancelStart();
+  if (installResolver) resolveInstallDecision("cancel");
+  if (backupResolver) settleBackupDialog("cancel");
 });
 
-$("post-install").addEventListener("click", async (event) => {
-  if (event.target.id === "post-reconnect") {
-    try {
-      status("Reconnect to the installed firmware and rediscover capabilities…");
-      await ensureManagement();
-      currentCapabilities = await rpc("capabilities.get");
-      $("post-install-message").textContent = `Connected to installed firmware. ${lastFirmware?.backup ? "A saved backup is ready for selective restore below." : "Settings management is ready above."}`;
-      $("management").classList.remove("hidden");
-      $("management-status").textContent = "Connected to installed firmware.";
-      if (lastFirmware?.rcpRequested && !rcpRequestSubmitted && capabilitySupported("rcp_update")) {
-        if (window.confirm("Request the bundled MG24 RCP update now? The device will record the request and restart into its bounded, verified update process.")) {
-          const result = await rpc("rcp.request_update", {}, 5000);
-          rcpRequestSubmitted = true;
-          status(result.restart_after_close ? "RCP update request persisted. Closing USB management so the device can restart into controlled update." : "RCP update request recorded.");
-          await disconnectManagement("RCP_UPDATE_REQUESTED");
-          $("post-install-message").textContent = "The RCP update request is queued. Wait for the device’s controlled restart, then reconnect to restore your saved configuration.";
-          return;
-        }
+$("post-reconnect").addEventListener("click", async () => {
+  if (!ui.beginOperation("settings")) return;
+  refresh();
+  try {
+    status("Connecting to your Dongle-M…", { record: false });
+    const connected = await connectForSettings({ duringInstall: true });
+    if (!connected) return;
+    $("post-reconnect").hidden = true;
+    if (lastFirmware?.rcpRequested && !lastFirmware.rcpVerified) {
+      const result = await verifyRequestedRcp(lastFirmware.rcpTarget);
+      if (result.verified) {
+        lastFirmware.rcpVerified = true;
+        $("post-install-title").textContent = "Installation complete";
+        $("post-install-message").textContent = "The MG24 update is verified. You can now configure your Dongle-M.";
+        status("Installation complete. The MG24 update was verified.");
+      } else {
+        $("post-install-message").textContent = "The MG24 update is still not confirmed. No update request was repeated. Check the device status before trying anything else.";
+        status("The MG24 update outcome remains unconfirmed.");
       }
-      if (lastFirmware?.rcpRequested && !capabilitySupported("rcp_update")) {
-        $("post-install-message").textContent = "The installed firmware does not expose the negotiated explicit RCP update capability. No update was requested. Use the documented device console command dongle update-rcp if an RCP update is still needed.";
-      }
-      if (lastFirmware?.backup) {
-        restoreValue = structuredClone(lastFirmware.backup);
-        $("restore-file").value = "";
-        const sections = restoreValue.sections || {};
-        for (const [name, id] of [["device", "device"], ["advanced_thread", "settings"], ["wifi", "wifi"], ["active_thread_dataset", "dataset"]]) {
-          $("restore-" + id).disabled = !sections[name];
-          $("restore-" + id).checked = Boolean(sections[name]);
-        }
-        $("restore-options").classList.remove("hidden");
-      }
-    } catch (error) { status(`Reconnect unavailable: ${error.code || error.message || error}`); }
+    }
+  } finally {
+    ui.endOperation("settings");
+    refresh();
+  }
+});
+
+$("restore-dialog").addEventListener("close", () => {
+  if (!restoreBusy) {
+    ui.endOperation("restore");
+    refresh();
   }
 });
 
 async function loadManifest() {
   try {
     const response = await fetch("./firmware.json", { cache: "no-store" });
-    if (!response.ok) throw Error("No published firmware manifest available yet");
-    const json = await response.json();
-    if (!json.version || (!json.packages && (!json.full?.file || !json.upgrade?.file))) throw Error("Firmware manifest is invalid");
-    releaseManifest = json;
-    $("release").textContent = json.packages
-      ? `Published release: ${json.version} · checksummed Full and Upgrade packages available.`
-      : `Published release: ${json.version} · checksummed Full and Upgrade images available.`;
-    status(`Release ${json.version} available.`);
+    if (!response.ok) throw new Error("Firmware is not available right now.");
+    const manifest = await response.json();
+    if (!manifest.version || (!manifest.packages && (!manifest.full?.file || !manifest.upgrade?.file))) throw new Error("Firmware details could not be checked.");
+    releaseManifest = manifest;
+    $("release").textContent = `Firmware available: ${manifest.version}.`;
+    status("Ready.", { record: false });
   } catch (error) {
-    $("release").textContent = `Published firmware unavailable: ${error.message}.`;
-    status("No published firmware loaded.");
+    $("release").textContent = error.message || "Firmware is not available right now.";
+    status("Firmware is unavailable. Try again later.", { record: false });
   }
   refresh();
 }
-loadManifest();
+
+function updateBackupControlsForInitialState() {
+  for (const [name, button, panel] of [
+    ["flash", $("flash-tab"), $("flash-panel")], ["settings", $("settings-tab"), $("settings-panel")],
+  ]) {
+    button.setAttribute("aria-selected", String(name === ui.tab));
+    button.tabIndex = name === ui.tab ? 0 : -1;
+    panel.hidden = name !== ui.tab;
+  }
+}
+
+updateBackupControlsForInitialState();
+refresh();
+void loadManifest();

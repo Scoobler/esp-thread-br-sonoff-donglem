@@ -26,7 +26,7 @@ function assertTransfer(info) {
   }
 }
 
-export async function downloadBackup(rpc, sections) {
+export async function downloadBackup(rpc, sections, { signal } = {}) {
   const start = await rpc('backup.begin', { sections });
   assertTransfer(start);
   if (start.total_bytes > 32768) throw new Error('Backup exceeds the firmware transfer limit');
@@ -35,6 +35,7 @@ export async function downloadBackup(rpc, sections) {
   let sequence = 0;
   try {
     while (offset < bytes.length) {
+      if (signal?.aborted) throw new DOMException('Backup cancelled', 'AbortError');
       const length = Math.min(start.chunk_bytes, bytes.length - offset);
       const part = await rpc('backup.read', { offset, sequence, length });
       if (part.offset !== offset || part.sequence !== sequence || part.length !== length ||
@@ -47,6 +48,7 @@ export async function downloadBackup(rpc, sections) {
       offset += length;
       sequence += 1;
     }
+    if (signal?.aborted) throw new DOMException('Backup cancelled', 'AbortError');
     if (CRC32(bytes) !== start.crc32) throw new Error('Backup transfer integrity check failed');
     return JSON.parse(decoder.decode(bytes));
   } catch (error) {

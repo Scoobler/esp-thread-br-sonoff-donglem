@@ -43,6 +43,28 @@ def read_checksum(path):
     return value.lower()
 
 
+def validate_module_graph(output):
+    """Reject missing or remote dependencies in the production browser graph."""
+    import re
+
+    output = Path(output)
+    sources = [output / "flasher" / "flasher.js", output / "br" / "backup_crypto.js"]
+    visited = set()
+    while sources:
+        source = sources.pop().resolve()
+        if source in visited:
+            continue
+        visited.add(source)
+        for dependency in re.findall(r"(?:from|import)\s*[\"']([^\"']+)[\"']", source.read_text(encoding="utf-8")):
+            if dependency.startswith(("http:", "https:")):
+                raise ValueError(f"remote runtime dependency remains in {source.name}: {dependency}")
+            if dependency.startswith("."):
+                target = (source.parent / dependency).resolve()
+                if not target.is_file():
+                    raise ValueError(f"local browser dependency is missing: {source.relative_to(output)} -> {dependency}")
+                sources.append(target)
+
+
 def assemble(output, release_dir, version):
     output = Path(output)
     if output.exists():
@@ -116,15 +138,7 @@ def assemble(output, release_dir, version):
     for path in required:
         if not path.is_file():
             raise ValueError(f"deployment dependency is missing: {path.relative_to(output)}")
-    # Verify all direct local module imports in the production flasher graph.
-    import re
-    sources = [output / "flasher" / "flasher.js", *sorted((output / "shared").glob("*.mjs")), br / "backup_crypto.js"]
-    for source in sources:
-        for dependency in re.findall(r"(?:from|import)\s*[\"']([^\"']+)[\"']", source.read_text(encoding="utf-8")):
-            if dependency.startswith(("http:", "https:")):
-                raise ValueError(f"remote runtime dependency remains in {source.name}: {dependency}")
-            if dependency.startswith(".") and not (source.parent / dependency).resolve().is_file():
-                raise ValueError(f"local browser dependency is missing: {source.relative_to(output)} -> {dependency}")
+    validate_module_graph(output)
     return manifest
 
 
