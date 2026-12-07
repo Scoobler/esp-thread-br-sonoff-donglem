@@ -8,6 +8,7 @@ import zipfile
 
 
 IMPORT_RE = re.compile(r"(?:\bfrom\s*|\bimport\s*)[\"']([^\"']+)[\"']")
+BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 HTML_ASSET_RE = re.compile(r"(?:src|href)\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
 CSS_URL_RE = re.compile(r"url\(\s*[\"']?([^\"')]+)[\"']?\s*\)", re.IGNORECASE)
 DIAGNOSTIC = ".local/usb-diagnostic/stage7.html"
@@ -41,7 +42,9 @@ def validate(archive_path):
             elif source.endswith(".css"):
                 specifiers = [m.group(1) for m in CSS_URL_RE.finditer(text)]
             elif source.endswith((".js", ".mjs")):
-                specifiers = [m.group(1) for m in IMPORT_RE.finditer(text)]
+                module_text = BLOCK_COMMENT_RE.sub("", text)
+                module_text = re.sub(r"(?m)^\s*//.*$", "", module_text)
+                specifiers = [m.group(1) for m in IMPORT_RE.finditer(module_text)]
             else:
                 continue
             for specifier in specifiers:

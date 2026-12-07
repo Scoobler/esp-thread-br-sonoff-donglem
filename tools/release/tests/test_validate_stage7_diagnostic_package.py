@@ -48,6 +48,13 @@ class Stage7PackageTests(unittest.TestCase):
         finally:
             path.unlink()
 
+    def test_documentation_comments_do_not_create_false_dependencies(self):
+        path = self.archive({".local/x.mjs": "/* import { x } from '@noble/hashes/utils.js'; */\nexport const ok = true;"})
+        try:
+            self.assertEqual(MODULE.validate(path), 3)
+        finally:
+            path.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()
