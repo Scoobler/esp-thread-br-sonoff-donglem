@@ -117,3 +117,53 @@ test('silent stale session waits through recovery, reopens the reader and retrie
   assert.equal(serial.requestCount, 1); assert.equal(manager.transport.state, 'NEGOTIATED_SESSION');
   await manager.close();
 });
+
+test('same manager reconnects after orderly close with fresh activation identity', async () => {
+  const port = new Port(); const serial = new Serial(port); const nonces = [];
+  const manager = new DongleUsbConnection(serial, {
+    nonceFactory: () => { const nonce = `${String(nonces.length + 1).padStart(2, '0')}`.repeat(16); nonces.push(nonce); return nonce; }
+  });
+  const sessions = [];
+  manager.on('connected', (session) => sessions.push(session.session_id));
+  await manager.start();
+  await manager.close();
+  assert.equal(manager.port, null);
+  await manager.start();
+  assert.equal(serial.requestCount, 2);
+  assert.equal(nonces.length, 2);
+  assert.notEqual(nonces[0], nonces[1]);
+  assert.equal(sessions.length, 2);
+  assert.notEqual(sessions[0], sessions[1]);
+  await manager.close();
+});
+
+test('startup retries use fresh identities and recover within the bounded qualification window', async () => {
+  const port = new Port({ silentReservations: 2 }); const serial = new Serial(port); const nonces = []; const waits = [];
+  const manager = new DongleUsbConnection(serial, {
+    attempts: 3,
+    connectionBudgetMs: 30000,
+    nonceFactory: () => { const nonce = `${String(nonces.length + 1).padStart(2, '0')}`.repeat(16); nonces.push(nonce); return nonce; },
+    wait: async (ms) => waits.push(ms),
+  });
+  const startedAt = Date.now();
+  await manager.start();
+  assert.ok(Date.now() - startedAt < 30000);
+  assert.equal(nonces.length, 3);
+  assert.equal(new Set(nonces).size, 3);
+  assert.deepEqual(waits, [7000, 7000]);
+  assert.equal(manager.transport.state, 'NEGOTIATED_SESSION');
+  await manager.close();
+});
+
+test('cancelling startup cancels the reader and releases the selected port', async () => {
+  const port = new Port({ silentReservations: 5 }); const serial = new Serial(port);
+  const manager = new DongleUsbConnection(serial, { attempts: 3, wait: async () => {} });
+  const started = manager.start();
+  for (let turn = 0; turn < 50 && port.writes.length === 0; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(port.writes.length > 0);
+  await manager.cancelStart();
+  await assert.rejects(started, (cause) => cause.code === 'CANCELLED');
+  assert.equal(manager.port, null);
+  assert.equal(manager.transport, null);
+  assert.equal(port.opened, false);
+});

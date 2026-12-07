@@ -430,9 +430,20 @@ static esp_err_t handle_request(const cJSON *root, const char *session_id, uint3
         ok = esp_br_settings_management_wifi_set(payload, result) == ESP_OK;
         if (!ok) cJSON_AddStringToObject(result, "status", "failed; configuration unchanged or rollback attempted");
     } else if (strcmp(operation->valuestring, "dataset.get") == 0) {
-        ok = esp_br_settings_management_dataset_get(result) == ESP_OK;
+        esp_err_t dataset_error = esp_br_settings_management_dataset_get(result);
+        if (dataset_error == ESP_ERR_INVALID_STATE) {
+            cJSON_Delete(result); return send_error(id, session_id, "THREAD_UNAVAILABLE", false);
+        }
+        if (dataset_error == ESP_ERR_NOT_FOUND) {
+            cJSON_Delete(result); return send_error(id, session_id, "DATASET_UNAVAILABLE", false);
+        }
+        ok = dataset_error == ESP_OK;
     } else if (strcmp(operation->valuestring, "dataset.set") == 0) {
-        ok = esp_br_settings_management_dataset_set(payload, result) == ESP_OK;
+        esp_err_t dataset_error = esp_br_settings_management_dataset_set(payload, result);
+        if (dataset_error == ESP_ERR_INVALID_STATE) {
+            cJSON_Delete(result); return send_error(id, session_id, "THREAD_UNAVAILABLE", false);
+        }
+        ok = dataset_error == ESP_OK;
     } else if (strcmp(operation->valuestring, "backup.begin") == 0) {
         if (s_transfer.bytes) { cJSON_Delete(result); return send_error(id, session_id, "TRANSFER_BUSY", true); }
         const cJSON *sections = cJSON_GetObjectItemCaseSensitive(payload, "sections");

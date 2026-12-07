@@ -13,6 +13,7 @@ export class DongleUsbConnection {
     nonceFactory = () => [...crypto.getRandomValues(new Uint8Array(16))]
       .map((byte) => byte.toString(16).padStart(2, '0')).join(''),
     attempts = 3,
+    connectionBudgetMs = 30000,
     busyDelayMs = 1500,
     sessionRecoveryMs = 7000,
     wait = sleep,
@@ -22,6 +23,7 @@ export class DongleUsbConnection {
     this.requestPort = requestPort;
     this.nonceFactory = nonceFactory;
     this.attempts = Math.max(1, Math.min(3, attempts));
+    this.connectionBudgetMs = Math.max(1000, Math.min(30000, connectionBudgetMs));
     this.busyDelayMs = busyDelayMs;
     this.sessionRecoveryMs = sessionRecoveryMs;
     this.wait = wait;
@@ -44,7 +46,12 @@ export class DongleUsbConnection {
       this.startPromise = this.startPort(event.port).finally(() => { this.startPromise = null; });
       void this.startPromise.catch((cause) => this.emit('connect-error', cause));
     };
+    this.installSerialListeners();
+  }
+
+  installSerialListeners() {
     this.serial?.addEventListener?.('connect', this.onSerialConnect);
+    this.serial?.addEventListener?.('disconnect', this.onSerialDisconnect);
   }
 
   on(name, callback) {
@@ -57,6 +64,8 @@ export class DongleUsbConnection {
   start() {
     if (this.startPromise) return this.startPromise;
     if (this.port || this.transport) return Promise.reject(failure('ALREADY_CONNECTED'));
+    this.installSerialListeners();
+    this.cancelRequested = false;
     this.startPromise = (async () => {
       const port = await this.requestPort();
       this.selectedPort = port;
@@ -70,23 +79,33 @@ export class DongleUsbConnection {
     if (!this.serial?.requestPort || !this.serial?.addEventListener) throw failure('WEB_SERIAL_UNAVAILABLE');
     if (this.disconnectCleanup) await this.disconnectCleanup;
     this.port = port;
+    const deadline = Date.now() + this.connectionBudgetMs;
     this.emit('state', 'CONNECTING');
-    this.serial.addEventListener('disconnect', this.onSerialDisconnect);
+    this.installSerialListeners();
     try {
       await this.openTransport(port);
+      if (Date.now() >= deadline) throw failure('CONNECTION_TIMEOUT');
       let lastError;
       for (let attempt = 1; attempt <= this.attempts; attempt += 1) {
+        if (this.cancelRequested) { lastError = failure('CANCELLED'); break; }
+        if (Date.now() >= deadline) { lastError = failure('CONNECTION_TIMEOUT'); break; }
         this.lastStage = '';
         this.activationMayHaveStarted = false;
         const nonce = this.nonceFactory();
         if (!NONCE.test(nonce)) throw failure('INVALID_NONCE');
         this.emit('attempt', { attempt, nonceLength: nonce.length });
         try {
-          const session = await this.transport.activate(nonce, { firmwareMode: 'stage6d' });
+          const session = await this.activateBeforeDeadline(nonce, deadline);
           this.emit('connected', session);
           this.emit('state', this.transport.state);
           return session;
         } catch (cause) {
+          if (cause.code === 'CONNECTION_TIMEOUT') {
+            lastError = cause;
+            await this.transport?.disconnect('CONNECTION_TIMEOUT');
+            break;
+          }
+          if (this.cancelRequested) { lastError = failure('CANCELLED'); break; }
           lastError = cause;
           this.emit('attempt-failed', {
             attempt, code: cause.code || cause.message, stage: this.lastStage,
@@ -97,7 +116,9 @@ export class DongleUsbConnection {
           // firmware session and abnormal-return quarantine to finish first.
           const activeMayExist = this.activationMayHaveStarted ||
             ['RESERVATION_TIMEOUT', 'NEGOTIATION_TIMEOUT', 'MANAGEMENT_UNAVAILABLE'].includes(cause.code);
-          await this.wait(activeMayExist ? this.sessionRecoveryMs : this.busyDelayMs);
+          const recoveryDelay = activeMayExist ? this.sessionRecoveryMs : this.busyDelayMs;
+          if (Date.now() + recoveryDelay >= deadline) { lastError = failure('CONNECTION_TIMEOUT'); break; }
+          await this.wait(recoveryDelay);
           if (!this.port || this.transport?.readFault) break;
           if (cause.code !== 'BUSY') await this.reopenTransport(port);
         }
@@ -117,6 +138,20 @@ export class DongleUsbConnection {
       await this.releasePort('CONNECT_FAILED');
       throw cause;
     }
+  }
+
+  async activateBeforeDeadline(nonce, deadline) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw failure('CONNECTION_TIMEOUT');
+    let timer;
+    try {
+      return await Promise.race([
+        this.transport.activate(nonce, { firmwareMode: 'stage6d' }),
+        new Promise((_, reject) => {
+          timer = globalThis.setTimeout(() => reject(failure('CONNECTION_TIMEOUT')), remaining);
+        }),
+      ]);
+    } finally { if (timer !== undefined) globalThis.clearTimeout(timer); }
   }
 
   async openTransport(port) {
@@ -173,6 +208,13 @@ export class DongleUsbConnection {
   }
 
   disconnect(reason = 'DISCONNECTED') { return this.close(reason); }
+
+  async cancelStart() {
+    if (!this.startPromise) return;
+    this.cancelRequested = true;
+    try { await this.transport?.disconnect('CANCELLED'); } catch (_) { /* start cleanup closes the port */ }
+    await this.startPromise.catch(() => {});
+  }
 
   async releasePort(reason) {
     const transport = this.transport;

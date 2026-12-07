@@ -1371,23 +1371,18 @@ esp_err_t esp_br_settings_management_set(const cJSON *changes, cJSON *result, cJ
         }
     }
     otInstance *ins = esp_openthread_get_instance();
-    if (advanced->child && !ins) {
-        cJSON_AddStringToObject(errors, "settings", "OpenThread is unavailable");
-        cJSON_Delete(advanced); cJSON_Delete(device);
-        return ESP_ERR_INVALID_STATE;
-    }
     bool valid = true;
     if (advanced->child) {
-        esp_openthread_lock_acquire(portMAX_DELAY);
+        if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
         valid = update_settings(ins, advanced, false, errors, result, false);
-        esp_openthread_lock_release();
+        if (ins) esp_openthread_lock_release();
     }
     if (valid && device->child && (!s_device_update || s_device_update(device, result, errors, false) != ESP_OK))
         valid = false;
     if (valid && advanced->child) {
-        esp_openthread_lock_acquire(portMAX_DELAY);
+        if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
         valid = update_settings(ins, advanced, false, errors, result, true);
-        esp_openthread_lock_release();
+        if (ins) esp_openthread_lock_release();
     }
     if (valid && device->child && s_device_update(device, result, errors, true) != ESP_OK) valid = false;
     cJSON_Delete(advanced); cJSON_Delete(device);

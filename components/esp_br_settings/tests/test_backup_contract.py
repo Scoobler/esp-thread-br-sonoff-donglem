@@ -183,6 +183,34 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn('if (valid && want_settings) {', restore)
         self.assertIn('if (!ins) return ESP_ERR_INVALID_STATE;', source[source.index('esp_err_t esp_br_settings_management_dataset_get') :])
 
+    def test_fault_hold_settings_set_persists_advanced_overrides_without_open_thread_lock(self):
+        source = SOURCE.read_text()
+        start = source.index('esp_err_t esp_br_settings_management_set(')
+        end = source.index('esp_err_t esp_br_settings_management_wifi_get', start)
+        function = source[start:end]
+        self.assertNotIn('OpenThread is unavailable', function)
+        self.assertIn('if (ins) esp_openthread_lock_acquire(portMAX_DELAY)', function)
+        self.assertIn('update_settings(ins, advanced, false, errors, result, true)', function)
+        self.assertIn('if (ins) esp_openthread_lock_release()', function)
+
+    def test_restore_defaults_and_partial_failure_rollback_are_explicit(self):
+        source = SOURCE.read_text()
+        selector = source[source.index('static bool backup_section_included') :
+                          source.index('static bool backup_section_flags_valid')]
+        self.assertIn('included ? cJSON_IsBool(included) && cJSON_IsTrue(included) : default_included', selector)
+        start = source.index('static esp_err_t restore_execute')
+        end = source.index('static esp_err_t restore_post_handler', start)
+        restore = source[start:end]
+        self.assertIn('backup_section_included(settings, true)', restore)
+        self.assertIn('backup_section_included(device, true)', restore)
+        self.assertIn('backup_section_included(wifi, legacy)', restore)
+        self.assertIn('backup_section_included(dataset, legacy)', restore)
+        self.assertIn('if (!want_settings && !want_dataset && !want_wifi && !want_device)', restore)
+        self.assertIn('if (!valid) {\n        cJSON_AddStringToObject(errors, "restore", "validation_failed")', restore)
+        self.assertIn('if (!ok) {\n        bool rollback_ok = true;', restore)
+        self.assertIn('rollback_failed', restore)
+        self.assertIn('rollback_ok ? "attempted_succeeded" : "attempted_failed"', restore)
+
     def test_saved_device_values_and_section_defaults_are_explicit(self):
         source = SOURCE.read_text()
         dongle = (ROOT.parents[1] / 'examples' / 'common' / 'thread_border_router' / 'src' /
@@ -191,6 +219,17 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn('cJSON_AddBoolToObject(settings, "included", true)', source)
         self.assertIn('cJSON_AddBoolToObject(device, "included", true)', source)
         self.assertIn('unknown or obsolete device setting ignored', dongle)
+
+    def test_hostname_backend_rejects_values_over_the_persisted_buffer_limit_before_write(self):
+        dongle = (ROOT.parents[1] / 'examples' / 'common' / 'thread_border_router' / 'src' /
+                  'dongle_m_settings.c').read_text()
+        validator = dongle[dongle.index('static bool hostname_valid(const char *hostname)\n{') :
+                           dongle.index('static esp_err_t apply_mdns_hostname', dongle.index('static bool hostname_valid(const char *hostname)\n{'))]
+        update = dongle[dongle.index('static esp_err_t update_device_settings(') :
+                        dongle.index('static bool hostname_valid(const char *hostname)\n{')]
+        self.assertIn('length > HOSTNAME_MAX_LEN', validator)
+        self.assertIn('hostname_valid(item->valuestring)', update)
+        self.assertLess(update.index('hostname_valid(item->valuestring)'), update.index('store_hostname('))
 
     def test_serial_parser_uses_authoritative_setting_type(self):
         source = SOURCE.read_text()

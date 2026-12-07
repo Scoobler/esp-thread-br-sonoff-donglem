@@ -24,3 +24,20 @@ test('non-sensitive diagnostics remain readable', () => {
     operation: 'settings.get', request_id: 4
   });
 });
+
+test('structural backup and section booleans remain readable while sensitive values are hidden', () => {
+  const result = redactSensitiveData({
+    backup: true,
+    active_thread_dataset: true,
+    sections: { wifi: false, dataset: true, credentials: true },
+    wifi: { ssid: 'private-ssid', password: 'private-password' },
+    active_thread_dataset: { selected: true, tlvs: 'deadbeef' }
+  });
+  assert.equal(result.backup, true);
+  assert.equal(result.active_thread_dataset.selected, true);
+  assert.equal(result.active_thread_dataset.tlvs, '[REDACTED]');
+  assert.equal(result.sections.wifi, false);
+  assert.equal(result.sections.dataset, true);
+  assert.equal(result.sections.credentials, true);
+  assert.deepEqual(result.wifi, { ssid: '[REDACTED]', password: '[REDACTED]' });
+});
