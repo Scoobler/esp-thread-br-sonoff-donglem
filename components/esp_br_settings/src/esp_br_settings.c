@@ -63,6 +63,7 @@
 #define BACKUP_FORMAT "dongle-m-backup"
 #define BACKUP_VERSION 1
 #define JSON_CONTENT_TYPE "application/json"
+#define RESTORE_OT_LOCK_TIMEOUT_MS 1000
 
 /*-----------------------------------------------------------------------------------------------
  Setting definitions
@@ -1480,6 +1481,13 @@ static esp_err_t restore_wifi_snapshot(bool configured, const char *ssid, bool p
     return err;
 }
 
+/* Restore is initiated by an external management client. Never let a missing
+ * or stalled OpenThread task hold that client (and its session) indefinitely. */
+static bool restore_openthread_lock_acquire(void)
+{
+    return esp_openthread_lock_acquire(pdMS_TO_TICKS(RESTORE_OT_LOCK_TIMEOUT_MS));
+}
+
 /* Caller holds the OpenThread lock. */
 static otError restore_dataset(otInstance *ins, const otOperationalDatasetTlvs *tlvs, const char **result)
 {
@@ -2108,10 +2116,27 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
         }
     }
     otInstance *ins = esp_openthread_get_instance();
+    /* A non-NULL instance alone does not establish that the OpenThread API
+     * lock/task is ready. Check this before any selected section is mutated;
+     * otherwise Wi-Fi/device settings could be applied before a dataset
+     * operation blocks waiting for a lock that will never become available. */
+    if (valid && want_dataset) {
+        if (!ins || !restore_openthread_lock_acquire()) {
+            cJSON_AddStringToObject(errors, "dataset", "OpenThread is unavailable");
+            valid = false;
+        } else {
+            esp_openthread_lock_release();
+        }
+    }
     if (valid && want_settings) {
-        if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
-        valid = update_settings(ins, filtered, true, errors, changes, false);
-        if (ins) esp_openthread_lock_release();
+        bool locked = !ins || restore_openthread_lock_acquire();
+        if (locked) {
+            valid = update_settings(ins, filtered, true, errors, changes, false);
+            if (ins) esp_openthread_lock_release();
+        } else {
+            cJSON_AddStringToObject(errors, "settings", "OpenThread is unavailable");
+            valid = false;
+        }
     }
     if (valid && want_dataset && !ins) valid = false;
     if (valid && want_device && (!s_device_restore || s_device_restore(device_changes, warnings, false) != ESP_OK)) valid = false;
@@ -2128,9 +2153,20 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
     cJSON *old_settings = NULL;
     cJSON *old_device = NULL;
     if (want_settings) {
-        if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
-        old_settings = saved_advanced_settings();
-        if (ins) esp_openthread_lock_release();
+        bool locked = !ins || restore_openthread_lock_acquire();
+        if (locked) {
+            old_settings = saved_advanced_settings();
+            if (ins) esp_openthread_lock_release();
+        }
+        if (!old_settings) {
+            cJSON_Delete(old_device);
+            secure_delete_json(request); cJSON_Delete(filtered); cJSON_Delete(device_changes);
+            cJSON_Delete(changes); cJSON_Delete(warnings); cJSON_Delete(errors); cJSON_Delete(result);
+            return restore_error(req, response, http_status, "409 Conflict",
+                                 locked ? "Settings rollback snapshot could not be created"
+                                        : "OpenThread became unavailable before restore",
+                                 NULL);
+        }
     }
     if (want_device) {
         old_device = cJSON_CreateObject();
@@ -2153,9 +2189,14 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
     const char *dataset_result = "skipped", *wifi_result = "skipped", *device_result = "skipped";
     bool settings_applied = false, device_applied = false, wifi_applied = false;
     if (want_settings) {
-        if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
-        ok = update_settings(ins, filtered, true, errors, changes, true);
-        if (ins) esp_openthread_lock_release();
+        bool locked = !ins || restore_openthread_lock_acquire();
+        if (locked) {
+            ok = update_settings(ins, filtered, true, errors, changes, true);
+            if (ins) esp_openthread_lock_release();
+        } else {
+            cJSON_AddStringToObject(errors, "settings", "OpenThread became unavailable");
+            ok = false;
+        }
         settings_applied = ok;
     }
     if (ok && want_device) {
@@ -2172,9 +2213,14 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
         } else { wifi_result = "applied_after_reboot"; wifi_applied = true; }
     }
     if (ok && want_dataset) {
-        esp_openthread_lock_acquire(portMAX_DELAY);
-        if (restore_dataset(ins, &tlvs, &dataset_result) != OT_ERROR_NONE) ok = false;
-        esp_openthread_lock_release();
+        if (!ins || !restore_openthread_lock_acquire()) {
+            cJSON_AddStringToObject(errors, "dataset", "OpenThread became unavailable");
+            dataset_result = "thread_unavailable";
+            ok = false;
+        } else {
+            if (restore_dataset(ins, &tlvs, &dataset_result) != OT_ERROR_NONE) ok = false;
+            esp_openthread_lock_release();
+        }
     }
     if (!ok) {
         bool rollback_ok = true;
@@ -2189,9 +2235,9 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
         }
         if (settings_applied) {
             cJSON *rollback_changes = cJSON_CreateObject();
-            if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
-            bool rolled_back = update_settings(ins, old_settings, true, errors, rollback_changes, true);
-            if (ins) esp_openthread_lock_release();
+            bool locked = !ins || restore_openthread_lock_acquire();
+            bool rolled_back = locked && update_settings(ins, old_settings, true, errors, rollback_changes, true);
+            if (locked && ins) esp_openthread_lock_release();
             if (!rolled_back) {
                 rollback_ok = false;
                 cJSON_AddStringToObject(errors, "settings", "rollback_failed");

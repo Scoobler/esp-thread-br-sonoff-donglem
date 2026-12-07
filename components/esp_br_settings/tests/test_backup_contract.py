@@ -178,7 +178,9 @@ class BackupContractTests(unittest.TestCase):
         restore = source[source.index('static esp_err_t restore_execute') : source.index('static esp_err_t restore_post_handler')]
         self.assertIn('if (!ins && cJSON_GetArraySize(changes) > 0)', update)
         self.assertIn('"restart_required"', update)
-        self.assertNotIn('"OpenThread is unavailable"', restore)
+        self.assertIn('"OpenThread is unavailable"', restore)
+        self.assertIn('restore_openthread_lock_acquire()', restore)
+        self.assertIn('RESTORE_OT_LOCK_TIMEOUT_MS 1000', source)
         self.assertIn('if (valid && want_dataset && !ins) valid = false', restore)
         self.assertIn('if (valid && want_settings) {', restore)
         self.assertIn('if (!ins) return ESP_ERR_INVALID_STATE;', source[source.index('esp_err_t esp_br_settings_management_dataset_get') :])
