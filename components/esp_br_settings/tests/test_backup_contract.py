@@ -127,18 +127,19 @@ class BackupContractTests(unittest.TestCase):
 
     def test_restore_validates_before_production_writes(self):
         source = SOURCE.read_text()
+        dataset_source = (SOURCE.parent / "esp_br_settings_dataset.c").read_text()
         restore_start = source.index('static esp_err_t restore_execute')
         validation = source.index('update_settings(ins, filtered, true, errors, changes, false)', restore_start)
         device_validation = source.index('s_device_restore(device_changes, warnings, false)', restore_start)
         advanced_apply = source.index('update_settings(ins, filtered, true, errors, changes, true)', restore_start)
         wifi_write = source.index('esp_ot_wifi_config_set_ssid(wifi_ssid)', restore_start)
-        dataset_write = source.index('restore_dataset(ins, &tlvs, &dataset_result)', restore_start)
+        dataset_write = source.index('esp_br_settings_apply_dataset_locked(ins, &tlvs, &dataset_result)', restore_start)
         self.assertLess(validation, advanced_apply)
         self.assertLess(device_validation, advanced_apply)
         self.assertLess(advanced_apply, wifi_write)
         self.assertLess(wifi_write, dataset_write)
         self.assertIn('persistence_failed_rollback_attempted', source)
-        self.assertIn('failed_rollback_succeeded', source)
+        self.assertIn('failed_rollback_succeeded', dataset_source)
 
     def test_http_and_usb_share_management_settings_wifi_dataset_backup_and_restore_services(self):
         source = SOURCE.read_text()
@@ -174,16 +175,17 @@ class BackupContractTests(unittest.TestCase):
 
     def test_fault_hold_restore_persists_advanced_settings_for_next_start_and_gates_thread_operations(self):
         source = SOURCE.read_text()
+        dataset_source = (SOURCE.parent / "esp_br_settings_dataset.c").read_text()
         update = source[source.index('static bool update_settings') : source.index('/*-----------------------------------------------------------------------------------------------\n Status')]
         restore = source[source.index('static esp_err_t restore_execute') : source.index('static esp_err_t restore_post_handler')]
         self.assertIn('if (!ins && cJSON_GetArraySize(changes) > 0)', update)
         self.assertIn('"restart_required"', update)
         self.assertIn('"OpenThread is unavailable"', restore)
-        self.assertIn('restore_openthread_lock_acquire()', restore)
-        self.assertIn('RESTORE_OT_LOCK_TIMEOUT_MS 1000', source)
+        self.assertIn('esp_br_settings_openthread_lock_acquire(&ins)', restore)
+        self.assertIn('MANAGEMENT_OT_LOCK_TIMEOUT_MS 1000', dataset_source)
         self.assertIn('if (valid && want_dataset && !ins) valid = false', restore)
         self.assertIn('if (valid && want_settings) {', restore)
-        self.assertIn('if (!ins) return ESP_ERR_INVALID_STATE;', source[source.index('esp_err_t esp_br_settings_management_dataset_get') :])
+        self.assertIn('esp_br_settings_management_dataset_get', dataset_source)
         usb = (ROOT.parents[1] / 'examples' / 'common' / 'thread_border_router' / 'src' /
                'dongle_m_usb_management.c').read_text()
         self.assertIn('dataset_error && strcmp(dataset_error, "THREAD_UNAVAILABLE") == 0', usb)
@@ -193,10 +195,24 @@ class BackupContractTests(unittest.TestCase):
         start = source.index('esp_err_t esp_br_settings_management_set(')
         end = source.index('esp_err_t esp_br_settings_management_wifi_get', start)
         function = source[start:end]
-        self.assertNotIn('OpenThread is unavailable', function)
-        self.assertIn('if (ins) esp_openthread_lock_acquire(portMAX_DELAY)', function)
+        self.assertIn('if (ins)', function)
+        self.assertIn('esp_br_settings_openthread_lock_acquire(&ins)', function)
+        self.assertIn('"OpenThread is unavailable"', function)
+        self.assertNotIn('esp_openthread_lock_acquire(portMAX_DELAY)', function)
         self.assertIn('update_settings(ins, advanced, false, errors, result, true)', function)
-        self.assertIn('if (ins) esp_openthread_lock_release()', function)
+
+    def test_shared_dataset_backup_and_console_paths_use_bounded_lock_helper(self):
+        source = SOURCE.read_text()
+        dataset_source = (SOURCE.parent / "esp_br_settings_dataset.c").read_text()
+        backup = source[source.index('esp_err_t esp_br_settings_management_backup') :
+                        source.index('esp_err_t esp_br_settings_management_set')]
+        console = source[source.index('esp_err_t esp_br_settings_console_dataset') :]
+        self.assertIn('dataset && esp_br_settings_openthread_lock_acquire(&ins)', backup)
+        self.assertNotIn('esp_openthread_lock_acquire(portMAX_DELAY)', backup)
+        self.assertIn('esp_br_settings_openthread_lock_acquire(&ins)', console)
+        self.assertNotIn('esp_openthread_lock_acquire(portMAX_DELAY)', console)
+        self.assertIn('esp_br_settings_openthread_lock_acquire(&instance)', dataset_source)
+        self.assertNotIn('esp_openthread_lock_acquire(portMAX_DELAY)', dataset_source)
 
     def test_restore_defaults_and_partial_failure_rollback_are_explicit(self):
         source = SOURCE.read_text()

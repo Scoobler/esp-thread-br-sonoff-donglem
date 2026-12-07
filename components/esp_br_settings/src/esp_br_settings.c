@@ -8,6 +8,7 @@
  */
 
 #include "esp_br_settings.h"
+#include "esp_br_settings_dataset.h"
 
 #include <inttypes.h>
 #include <errno.h>
@@ -63,7 +64,6 @@
 #define BACKUP_FORMAT "dongle-m-backup"
 #define BACKUP_VERSION 1
 #define JSON_CONTENT_TYPE "application/json"
-#define RESTORE_OT_LOCK_TIMEOUT_MS 1000
 
 /*-----------------------------------------------------------------------------------------------
  Setting definitions
@@ -1197,85 +1197,6 @@ static esp_err_t wifi_post_handler(httpd_req_t *req)
 /*-----------------------------------------------------------------------------------------------
  Backup and restore
 -----------------------------------------------------------------------------------------------*/
-static int hex_value(char c)
-{
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-
-static bool hex_to_dataset(const char *hex, otOperationalDatasetTlvs *tlvs)
-{
-    size_t len = strlen(hex);
-    if (len == 0 || len % 2 != 0 || len / 2 > OT_OPERATIONAL_DATASET_MAX_LENGTH) {
-        return false;
-    }
-    for (size_t i = 0; i < len / 2; i++) {
-        int hi = hex_value(hex[2 * i]);
-        int lo = hex_value(hex[2 * i + 1]);
-        if (hi < 0 || lo < 0) {
-            return false;
-        }
-        tlvs->mTlvs[i] = (uint8_t)((hi << 4) | lo);
-    }
-    tlvs->mLength = (uint8_t)(len / 2);
-    return true;
-}
-
-static bool valid_operational_dataset(const otOperationalDatasetTlvs *tlvs, otOperationalDataset *parsed)
-{
-    return tlvs && parsed && otDatasetParseTlvs(tlvs, parsed) == OT_ERROR_NONE &&
-           parsed->mComponents.mIsNetworkKeyPresent && parsed->mComponents.mIsChannelPresent &&
-           parsed->mComponents.mIsPanIdPresent && parsed->mComponents.mIsExtendedPanIdPresent &&
-           parsed->mComponents.mIsActiveTimestampPresent;
-}
-
-static otError restore_dataset(otInstance *ins, const otOperationalDatasetTlvs *tlvs, const char **result);
-
-esp_err_t esp_br_settings_management_dataset_get(cJSON *result)
-{
-    otInstance *ins = esp_openthread_get_instance();
-    if (!ins || !result) return ESP_ERR_INVALID_STATE;
-    otOperationalDatasetTlvs tlvs;
-    otOperationalDataset dataset;
-    esp_openthread_lock_acquire(portMAX_DELAY);
-    otError error = otDatasetGetActiveTlvs(ins, &tlvs);
-    bool valid = error == OT_ERROR_NONE && valid_operational_dataset(&tlvs, &dataset);
-    if (valid) {
-        cJSON_AddBoolToObject(result, "present", true);
-        cJSON_AddStringToObject(result, "network_name", dataset.mNetworkName.m8);
-        cJSON_AddNumberToObject(result, "channel", dataset.mChannel);
-        cJSON_AddNumberToObject(result, "pan_id", dataset.mPanId);
-        add_hex(result, "extended_pan_id", dataset.mExtendedPanId.m8, OT_EXT_PAN_ID_SIZE);
-        add_hex(result, "tlvs", tlvs.mTlvs, tlvs.mLength);
-    }
-    esp_openthread_lock_release();
-    return valid ? ESP_OK : ESP_ERR_NOT_FOUND;
-}
-
-esp_err_t esp_br_settings_management_dataset_set(const cJSON *request, cJSON *result)
-{
-    otInstance *ins = esp_openthread_get_instance();
-    const char *hex = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(request, "tlvs"));
-    otOperationalDatasetTlvs tlvs;
-    otOperationalDataset parsed;
-    if (!ins) return ESP_ERR_INVALID_STATE;
-    if (!hex || !hex_to_dataset(hex, &tlvs) || !valid_operational_dataset(&tlvs, &parsed)) return ESP_ERR_INVALID_ARG;
-    const char *status = "failed";
-    esp_openthread_lock_acquire(portMAX_DELAY);
-    otError error = restore_dataset(ins, &tlvs, &status);
-    esp_openthread_lock_release();
-    cJSON_AddStringToObject(result, "status", status);
-    return error == OT_ERROR_NONE ? ESP_OK : ESP_FAIL;
-}
-
 /* Caller holds the OpenThread lock. */
 static cJSON *create_backup(otInstance *ins, bool include_device, bool include_settings, bool include_dataset,
                             bool include_wifi)
@@ -1348,10 +1269,10 @@ static cJSON *create_backup(otInstance *ins, bool include_device, bool include_s
 esp_err_t esp_br_settings_management_backup(bool device, bool settings, bool wifi, bool dataset, cJSON **backup)
 {
     if (!backup || (!device && !settings && !wifi && !dataset)) return ESP_ERR_INVALID_ARG;
-    otInstance *ins = esp_openthread_get_instance();
-    if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
+    otInstance *ins = NULL;
+    bool locked = dataset && esp_br_settings_openthread_lock_acquire(&ins);
     cJSON *value = create_backup(ins, device, settings, dataset, wifi);
-    if (ins) esp_openthread_lock_release();
+    if (locked) esp_openthread_lock_release();
     if (!value) return ESP_ERR_NO_MEM;
     *backup = value;
     return ESP_OK;
@@ -1373,17 +1294,25 @@ esp_err_t esp_br_settings_management_set(const cJSON *changes, cJSON *result, cJ
     }
     otInstance *ins = esp_openthread_get_instance();
     bool valid = true;
-    if (advanced->child) {
-        if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
-        valid = update_settings(ins, advanced, false, errors, result, false);
-        if (ins) esp_openthread_lock_release();
-    }
+    if (advanced->child) valid = update_settings(ins, advanced, false, errors, result, false);
     if (valid && device->child && (!s_device_update || s_device_update(device, result, errors, false) != ESP_OK))
         valid = false;
+    bool locked = false;
     if (valid && advanced->child) {
-        if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
+        if (ins) {
+            locked = esp_br_settings_openthread_lock_acquire(&ins);
+            if (!locked) {
+                cJSON_AddStringToObject(errors, "settings", "OpenThread is unavailable");
+                valid = false;
+            }
+        }
+    }
+    if (valid && advanced->child) {
         valid = update_settings(ins, advanced, false, errors, result, true);
-        if (ins) esp_openthread_lock_release();
+    }
+    if (locked) {
+        esp_openthread_lock_release();
+        locked = false;
     }
     if (valid && device->child && s_device_update(device, result, errors, true) != ESP_OK) valid = false;
     cJSON_Delete(advanced); cJSON_Delete(device);
@@ -1479,58 +1408,6 @@ static esp_err_t restore_wifi_snapshot(bool configured, const char *ssid, bool p
         err = esp_ot_wifi_config_set_password(password_configured ? password : "");
     }
     return err;
-}
-
-/* Restore is initiated by an external management client. Never let a missing
- * or stalled OpenThread task hold that client (and its session) indefinitely. */
-static bool restore_openthread_lock_acquire(void)
-{
-    return esp_openthread_lock_acquire(pdMS_TO_TICKS(RESTORE_OT_LOCK_TIMEOUT_MS));
-}
-
-/* Caller holds the OpenThread lock. */
-static otError restore_dataset(otInstance *ins, const otOperationalDatasetTlvs *tlvs, const char **result)
-{
-    otOperationalDatasetTlvs current;
-    bool have_current = otDatasetGetActiveTlvs(ins, &current) == OT_ERROR_NONE;
-    if (have_current && current.mLength == tlvs->mLength &&
-        memcmp(current.mTlvs, tlvs->mTlvs, tlvs->mLength) == 0) {
-        *result = "unchanged";
-        return OT_ERROR_NONE;
-    }
-
-    bool was_running = otThreadGetDeviceRole(ins) != OT_DEVICE_ROLE_DISABLED;
-    bool was_ip6_enabled = otIp6IsEnabled(ins);
-    otError error = otThreadSetEnabled(ins, false);
-    if (error == OT_ERROR_NONE) {
-        error = otDatasetSetActiveTlvs(ins, tlvs);
-    }
-    if (error == OT_ERROR_NONE && was_running) {
-        if (!otIp6IsEnabled(ins)) {
-            error = otIp6SetEnabled(ins, true);
-        }
-        if (error == OT_ERROR_NONE) {
-            error = otThreadSetEnabled(ins, true);
-        }
-    }
-    if (error != OT_ERROR_NONE && have_current) {
-        otError rollback = otThreadSetEnabled(ins, false);
-        if (rollback == OT_ERROR_NONE) {
-            rollback = otDatasetSetActiveTlvs(ins, &current);
-        }
-        if (rollback == OT_ERROR_NONE && was_ip6_enabled && !otIp6IsEnabled(ins)) {
-            rollback = otIp6SetEnabled(ins, true);
-        } else if (rollback == OT_ERROR_NONE && !was_ip6_enabled && otIp6IsEnabled(ins)) {
-            rollback = otIp6SetEnabled(ins, false);
-        }
-        if (rollback == OT_ERROR_NONE && was_running) {
-            rollback = otThreadSetEnabled(ins, true);
-        }
-        *result = rollback == OT_ERROR_NONE ? "failed_rollback_succeeded" : "failed_rollback_failed";
-    } else {
-        *result = error == OT_ERROR_NONE ? "applied" : otThreadErrorToString(error);
-    }
-    return error;
 }
 
 static esp_err_t dataset_get_handler(httpd_req_t *req)
@@ -1893,8 +1770,12 @@ static esp_err_t backup_get_handler(httpd_req_t *req)
                                                                include_dataset, &backup);
     otExtAddress ext = {0};
     if (ins) {
-        esp_openthread_lock_acquire(portMAX_DELAY);
-        ext = *otLinkGetExtendedAddress(ins);
+        otInstance *locked_instance = NULL;
+        if (!esp_br_settings_openthread_lock_acquire(&locked_instance)) {
+            secure_delete_json(backup);
+            return send_error(req, "503 Service Unavailable", "Thread is unavailable", NULL);
+        }
+        ext = *otLinkGetExtendedAddress(locked_instance);
         esp_openthread_lock_release();
     }
 
@@ -2088,7 +1969,7 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
     const char *active = NULL;
     if (valid && want_dataset) {
         active = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(dataset, legacy ? "active" : "tlvs"));
-        valid = active && hex_to_dataset(active, &tlvs) && valid_operational_dataset(&tlvs, &parsed);
+        valid = active && esp_br_settings_parse_dataset_tlvs(active, &tlvs) && esp_br_settings_valid_dataset(&tlvs, &parsed);
     }
     if (valid && want_wifi) {
         const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(wifi, "ssid");
@@ -2121,7 +2002,7 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
      * otherwise Wi-Fi/device settings could be applied before a dataset
      * operation blocks waiting for a lock that will never become available. */
     if (valid && want_dataset) {
-        if (!ins || !restore_openthread_lock_acquire()) {
+        if (!ins || !esp_br_settings_openthread_lock_acquire(&ins)) {
             cJSON_AddStringToObject(errors, "dataset", "THREAD_UNAVAILABLE");
             valid = false;
         } else {
@@ -2129,7 +2010,7 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
         }
     }
     if (valid && want_settings) {
-        bool locked = !ins || restore_openthread_lock_acquire();
+        bool locked = !ins || esp_br_settings_openthread_lock_acquire(&ins);
         if (locked) {
             valid = update_settings(ins, filtered, true, errors, changes, false);
             if (ins) esp_openthread_lock_release();
@@ -2153,7 +2034,7 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
     cJSON *old_settings = NULL;
     cJSON *old_device = NULL;
     if (want_settings) {
-        bool locked = !ins || restore_openthread_lock_acquire();
+        bool locked = !ins || esp_br_settings_openthread_lock_acquire(&ins);
         if (locked) {
             old_settings = saved_advanced_settings();
             if (ins) esp_openthread_lock_release();
@@ -2189,7 +2070,7 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
     const char *dataset_result = "skipped", *wifi_result = "skipped", *device_result = "skipped";
     bool settings_applied = false, device_applied = false, wifi_applied = false;
     if (want_settings) {
-        bool locked = !ins || restore_openthread_lock_acquire();
+        bool locked = !ins || esp_br_settings_openthread_lock_acquire(&ins);
         if (locked) {
             ok = update_settings(ins, filtered, true, errors, changes, true);
             if (ins) esp_openthread_lock_release();
@@ -2213,12 +2094,12 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
         } else { wifi_result = "applied_after_reboot"; wifi_applied = true; }
     }
     if (ok && want_dataset) {
-        if (!ins || !restore_openthread_lock_acquire()) {
+        if (!ins || !esp_br_settings_openthread_lock_acquire(&ins)) {
             cJSON_AddStringToObject(errors, "dataset", "OpenThread became unavailable");
             dataset_result = "thread_unavailable";
             ok = false;
         } else {
-            if (restore_dataset(ins, &tlvs, &dataset_result) != OT_ERROR_NONE) ok = false;
+            if (esp_br_settings_apply_dataset_locked(ins, &tlvs, &dataset_result) != OT_ERROR_NONE) ok = false;
             esp_openthread_lock_release();
         }
     }
@@ -2235,7 +2116,7 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
         }
         if (settings_applied) {
             cJSON *rollback_changes = cJSON_CreateObject();
-            bool locked = !ins || restore_openthread_lock_acquire();
+            bool locked = !ins || esp_br_settings_openthread_lock_acquire(&ins);
             bool rolled_back = locked && update_settings(ins, old_settings, true, errors, rollback_changes, true);
             if (locked && ins) esp_openthread_lock_release();
             if (!rolled_back) {
@@ -2627,10 +2508,9 @@ esp_err_t esp_br_settings_console_wifi(const char *operation, const char *ssid, 
 
 esp_err_t esp_br_settings_console_dataset(const char *operation, const char *tlvs_hex)
 {
-    otInstance *ins = esp_openthread_get_instance();
-    if (!ins) return ESP_ERR_INVALID_STATE;
+    otInstance *ins = NULL;
+    if (!esp_br_settings_openthread_lock_acquire(&ins)) return ESP_ERR_INVALID_STATE;
     cJSON *result = cJSON_CreateObject();
-    esp_openthread_lock_acquire(portMAX_DELAY);
     otOperationalDatasetTlvs tlvs;
     otOperationalDataset parsed;
     esp_err_t err = ESP_OK;
@@ -2642,10 +2522,10 @@ esp_err_t esp_br_settings_console_dataset(const char *operation, const char *tlv
             cJSON_AddBoolToObject(result, "present", true);
             if (strcmp(operation, "show-sensitive") == 0) add_hex(result, "tlvs", tlvs.mTlvs, tlvs.mLength);
         }
-    } else if (strcmp(operation, "set") == 0 && tlvs_hex && hex_to_dataset(tlvs_hex, &tlvs) &&
-               valid_operational_dataset(&tlvs, &parsed)) {
+    } else if (strcmp(operation, "set") == 0 && tlvs_hex && esp_br_settings_parse_dataset_tlvs(tlvs_hex, &tlvs) &&
+               esp_br_settings_valid_dataset(&tlvs, &parsed)) {
         const char *dataset_result = "failed";
-        err = restore_dataset(ins, &tlvs, &dataset_result) == OT_ERROR_NONE ? ESP_OK : ESP_FAIL;
+        err = esp_br_settings_apply_dataset_locked(ins, &tlvs, &dataset_result) == OT_ERROR_NONE ? ESP_OK : ESP_FAIL;
         cJSON_AddStringToObject(result, "status", dataset_result);
     } else {
         err = ESP_ERR_INVALID_ARG;
