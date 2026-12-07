@@ -297,6 +297,20 @@ static esp_err_t console_validate_embedded_bundle(void *context, char sha256[65]
 }
 #endif
 
+esp_err_t dongle_m_settings_request_rcp_update(void)
+{
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+    return ESP_ERR_NOT_SUPPORTED;
+#else
+    const dongle_m_rcp_manager_ops_t request_ops = {
+        .context = (void *)&s_rcp_transaction_storage,
+        .save = dongle_m_rcp_manager_nvs_save,
+        .validate_bundle = console_validate_embedded_bundle,
+    };
+    return dongle_m_rcp_manager_request_install(&request_ops);
+#endif
+}
+
 static int cmd_rcp_status(void)
 {
     const dongle_m_embedded_rcp_t *bundle = dongle_m_embedded_rcp_get();
@@ -348,12 +362,7 @@ static int cmd_update_rcp(void)
     printf("Fault-injection build requires 'dongle-rcp-fi recover'; direct update is denied.\n");
     return 1;
 #else
-    const dongle_m_rcp_manager_ops_t request_ops = {
-        .context = (void *)&s_rcp_transaction_storage,
-        .save = dongle_m_rcp_manager_nvs_save,
-        .validate_bundle = console_validate_embedded_bundle,
-    };
-    esp_err_t error = dongle_m_rcp_manager_request_install(&request_ops);
+    esp_err_t error = dongle_m_settings_request_rcp_update();
     if (error != ESP_OK) {
         printf("Embedded RCP request was not recorded: %s\n", esp_err_to_name(error));
         return 1;

@@ -62,6 +62,7 @@ static log_queue_t s_logs = {.mux = portMUX_INITIALIZER_UNLOCKED};
 static vprintf_like_t s_previous_vprintf;
 static bool s_output_active;
 static bool s_session_active;
+static bool s_restart_after_session;
 static unsigned s_console_writers;
 /* Only the management task accesses these bounded session buffers. */
 static uint8_t s_input[128];
@@ -316,6 +317,11 @@ static bool add_info(cJSON *result)
 
 static bool add_capabilities(cJSON *result)
 {
+#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
+    const bool rcp_update_available = false;
+#else
+    const bool rcp_update_available = true;
+#endif
     if (!cJSON_AddBoolToObject(result, "device_info", true)) return false;
     if (!cJSON_AddBoolToObject(result, "capabilities", true)) return false;
     if (!cJSON_AddBoolToObject(result, "rcp_status", true)) return false;
@@ -325,7 +331,7 @@ static bool add_capabilities(cJSON *result)
     if (!cJSON_AddBoolToObject(result, "restore", CONFIG_ESP_BR_SETTINGS != 0)) return false;
     if (!cJSON_AddNumberToObject(result, "transfer_max_bytes", USB_BACKUP_MAX_BYTES)) return false;
     if (!cJSON_AddNumberToObject(result, "transfer_chunk_bytes", USB_BACKUP_CHUNK_BYTES)) return false;
-    if (!cJSON_AddBoolToObject(result, "rcp_update", false)) return false;
+    if (!cJSON_AddBoolToObject(result, "rcp_update", rcp_update_available)) return false;
     if (!cJSON_AddBoolToObject(result, "firmware_flash", false)) return false;
     return true;
 }
@@ -418,6 +424,11 @@ static esp_err_t handle_request(const cJSON *root, const char *session_id, uint3
     else if (strcmp(operation->valuestring, "capabilities.get") == 0) ok = add_capabilities(result);
     else if (strcmp(operation->valuestring, "rcp.get_status") == 0) ok = dongle_m_settings_add_rcp_status(result);
     else if (strcmp(operation->valuestring, "settings.get") == 0) ok = dongle_m_settings_add_usb_readonly(result);
+    else if (strcmp(operation->valuestring, "rcp.request_update") == 0) {
+        ok = dongle_m_settings_request_rcp_update() == ESP_OK;
+        if (ok) ok = cJSON_AddBoolToObject(result, "restart_after_close", true) != NULL;
+        if (ok) s_restart_after_session = true;
+    }
 #if CONFIG_ESP_BR_SETTINGS
     else if (strcmp(operation->valuestring, "settings.set") == 0) {
         const cJSON *changes = cJSON_GetObjectItemCaseSensitive(payload, "changes");
@@ -829,6 +840,12 @@ static void management_task(void *arg)
     taskEXIT_CRITICAL(&s_logs.mux);
     s_stack_low_water = uxTaskGetStackHighWaterMark(NULL);
     s_result = err;
+    if (s_restart_after_session && err == ESP_OK) {
+        s_restart_after_session = false;
+        vTaskDelay(pdMS_TO_TICKS(100));
+        esp_restart();
+    }
+    s_restart_after_session = false;
     xSemaphoreGive(s_done);
     vTaskDelete(NULL);
 }

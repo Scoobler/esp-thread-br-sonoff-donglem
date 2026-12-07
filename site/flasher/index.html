@@ -16,20 +16,21 @@
     .choice:has(input:checked){border:2px solid #63c0f6;padding:15px;background:#173551}
     .choice strong{display:block;font-size:1.02rem}.choice small{display:block;color:#b7c7d8;font-weight:400;margin-top:6px}
     .choice input{accent-color:#63c0f6;margin-right:6px}
-    select,input[type=file]{width:100%;padding:11px;color:inherit;background:#0f1c2d;border:1px solid #4b607c;border-radius:9px}
+    select,input[type=file],input[type=text],input[type=password],input[type=number],textarea{width:100%;padding:11px;color:inherit;background:#0f1c2d;border:1px solid #4b607c;border-radius:9px}
     button{padding:13px 19px;border:0;border-radius:10px;background:#5dc0ee;color:#082136;font-weight:750;cursor:pointer}
     button:disabled{opacity:.42;cursor:not-allowed}.hint{font-size:.9rem;color:#a9bfd6}
     .warning{border-left:3px solid #e8ac5a;background:#342819;padding:12px 15px;border-radius:6px;color:#ffe8c8}
     .success{color:#9be6bd}a{color:#8bd8ff}progress{width:100%;height:14px;accent-color:#66c7ef}
+    .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row button{margin-top:12px}.field{min-width:0}.field label{margin:10px 0 5px}.section-toggle{display:flex;gap:8px;align-items:center;font-weight:500}.section-toggle input{accent-color:#63c0f6}.subpanel{border-top:1px solid #32425b;margin-top:16px;padding-top:14px}.hidden{display:none!important}.inline-status{min-height:1.5em;color:#b6c4d8}.secondary{background:#344a66;color:#f4f7ff}.danger{background:#d78c55;color:#21170f}.small{font-size:.85rem}
     pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#08111f;color:#c9e7f9;border-radius:10px;padding:14px;max-height:260px;overflow:auto;font-size:.78rem}
-    footer{font-size:.85rem;color:#93a8c0;margin-top:30px}@media(max-width:550px){.choices{grid-template-columns:1fr}.panel{padding:17px}main{margin-top:24px}}
+    footer{font-size:.85rem;color:#93a8c0;margin-top:30px}@media(max-width:550px){.choices,.grid{grid-template-columns:1fr}.panel{padding:17px}main{margin-top:24px}}
   </style>
 </head>
 <body>
 <main>
   <div class="eyebrow">Scoobler · OpenThread Border Router</div>
   <h1>Sonoff Dongle-M firmware flasher</h1>
-  <p class="sub">Flash your ESP32 host firmware directly over USB-C. No software to install; use desktop Chrome or Edge.</p>
+  <p class="sub">Manage settings and install ESP32 host firmware directly over USB-C. Use desktop Chrome or Edge over HTTPS.</p>
   <section class="panel">
     <h2>1 · Choose what to do</h2>
     <div class="choices">
@@ -47,26 +48,65 @@
   <section class="panel">
     <h2>2 · Select firmware</h2>
     <p id="release">Loading published release details…</p>
-    <p class="hint">The latest published DMPKG1 package is selected automatically and verified against its published SHA-256 checksum before flashing.</p>
-    <label><input id="include-rcp" type="checkbox"> Also install/update MG24 OpenThread firmware</label>
-    <p class="hint">This selects the matching <code>+RCP</code> package, which only stores its bundled MG24 image and metadata in the ESP32 <code>rcp_fw</code> partition. The browser does not contact, reset, or flash the MG24.</p>
-    <p class="hint" id="rcp-hint" hidden>The currently published legacy release has no <code>+RCP</code> package.</p>
+    <p class="hint">The selected Full or Upgrade image is checked against its published SHA-256 before flashing. Both images include the same verified, embedded MG24 recovery firmware.</p>
+    <label class="section-toggle"><input id="include-rcp" type="checkbox"> Also request the embedded MG24 OpenThread update after ESP32 installation</label>
+    <p class="hint">This is optional. If selected, the connected firmware records the request and restarts into its bounded, verified RCP update process. The browser never takes over the radio UART.</p>
     <div id="developer-details" hidden>
-      <label for="developer-file">Developer package override</label>
-      <input id="developer-file" type="file" accept=".dmpkg,.bin,application/octet-stream">
-      <p class="hint">Developer mode only (<code>?developer=1</code>). Local DMPKG1 packages are validated before flashing; legacy raw v2.3.0 images remain available for rollback testing.</p>
+      <label for="developer-file">Developer image override</label>
+      <input id="developer-file" type="file" accept=".bin,application/octet-stream">
+      <p class="hint">Developer mode only (<code>?developer=1</code>). Local Full and Upgrade images are checked against the selected operation.</p>
     </div>
   </section>
   <section class="panel">
-    <h2>3 · Flash over USB-C</h2>
+    <h2>3 · Manage device settings</h2>
+    <p class="hint">Settings management uses the device’s negotiated USB protocol. Device discovery failure does not mean the firmware is incompatible.</p>
+    <div class="row"><button id="connect-manage" class="secondary">Connect to manage settings</button><button id="disconnect-manage" class="secondary" disabled>Disconnect</button></div>
+    <p class="inline-status" role="status" id="management-status">Not connected.</p>
+    <div id="management" class="subpanel hidden">
+      <div class="grid">
+        <div class="field"><label for="hostname">Hostname</label><input id="hostname" type="text" maxlength="32" autocomplete="off"></div>
+        <div class="field"><label for="netmode">Backbone preference</label><select id="netmode"><option value="auto">Automatic</option><option value="ethernet">Ethernet</option><option value="wifi">Wi-Fi</option></select></div>
+      </div>
+      <div class="row"><button id="save-device">Save device settings</button></div><p class="hint" id="device-status"></p>
+      <div class="subpanel"><h3>Manual Wi-Fi configuration</h3><div class="grid">
+        <div class="field"><label for="wifi-ssid">Network name (SSID)</label><input id="wifi-ssid" maxlength="31" autocomplete="off"></div>
+        <div class="field"><label for="wifi-password">Password</label><input id="wifi-password" type="password" maxlength="63" autocomplete="new-password" placeholder="Leave blank to keep saved password"></div>
+      </div><label class="section-toggle"><input id="wifi-clear" type="checkbox"> Clear saved password for an open network</label><div class="row"><button id="save-wifi">Save Wi-Fi settings</button></div><p class="hint" id="wifi-status"></p></div>
+      <div class="subpanel"><h3>Active Thread dataset</h3><p class="hint" id="dataset-summary">Dataset details are not loaded.</p>
+        <div class="field"><label for="dataset">Complete Active Dataset (TLV hex)</label><textarea id="dataset" rows="3" autocomplete="off" placeholder="Get to view; paste a complete dataset to replace"></textarea></div>
+        <div class="row"><button id="get-dataset" class="secondary">Get dataset</button><button id="save-dataset" class="danger">Replace Active Dataset</button></div><p class="hint">Replacing the active dataset can disconnect Thread devices and requires explicit confirmation.</p><p class="hint" id="dataset-status"></p>
+      </div>
+      <div class="subpanel"><h3>Backup and restore</h3><p class="hint">Uses the existing v1 backup format. Sensitive Wi-Fi and Thread data are encrypted in this browser by default.</p>
+        <div class="grid small">
+          <label class="section-toggle"><input id="backup-device" type="checkbox" checked> Device settings</label><label class="section-toggle"><input id="backup-settings" type="checkbox" checked> Advanced Thread settings</label>
+          <label class="section-toggle"><input id="backup-wifi" type="checkbox" checked> Wi-Fi configuration</label><label class="section-toggle"><input id="backup-dataset" type="checkbox" checked> Active Thread dataset</label>
+        </div>
+        <label class="section-toggle"><input id="backup-encrypt" type="checkbox" checked> Encrypt sensitive sections with a password</label>
+      <div class="grid"><div class="field"><label for="backup-password">Backup password</label><input id="backup-password" type="password" autocomplete="new-password"></div><div class="field"><label for="backup-password-confirm">Confirm password</label><input id="backup-password-confirm" type="password" autocomplete="new-password"></div></div>
+        <label class="section-toggle"><input id="backup-plain-ack" type="checkbox"> I understand an unencrypted file contains credentials</label>
+        <div class="row"><button id="download-backup" class="secondary">Download backup</button><input id="restore-file" type="file" accept="application/json,.json"></div>
+        <div id="restore-options" class="hidden"><p class="hint">Select sections to restore. Unselected sections remain unchanged.</p><div class="grid small">
+          <label class="section-toggle"><input id="restore-device" type="checkbox"> Device settings</label><label class="section-toggle"><input id="restore-settings" type="checkbox"> Advanced Thread settings</label>
+          <label class="section-toggle"><input id="restore-wifi" type="checkbox"> Wi-Fi configuration</label><label class="section-toggle"><input id="restore-dataset" type="checkbox"> Active Thread dataset</label>
+        </div><div class="row"><button id="restore-backup" class="danger">Restore selected sections</button></div></div><p class="hint" id="backup-status"></p>
+      </div>
+    </div>
+  </section>
+  <section class="panel">
+    <h2>4 · Flash over USB-C</h2>
     <p>Ensure you've completed the <a href="https://github.com/Scoobler/esp-thread-br-sonoff-donglem#prerequisites" target="_blank" rel="noopener noreferrer">prerequisites in the README</a> before flashing.</p>
     <label id="confirmation-label"><input id="confirm" type="checkbox"> I have backed up my Thread dataset and understand this operation erases my ESP32 settings.</label>
-    <p><button id="flash" disabled>Connect and flash</button></p>
+    <p><button id="flash" disabled>Connect, check and flash</button></p>
+    <div id="install-gate" class="subpanel hidden" aria-live="polite"><strong id="gate-title">USB management check</strong><p id="gate-message" class="hint"></p>
+      <div class="row"><button id="gate-backup">Download backup and continue</button><button id="gate-skip" class="secondary">Continue without backup</button><button id="gate-cancel" class="danger">Cancel installation</button></div></div>
+    <button id="cancel-operation" class="secondary hidden">Cancel connection</button>
+    <div id="post-install" class="subpanel hidden"><strong>Installation finished</strong><p class="hint" id="post-install-message">Reconnect when the device has restarted.</p><button id="post-reconnect" class="secondary">Reconnect to installed firmware</button></div>
+    <p class="hint">The flasher checks USB management support before both Fresh and Upgrade. If management is confirmed unsupported, or capability discovery is unavailable, you can still install supported firmware. A connection failure is reported separately and can be retried.</p>
     <label for="progress">Progress</label><progress id="progress" value="0" max="100"></progress>
     <p role="status" id="status">Preparing…</p>
     <details><summary>Flasher log</summary><pre id="log" aria-live="polite"></pre></details>
   </section>
-  <footer>Project: <a href="https://github.com/Scoobler/esp-thread-br-sonoff-donglem">Scoobler/esp-thread-br-sonoff-donglem</a>. This tool flashes the ESP32 host only. USB serial access requires HTTPS and a compatible Chromium browser.</footer>
+  <footer>Project: <a href="https://github.com/Scoobler/esp-thread-br-sonoff-donglem">Scoobler/esp-thread-br-sonoff-donglem</a>. Firmware is flashed to the ESP32 host. USB serial access requires HTTPS and a compatible Chromium browser.</footer>
 </main>
 <script type="module" src="./flasher.js"></script>
 </body>

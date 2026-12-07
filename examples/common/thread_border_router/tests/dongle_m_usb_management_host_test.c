@@ -8,7 +8,7 @@
 static uint8_t input_data[8192], output_data[16384];
 static size_t in_len, in_pos, out_len;
 static unsigned ticks;
-static int fail_write, fail_task, fail_semaphore, done, inject_output, inside_write;
+static int fail_write, fail_task, fail_semaphore, done, inject_output, inside_write, restart_count;
 static int cli_output(const char *fmt, ...) { va_list ap; va_start(ap, fmt); int n = __wrap_vprintf(fmt, ap); va_end(ap); return n; }
 static vprintf_like_t hook;
 static size_t allocations, fail_at;
@@ -46,9 +46,11 @@ const char *esp_err_to_name(esp_err_t e) { (void)e; return "test"; }
 const esp_app_desc_t *esp_app_get_description(void) { return NULL; }
 const char *esp_get_idf_version(void) { return "test"; }
 unsigned esp_get_free_heap_size(void) { return 1000; }
+void esp_restart(void) { restart_count++; }
 uint32_t esp_random(void) { return 0; }
 bool dongle_m_settings_add_rcp_status(cJSON *o) { (void)o; return true; }
 bool dongle_m_settings_add_usb_readonly(cJSON *o) { (void)o; return true; }
+esp_err_t dongle_m_settings_request_rcp_update(void) { return ESP_OK; }
 static unsigned restore_calls;
 static esp_err_t dataset_get_error;
 static esp_err_t dataset_set_error;
@@ -67,7 +69,7 @@ esp_err_t esp_br_settings_management_restore_json(const char *json, size_t lengt
     assert(length > 2048 && json[length] == '\0'); restore_calls++; *response = cJSON_CreateObject(); cJSON_AddNumberToObject(*response, "error", 0);
     cJSON_AddItemToObject(*response, "result", cJSON_CreateObject()); return ESP_OK;
 }
-static void reset(void) { clear_transfer(); in_len = in_pos = out_len = ticks = 0; fail_write = fail_task = fail_semaphore = done = inject_output = inside_write = 0; hook = NULL; allocations = 0; fail_at = 0; restore_calls = 0; dataset_get_error = ESP_OK; dataset_set_error = ESP_OK; }
+static void reset(void) { clear_transfer(); in_len = in_pos = out_len = ticks = 0; fail_write = fail_task = fail_semaphore = done = inject_output = inside_write = restart_count = 0; s_restart_after_session = false; hook = NULL; allocations = 0; fail_at = 0; restore_calls = 0; dataset_get_error = ESP_OK; dataset_set_error = ESP_OK; }
 static void append(const char *s) { size_t n = strlen(s); memcpy(input_data + in_len, s, n); in_len += n; }
 static void frame(const char *s) { size_t n = 0; assert(dongle_usb_encode((const uint8_t *)s, strlen(s), input_data + in_len, sizeof(input_data) - in_len, &n) == DONGLE_USB_CODEC_OK); in_len += n; }
 static bool output_contains(const char *text) { size_t n = strlen(text); for (size_t i = 0; i + n <= out_len; i++) if (!memcmp(output_data + i, text, n)) return true; return false; }
@@ -117,16 +119,27 @@ static void test_incomplete_restore_is_discarded_on_session_close(void) {
 }
 static void test_capabilities(void) {
     reset(); cJSON *result = cJSON_CreateObject(); assert(result && add_capabilities(result));
-    const char *disabled[] = {"rcp_update", "firmware_flash"};
+    const char *disabled[] = {"firmware_flash"};
     const char *enabled[] = {"device_info", "capabilities", "rcp_status", "settings_read", "settings_write", "backup", "restore"};
     for (size_t i = 0; i < sizeof(enabled) / sizeof(enabled[0]); i++) assert(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(result, enabled[i])));
     for (size_t i = 0; i < sizeof(disabled) / sizeof(disabled[0]); i++) assert(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(result, disabled[i])));
     cJSON_Delete(result);
-    cJSON *request = cJSON_Parse("{\"request_id\":1,\"operation\":\"rcp.update\"}"); assert(request);
+    cJSON *request = cJSON_Parse("{\"request_id\":1,\"operation\":\"rcp.request_update\"}"); assert(request);
     uint32_t previous = 0; assert(handle_request(request, "0000000000000000", &previous) == ESP_OK); cJSON_Delete(request);
     uint8_t decoded[DONGLE_USB_DECODED_MAX + 1]; size_t n = 0;
     assert(dongle_usb_decode(output_data, out_len, decoded, DONGLE_USB_JSON_MAX, &n) == DONGLE_USB_CODEC_OK);
-    decoded[n] = 0; assert(strstr((char *)decoded, "UNSUPPORTED_OPERATION"));
+    decoded[n] = 0; assert(strstr((char *)decoded, "restart_after_close"));
+    assert(s_restart_after_session);
+}
+
+static void test_explicit_rcp_update_restarts_only_after_orderly_session_release(void) {
+    reset(); append(neg); frame(hello);
+    frame("{\"v\":1,\"type\":\"request\",\"request_id\":1,\"session_id\":\"0000000000000000\",\"operation\":\"rcp.request_update\",\"payload\":{}}");
+    assert(restart_count == 0);
+    frame("{\"v\":1,\"type\":\"close\",\"session_id\":\"0000000000000000\",\"payload\":{}}"); append(release);
+    assert(dongle_m_usb_management_command() == ESP_OK);
+    assert(output_contains("DMUSB/1 CONSOLE\r\n"));
+    assert(restart_count == 1);
 }
 
 static void test_dataset_fault_hold_error_is_explicit(void) {
@@ -251,4 +264,4 @@ static void test_failures(void) {
     for (size_t i = 1; i < 25; i++) { reset(); append(neg); frame(hello); fail_at = i; esp_err_t err = dongle_m_usb_management_command(); assert(err != ESP_OK); assert(!s_output_active && !s_command_running && hook == NULL); }
     cJSON_InitHooks(NULL);
 }
-int main(void) { test_hello(); test_incomplete_restore_is_discarded_on_session_close(); test_capabilities(); test_dataset_fault_hold_error_is_explicit(); test_dataset_set_fault_hold_rejection_keeps_request_session_usable(); test_bulk_backup_and_restore_transfers(); test_transfer_invalid_offset_and_timeout_abort_staging(); test_failures(); puts("management firmware host tests passed"); return 0; }
+int main(void) { test_hello(); test_incomplete_restore_is_discarded_on_session_close(); test_capabilities(); test_explicit_rcp_update_restarts_only_after_orderly_session_release(); test_dataset_fault_hold_error_is_explicit(); test_dataset_set_fault_hold_rejection_keeps_request_session_usable(); test_bulk_backup_and_restore_transfers(); test_transfer_invalid_offset_and_timeout_abort_staging(); test_failures(); puts("management firmware host tests passed"); return 0; }

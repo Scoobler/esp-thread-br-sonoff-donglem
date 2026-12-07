@@ -80,11 +80,12 @@ The firmware is based on Espressif’s current `esp-thread-br` architecture rath
 
 ## Prerequisites
 
-For a legacy raw `.bin` installation, use the official Sonoff firmware to
-configure the onboard EFR32MG24 in OpenThread RCP Mode first. For a DMPKG1
-installation, the bundled MG24 image can recover a missing or incompatible RCP
-automatically; the ESP32 still cannot configure the MG24's Sonoff operation
-mode, and Zigbee coordinator firmware is not a supported final RCP.
+Use the official Sonoff firmware to configure the onboard EFR32MG24 in
+OpenThread RCP Mode before installing. The browser flasher supports an explicit
+post-install request to update the MG24 from the approved image embedded in the
+ESP32 application; it never updates the radio automatically. The ESP32 cannot
+configure the MG24's Sonoff operation mode, and Zigbee coordinator firmware is
+not a supported final RCP.
 
 ### Step 1 — Initial Sonoff setup
 
@@ -98,17 +99,17 @@ In the Sonoff Web UI, open **EFR32MG24 → Operation Mode** and select **Thread 
 
 > [!IMPORTANT]
 > **RCP compatibility:** The host detects the supported stock Sonoff Thread RCP
-> at **115200 baud** (2.4.4) or **460800 baud** (2.4.5) automatically. A DMPKG1
-> package also carries the validated 2.4.5/460800 GBL in `rcp_fw`. Standard
-> packages use it for bounded recovery when the RCP is missing or incompatible;
-> `+RCP` packages additionally authorize an eligible older stock 2.4.4 RCP to
-> be upgraded. Newer, target, and unknown custom RCP identities are retained.
-> The host verifies the exact Spinel identity after installation. See [issue
+> at **115200 baud** (2.4.4) or **460800 baud** (2.4.5) automatically. The
+> production Web Flasher can request one controlled update to the approved
+> 2.4.4/115200 image embedded in the ESP32 application. This is an explicit
+> action, separate from installing the ESP32 image. Newer, target, and unknown
+> custom RCP identities are retained. The host verifies the exact Spinel
+> identity after installation. See [issue
 > #15](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues/15).
 >
-> A raw merged ESP32 image still updates the **ESP32 host only**. It contains no
-> MG24 firmware. The DMPKG1 Web Flasher package is required for automatic MG24
-> recovery or the optional `+RCP` upgrade authorization.
+> Both production ESP32 images contain the same approved MG24 update payload.
+> Installing either image does not start an RCP update. Request it explicitly
+> from the Web Flasher after installation, when needed.
 
 > [!WARNING]
 > If you are upgrading an existing Dongle-M installation, [back up your Active Operational Dataset first](#dataset-backup--upgrade-notes). This applies to every firmware update, including v1 to v2 and later v2 releases. First-time installations do not have an existing dataset to back up.
@@ -196,10 +197,9 @@ Our ESP32 firmware detects a compatible RCP at **115200 or 460800 baud** automat
 # Flashing the firmware
 
 The easiest way to install or update the ESP32 firmware is the **Dongle-M Web
-Flasher**. The DMPKG1 Fresh/Upgrade packages stage the bundled MG24 image in
-`rcp_fw`; the host policy decides whether recovery or the explicitly selected
-`+RCP` upgrade is authorized. Raw legacy `.bin` methods below update the ESP32
-host only. All methods use USB-C.
+Flasher**. It offers Fresh and settings-preserving Upgrade images. Both contain
+the same approved MG24 update payload, but the RCP update is only started after
+an explicit user request in the flasher. All methods use USB-C.
 
 ### Method 1 — Web Flasher (recommended)
 
@@ -268,12 +268,11 @@ protocol and version response is accepted; there is no unverified default
 baud-rate fallback.
 
 If both rates fail, the firmware waits **2 seconds** and repeats the bounded
-check once to accommodate a slow-starting MG24. With a DMPKG1 package staged,
-the production policy then validates the bundled GBL and attempts automatic
-recovery using the existing Gecko/XMODEM path. It records package identity,
-attempts and completion in the dedicated `dongle_m_rcp` NVS namespace before
-entering the bootloader, and verifies the exact 2.4.5 Spinel identity at
-460800 baud before marking recovery complete.
+check once to accommodate a slow-starting MG24. The production policy does not
+automatically replace the RCP. After an explicit Web Flasher request, it uses
+the existing bounded Gecko/XMODEM path to install the embedded approved image,
+records attempts and completion in the dedicated `dongle_m_rcp` NVS namespace,
+and verifies the expected Spinel identity before marking the update complete.
 
 Recovery is bounded to **three attempts per package/recovery episode**. A power
 loss consumes the recorded attempt but does not create an endless reboot loop;

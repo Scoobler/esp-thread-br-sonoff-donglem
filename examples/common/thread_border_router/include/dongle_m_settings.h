@@ -31,5 +31,8 @@ esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings, bool 
 void dongle_m_settings_cache_rcp(const dongle_m_rcp_observation_t *observation);
 bool dongle_m_settings_add_rcp_status(cJSON *result);
 
+/* Persist the existing controlled-startup explicit RCP update request. */
+esp_err_t dongle_m_settings_request_rcp_update(void);
+
 /* Read-only USB-safe board settings; credentials and datasets are excluded. */
 bool dongle_m_settings_add_usb_readonly(cJSON *result);

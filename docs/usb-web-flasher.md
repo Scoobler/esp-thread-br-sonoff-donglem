@@ -41,32 +41,43 @@ Both operations select the published package from GitHub Pages and verify its SH
 
 The published GitHub Pages flasher has completed a hardware Upgrade test, in addition to the pre-release Fresh/Upgrade validation. **Neither option flashes or changes the MG24 RCP.**
 
-### DMPKG1 candidate behaviour (not hardware validated)
+### Production Web Flasher integration (Stage 8 candidate)
 
-The next packaging format is DMPKG1. It carries separately addressed ESP32
-segments rather than one padded Upgrade image. Before opening an erase/write
-operation, the browser validates the package schema, complete payload layout,
-target addresses, and SHA-256 of every segment. A package selected with
-**Also install/update MG24 OpenThread firmware** only writes its `rcp_fw`
-SPIFFS image to the ESP32; the browser does not communicate with the MG24 or
-run a Gecko Bootloader protocol.
+The Stage 8 candidate keeps the two established firmware images and their
+addresses: Fresh writes the merged image at `0x0` after a full erase, while
+Upgrade writes the settings-preserving image at `0x20000`. Both images contain
+the same approved Sonoff Dongle-M MG24 2.4.4/115200 GBL embedded in the ESP32
+application. The browser does not write MG24 firmware directly and installing
+either ESP32 image does not automatically start an RCP update.
 
-For an Upgrade, the segments are written in this order: partition table,
-OTA0, OTA1, Web storage, then `rcp_fw`. No full-chip erase is used and NVS,
-OTA selection, and PHY storage are never addressed. A power interruption has
-the following bounded, unvalidated outcomes:
+The browser connects to the existing firmware's USB management service before
+flashing. On compatible firmware, it can edit hostname and backbone preference,
+configure Wi-Fi, read or replace the active Thread dataset, and make encrypted
+backups of selected settings. Passwords and encrypted backup contents stay in
+the browser. A backup is offered before erase or write; the user can retry,
+continue without one, or cancel. Restoring a backup happens only after the
+firmware installation succeeds and the browser reconnects to a compatible
+management service. Older firmware without the capability is reported as
+unavailable separately from a broken management connection.
 
-| Stage reached | State after interruption |
-| --- | --- |
-| Before an ESP32 write | No flash change from the flasher. |
-| Partition table | The replacement table may be present while applications remain old. Preserved settings partitions are not deliberately erased. |
-| Either application slot | One or both application slots may contain a partial/new image; OTA selection is deliberately untouched. Boot outcome and recovery are not claimed. |
-| Web storage | Applications may be new while Web storage is old, new, or partial. |
-| `rcp_fw` | The ESP32-held SPIFFS image may be old, new, or partial. The browser has still not changed the MG24. |
+An optional checkbox submits an explicit request to install the embedded MG24
+image after the ESP32 installation. The browser closes its serial session and
+releases the port before the device restarts. The existing bounded updater and
+identity verification perform the radio update; a normal install never
+requests it. The live MG24 UART is not taken over by the browser.
 
-This sequencing deliberately avoids erasing preserved settings, but it is not
-atomic and no power-loss recovery claim is made. Hardware validation is
-required before a DMPKG1 release.
+The production bundle vendors the pinned `esptool-js` 0.7.1 browser bundle with
+its license and notice. The release assembler emits the flasher, local
+JavaScript dependencies, both firmware images, checksums, and the manifest;
+it rejects missing dependencies, mismatched application payloads, invalid
+image offsets, and private test artifacts. Earlier DMPKG1 parsing remains in
+the source for compatibility with legacy packages, but it is not the Stage 8
+production package format.
+
+This is an implementation candidate only. It has passed host-side tests and a
+clean ESP32 build, but physical qualification of USB handoff, backups and
+restore, Fresh and Upgrade behavior, and the optional controlled RCP update
+remains pending. Do not treat it as a published or hardware-validated release.
 
 ## Manual USB commands
 

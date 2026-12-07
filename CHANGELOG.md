@@ -7,6 +7,14 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Integrate the production Web Flasher with USB device management, settings,
+  Wi-Fi, Thread dataset, encrypted backup and selective restore. Preserve the
+  Fresh and settings-preserving Upgrade images, and expose an explicit
+  post-install request for the embedded MG24 updater. Physical Stage 8
+  qualification is pending.
+
 ### Changed
 
 - Add shared USB management services for hostname and backbone settings,
