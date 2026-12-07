@@ -22,7 +22,7 @@ class RestoreFaultHoldGuardTest(unittest.TestCase):
         first_persistent_effect = self.function.index("old_settings = saved_advanced_settings()")
         self.assertLess(probe, unavailable_check)
         self.assertLess(unavailable_check, first_persistent_effect)
-        self.assertIn('"dataset", "OpenThread is unavailable"', self.function[probe:first_persistent_effect])
+        self.assertIn('"dataset", "THREAD_UNAVAILABLE"', self.function[probe:first_persistent_effect])
 
     def test_restore_has_no_unbounded_openthread_lock_acquisition(self):
         self.assertNotIn("esp_openthread_lock_acquire(portMAX_DELAY)", self.function)

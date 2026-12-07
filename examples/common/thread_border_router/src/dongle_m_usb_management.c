@@ -551,6 +551,21 @@ static esp_err_t handle_request(const cJSON *root, const char *session_id, uint3
         const cJSON *service_error = cJSON_GetObjectItemCaseSensitive(service_response, "error");
         ok = cJSON_IsNumber(service_error) && service_error->valuedouble == 0;
         cJSON_AddItemToObject(result, "restore", service_response);
+        if (!ok) {
+            const cJSON *service_result = cJSON_GetObjectItemCaseSensitive(service_response, "result");
+            const cJSON *service_errors = cJSON_GetObjectItemCaseSensitive(service_result, "errors");
+            const char *dataset_error = cJSON_GetStringValue(
+                cJSON_GetObjectItemCaseSensitive(service_errors, "dataset"));
+            if (dataset_error && strcmp(dataset_error, "THREAD_UNAVAILABLE") == 0) {
+                cJSON *error = cJSON_CreateObject();
+                if (!error || !cJSON_AddStringToObject(error, "code", "THREAD_UNAVAILABLE") ||
+                    !cJSON_AddStringToObject(error, "message", "OpenThread is unavailable; restore was not applied") ||
+                    !cJSON_AddBoolToObject(error, "retryable", false)) {
+                    cJSON_Delete(error); cJSON_Delete(result); return ESP_ERR_NO_MEM;
+                }
+                return send_response(id, session_id, result, error);
+            }
+        }
     }
 #endif
     else { cJSON_Delete(result); return send_error(id, session_id, "UNSUPPORTED_OPERATION", false); }

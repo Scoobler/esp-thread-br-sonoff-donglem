@@ -2122,7 +2122,7 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
      * operation blocks waiting for a lock that will never become available. */
     if (valid && want_dataset) {
         if (!ins || !restore_openthread_lock_acquire()) {
-            cJSON_AddStringToObject(errors, "dataset", "OpenThread is unavailable");
+            cJSON_AddStringToObject(errors, "dataset", "THREAD_UNAVAILABLE");
             valid = false;
         } else {
             esp_openthread_lock_release();

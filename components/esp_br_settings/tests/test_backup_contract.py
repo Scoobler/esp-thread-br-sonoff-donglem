@@ -184,6 +184,9 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn('if (valid && want_dataset && !ins) valid = false', restore)
         self.assertIn('if (valid && want_settings) {', restore)
         self.assertIn('if (!ins) return ESP_ERR_INVALID_STATE;', source[source.index('esp_err_t esp_br_settings_management_dataset_get') :])
+        usb = (ROOT.parents[1] / 'examples' / 'common' / 'thread_border_router' / 'src' /
+               'dongle_m_usb_management.c').read_text()
+        self.assertIn('dataset_error && strcmp(dataset_error, "THREAD_UNAVAILABLE") == 0', usb)
 
     def test_fault_hold_settings_set_persists_advanced_overrides_without_open_thread_lock(self):
         source = SOURCE.read_text()
