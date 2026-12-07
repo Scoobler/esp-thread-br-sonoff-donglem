@@ -12,29 +12,37 @@ export class DongleUsbConnection {
     requestPort = () => serial.requestPort(),
     nonceFactory = () => [...crypto.getRandomValues(new Uint8Array(16))]
       .map((byte) => byte.toString(16).padStart(2, '0')).join(''),
-    attempts = 3,
+    attempts = 5,
     connectionBudgetMs = 30000,
     busyDelayMs = 1500,
     sessionRecoveryMs = 7000,
     wait = sleep,
+    now = () => globalThis.performance?.now() ?? Date.now(),
+    transportFactory = (port, options) => DongleUsbTransport.open(port, options),
   } = {}) {
     this.serial = serial;
     this.transportOptions = transportOptions;
     this.requestPort = requestPort;
     this.nonceFactory = nonceFactory;
-    this.attempts = Math.max(1, Math.min(3, attempts));
+    // The overall deadline is the primary bound. Five attempts leave room for
+    // recovery after an ambiguous handshake while bounding BUSY loops.
+    this.attempts = Math.max(1, Math.min(5, attempts));
     this.connectionBudgetMs = Math.max(1000, Math.min(30000, connectionBudgetMs));
     this.busyDelayMs = busyDelayMs;
     this.sessionRecoveryMs = sessionRecoveryMs;
     this.wait = wait;
+    this.now = now;
+    this.transportFactory = transportFactory;
     this.port = null;
     this.selectedPort = null;
     this.transport = null;
     this.autoReconnect = false;
     this.listeners = new Map();
+    this.cancelWaiters = new Set();
     this.startPromise = null;
     this.closePromise = null;
     this.lastStage = '';
+    this.lastProtocolStage = '';
     this.onSerialDisconnect = (event) => {
       if (event.port === this.port) {
         this.selectedPort = event.port;
@@ -66,6 +74,7 @@ export class DongleUsbConnection {
     if (this.port || this.transport) return Promise.reject(failure('ALREADY_CONNECTED'));
     this.installSerialListeners();
     this.cancelRequested = false;
+    this.cancelWaiters.clear();
     this.startPromise = (async () => {
       const port = await this.requestPort();
       this.selectedPort = port;
@@ -78,24 +87,32 @@ export class DongleUsbConnection {
   async startPort(port) {
     if (!this.serial?.requestPort || !this.serial?.addEventListener) throw failure('WEB_SERIAL_UNAVAILABLE');
     if (this.disconnectCleanup) await this.disconnectCleanup;
+    if (this.cancelRequested) throw failure('CANCELLED');
     this.port = port;
-    const deadline = Date.now() + this.connectionBudgetMs;
+    this.connectionStartedAt = this.now();
+    const deadline = this.connectionStartedAt + this.connectionBudgetMs;
+    this.emit('connection-started', { budget_ms: this.connectionBudgetMs });
     this.emit('state', 'CONNECTING');
     this.installSerialListeners();
     try {
       await this.openTransport(port);
-      if (Date.now() >= deadline) throw failure('CONNECTION_TIMEOUT');
+      if (this.now() >= deadline) throw failure('CONNECTION_TIMEOUT');
       let lastError;
       for (let attempt = 1; attempt <= this.attempts; attempt += 1) {
         if (this.cancelRequested) { lastError = failure('CANCELLED'); break; }
-        if (Date.now() >= deadline) { lastError = failure('CONNECTION_TIMEOUT'); break; }
+        if (this.now() >= deadline) { lastError = failure('CONNECTION_TIMEOUT'); break; }
+        this.currentAttempt = attempt;
+        this.attemptStartedAt = this.now();
         this.lastStage = '';
+        this.lastProtocolStage = '';
         this.activationMayHaveStarted = false;
         const nonce = this.nonceFactory();
         if (!NONCE.test(nonce)) throw failure('INVALID_NONCE');
         this.emit('attempt', { attempt, nonceLength: nonce.length });
+        this.emit('attempt-started', this.timingDetail({ attempt, nonceLength: nonce.length, stage: 'attempt-start' }, deadline));
         try {
           const session = await this.activateBeforeDeadline(nonce, deadline);
+          this.emit('connection-ready', this.timingDetail({ attempt, stage: 'negotiation-complete' }, deadline));
           this.emit('connected', session);
           this.emit('state', this.transport.state);
           return session;
@@ -108,8 +125,11 @@ export class DongleUsbConnection {
           if (this.cancelRequested) { lastError = failure('CANCELLED'); break; }
           lastError = cause;
           this.emit('attempt-failed', {
-            attempt, code: cause.code || cause.message, stage: this.lastStage,
+            attempt, code: cause.code || cause.message,
+            stage: this.lastProtocolStage || this.lastStage,
+            wrapperStage: this.lastStage,
             sessionMayBeActive: this.activationMayHaveStarted,
+            ...this.timingDetail({}, deadline),
           });
           if (attempt >= this.attempts || !this.isRetryable(cause)) break;
           // If ACTIVATE/HELLO may have reached the device, allow the bounded
@@ -117,8 +137,16 @@ export class DongleUsbConnection {
           const activeMayExist = this.activationMayHaveStarted ||
             ['RESERVATION_TIMEOUT', 'NEGOTIATION_TIMEOUT', 'MANAGEMENT_UNAVAILABLE'].includes(cause.code);
           const recoveryDelay = activeMayExist ? this.sessionRecoveryMs : this.busyDelayMs;
-          if (Date.now() + recoveryDelay >= deadline) { lastError = failure('CONNECTION_TIMEOUT'); break; }
-          await this.wait(recoveryDelay);
+          if (this.now() + recoveryDelay >= deadline) {
+            this.emit('recovery-deferred', this.timingDetail({ attempt, delay_ms: recoveryDelay, reason: 'connection-budget' }, deadline));
+            lastError = failure('CONNECTION_TIMEOUT'); break;
+          }
+          this.emit('recovery-wait-started', this.timingDetail({ attempt, delay_ms: recoveryDelay, ownershipMayBeActive: activeMayExist }, deadline));
+          const waitCompleted = await this.waitForRecovery(recoveryDelay);
+          this.emit('recovery-wait-completed', this.timingDetail({ attempt, delay_ms: recoveryDelay, ownershipMayBeActive: activeMayExist, cancelled: !waitCompleted }, deadline));
+          if (!waitCompleted) { lastError = failure('CANCELLED'); break; }
+          if (this.cancelRequested) { lastError = failure('CANCELLED'); break; }
+          if (this.now() >= deadline) { lastError = failure('CONNECTION_TIMEOUT'); break; }
           if (!this.port || this.transport?.readFault) break;
           if (cause.code !== 'BUSY') await this.reopenTransport(port);
         }
@@ -131,17 +159,30 @@ export class DongleUsbConnection {
         this.transport = null;
         this.autoReconnect = false;
         this.serial.removeEventListener('connect', this.onSerialConnect);
-        this.emit('disconnected', 'RECONNECT_FAILED');
+        const reason = this.cancelRequested ? 'CANCELLED' : 'RECONNECT_FAILED';
+        if (this.cancelRequested) this.emit('connection-cancelled', this.timingDetail({
+          sessionMayBeActive: this.activationMayHaveStarted,
+          stage: this.lastProtocolStage || this.lastStage,
+        }, deadline));
+        this.emit('disconnected', reason);
         this.emit('state', 'DISCONNECTED');
-        throw cause;
+        throw this.cancelRequested ? failure('CANCELLED') : cause;
       }
-      await this.releasePort('CONNECT_FAILED');
-      throw cause;
+      const finalCause = this.cancelRequested ? failure('CANCELLED') : cause;
+      const reason = this.cancelRequested ? 'CANCELLED' : 'CONNECT_FAILED';
+      if (this.cancelRequested) {
+        this.emit('connection-cancelled', this.timingDetail({
+          sessionMayBeActive: this.activationMayHaveStarted,
+          stage: this.lastProtocolStage || this.lastStage,
+        }, deadline));
+      }
+      await this.releasePort(reason);
+      throw finalCause;
     }
   }
 
   async activateBeforeDeadline(nonce, deadline) {
-    const remaining = deadline - Date.now();
+    const remaining = deadline - this.now();
     if (remaining <= 0) throw failure('CONNECTION_TIMEOUT');
     let timer;
     try {
@@ -154,10 +195,36 @@ export class DongleUsbConnection {
     } finally { if (timer !== undefined) globalThis.clearTimeout(timer); }
   }
 
+  timingDetail(detail, deadline) {
+    const now = this.now();
+    return {
+      ...detail,
+      ...(this.connectionStartedAt === undefined ? {} : { connection_elapsed_ms: Math.max(0, Math.round(now - this.connectionStartedAt)) }),
+      ...(this.attemptStartedAt === undefined ? {} : { attempt_elapsed_ms: Math.max(0, Math.round(now - this.attemptStartedAt)) }),
+      ...(deadline === undefined ? {} : { budget_remaining_ms: Math.max(0, Math.round(deadline - now)) }),
+    };
+  }
+
+  async waitForRecovery(ms) {
+    if (this.cancelRequested) return false;
+    let resolveCancel;
+    const cancelled = new Promise((resolve) => { resolveCancel = () => resolve(false); });
+    this.cancelWaiters.add(resolveCancel);
+    try { return await Promise.race([Promise.resolve(this.wait(ms)).then(() => true), cancelled]); }
+    finally { this.cancelWaiters.delete(resolveCancel); }
+  }
+
   async openTransport(port) {
-    this.transport = await DongleUsbTransport.open(port, { transportOptions: this.transportOptions });
+    this.transport = await this.transportFactory(port, { transportOptions: this.transportOptions });
     this.transport.on('stage', (stage) => {
       this.lastStage = stage;
+      if (!stage.endsWith('-failed')) this.lastProtocolStage = stage;
+      this.emit('attempt-stage', this.timingDetail({
+        attempt: this.currentAttempt || 0,
+        stage,
+        sessionMayBeActive: this.activationMayHaveStarted || stage === 'activation-write-started',
+      }));
+      if (stage === 'activation-write-started') this.activationMayHaveStarted = true;
       if (['activation-written', 'ready-matched', 'negotiation-start',
         'negotiation-command-written', 'hello-written', 'hello-ack-received',
         'negotiation-complete'].includes(stage)) this.activationMayHaveStarted = true;
@@ -212,6 +279,7 @@ export class DongleUsbConnection {
   async cancelStart() {
     if (!this.startPromise) return;
     this.cancelRequested = true;
+    for (const cancelWait of this.cancelWaiters) cancelWait();
     try { await this.transport?.disconnect('CANCELLED'); } catch (_) { /* start cleanup closes the port */ }
     await this.startPromise.catch(() => {});
   }

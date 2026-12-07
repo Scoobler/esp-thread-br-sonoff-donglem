@@ -82,6 +82,7 @@ export class DongleUsbTransport {
         if (this.readFault || this.state !== 'RAW_CONSOLE' || epoch !== this.ioEpoch) throw error('DISCONNECTED');
       });
       this.emit('stage', 'negotiation-command-written');
+      this.emit('stage', 'ack-wait-start');
       const line = await this.readAcknowledgement(nonce, 1000);
       if (!validAcknowledgement(line, nonce)) throw error('NEGOTIATION_FAILED');
       this.emit('stage', 'ack-matched');
@@ -89,6 +90,7 @@ export class DongleUsbTransport {
       const helloStarted = this.now();
       await this.sendRaw({ v: 1, type: 'hello', request_id: 0, payload: { min_version: 1, max_version: 1 } });
       this.emit('stage', 'hello-written');
+      this.emit('stage', 'hello-ack-wait-start');
       const ack = await this.readFrame(1000);
       this.emit('stage', 'hello-ack-received');
       if (ack.object.type !== 'hello_ack' || typeof ack.object.session_id !== 'string' || !/^[0-9a-f]{16}$/.test(ack.object.session_id)) throw error('NEGOTIATION_FAILED');
@@ -121,11 +123,17 @@ export class DongleUsbTransport {
         if (this.readFault || this.state !== 'RAW_CONSOLE' || epoch !== this.ioEpoch) throw error('DISCONNECTED');
       });
       this.emit('stage', 'reservation-written');
+      this.emit('stage', 'challenge-wait-start');
       const challenge = await this.readChallenge(nonce, 1500);
+      // From this point on the write may be accepted even if the host-side
+      // write promise fails (for example, if USB reports a concurrent loss).
+      // Recovery must therefore treat the firmware owner as ambiguous.
+      this.emit('stage', 'activation-write-started');
       await this.write(new TextEncoder().encode(`\x1dDMCON/1 ACTIVATE ${nonce} ${challenge}\r\n`), () => {
         if (this.readFault || this.state !== 'RAW_CONSOLE' || epoch !== this.ioEpoch) throw error('DISCONNECTED');
       });
       this.emit('stage', 'activation-written');
+      this.emit('stage', 'ready-wait-start');
       const ready = await this.readActivationReady(nonce, 2000);
       if (ready !== MANAGEMENT_READY) throw error('MANAGEMENT_UNAVAILABLE');
       this.emit('stage', 'ready-matched');

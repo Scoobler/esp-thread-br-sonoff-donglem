@@ -158,6 +158,7 @@ test('startup retries use fresh identities and recover within the bounded qualif
 test('cancelling startup cancels the reader and releases the selected port', async () => {
   const port = new Port({ silentReservations: 5 }); const serial = new Serial(port);
   const manager = new DongleUsbConnection(serial, { attempts: 3, wait: async () => {} });
+  const disconnects = []; manager.on('disconnected', (reason) => disconnects.push(reason));
   const started = manager.start();
   for (let turn = 0; turn < 50 && port.writes.length === 0; turn += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.ok(port.writes.length > 0);
@@ -166,4 +167,93 @@ test('cancelling startup cancels the reader and releases the selected port', asy
   assert.equal(manager.port, null);
   assert.equal(manager.transport, null);
   assert.equal(port.opened, false);
+  assert.deepEqual(disconnects, ['CANCELLED']);
+});
+
+class PlannedTransport {
+  constructor(plan) { this.plan = plan; this.listeners = new Map(); this.state = 'RAW_CONSOLE'; this.readFault = null; }
+  on(name, callback) { if (!this.listeners.has(name)) this.listeners.set(name, new Set()); this.listeners.get(name).add(callback); }
+  emit(name, value) { for (const callback of this.listeners.get(name) || []) callback(value); }
+  async activate() {
+    for (const stage of this.plan.stages || []) this.emit('stage', stage);
+    if (this.plan.code) throw Object.assign(new Error(this.plan.code), { code: this.plan.code });
+    this.state = 'NEGOTIATED_SESSION';
+    return { session_id: this.plan.sessionId };
+  }
+  async disconnect() { this.state = 'RAW_CONSOLE'; }
+  async close() { await this.disconnect(); }
+}
+
+function plannedTransportFactory(plans) {
+  let index = 0;
+  return async (port) => { await port.open(); return new PlannedTransport(plans[index++]); };
+}
+
+test('first-open recovery gets a fresh attempt after ambiguous negotiation within the total budget', async () => {
+  const port = new Port(); const serial = new Serial(port); const nonces = []; const waits = [];
+  const plans = [
+    { stages: ['reservation-start'], code: 'READ_DATA_LOSS' },
+    { stages: ['activation-write-started', 'negotiation-start', 'ack-wait-start'], code: 'NEGOTIATION_TIMEOUT' },
+    { stages: ['activation-write-started', 'hello-ack-wait-start'], code: 'NEGOTIATION_TIMEOUT' },
+    { stages: ['activation-write-started', 'negotiation-complete'], sessionId: '0000000000000004' },
+  ];
+  let clock = 0;
+  const manager = new DongleUsbConnection(serial, {
+    attempts: 5, connectionBudgetMs: 30000,
+    now: () => clock,
+    wait: async (ms) => { waits.push(ms); clock += ms; },
+    nonceFactory: () => { const nonce = `${String(nonces.length + 1).padStart(2, '0')}`.repeat(16); nonces.push(nonce); return nonce; },
+    transportFactory: plannedTransportFactory(plans),
+  });
+  const stages = []; manager.on('attempt-failed', (detail) => stages.push(detail));
+  const session = await manager.start();
+  assert.equal(session.session_id, '0000000000000004');
+  assert.equal(nonces.length, 4); assert.equal(new Set(nonces).size, 4);
+  assert.deepEqual(waits, [1500, 7000, 7000]);
+  assert.equal(clock, 15500);
+  assert.deepEqual(stages.map(({ code, stage, sessionMayBeActive }) => [code, stage, sessionMayBeActive]), [
+    ['READ_DATA_LOSS', 'reservation-start', false],
+    ['NEGOTIATION_TIMEOUT', 'ack-wait-start', true],
+    ['NEGOTIATION_TIMEOUT', 'hello-ack-wait-start', true],
+  ]);
+  assert.equal(manager.port, port);
+  await manager.close();
+});
+
+test('ambiguous retries stop at the overall budget with port cleanup and no post-deadline attempt', async () => {
+  const port = new Port(); const serial = new Serial(port); const waits = []; let clock = 0; let calls = 0;
+  const manager = new DongleUsbConnection(serial, {
+    attempts: 5, connectionBudgetMs: 8000,
+    now: () => clock,
+    wait: async (ms) => { waits.push(ms); clock += ms; },
+    transportFactory: async (selectedPort) => {
+      await selectedPort.open();
+      return new PlannedTransport({ stages: ['activation-write-started', 'hello-ack-wait-start'], code: 'NEGOTIATION_TIMEOUT' });
+    },
+  });
+  manager.on('attempt', () => { calls += 1; });
+  await assert.rejects(manager.start(), (cause) => cause.code === 'CONNECTION_TIMEOUT');
+  assert.equal(calls, 2);
+  assert.deepEqual(waits, [7000]);
+  assert.equal(manager.port, null); assert.equal(manager.transport, null); assert.equal(port.opened, false);
+});
+
+test('cancellation interrupts the ambiguous-owner recovery wait and reports cancellation', async () => {
+  const port = new Port(); const serial = new Serial(port); const disconnected = []; let waitStarted;
+  const manager = new DongleUsbConnection(serial, {
+    transportFactory: async (selectedPort) => {
+      await selectedPort.open();
+      return new PlannedTransport({ stages: ['activation-write-started'], code: 'NEGOTIATION_TIMEOUT' });
+    },
+    wait: () => new Promise((resolve) => { waitStarted = resolve; }),
+  });
+  manager.on('disconnected', (reason) => disconnected.push(reason));
+  const started = manager.start();
+  for (let turn = 0; turn < 50 && !waitStarted; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof waitStarted, 'function');
+  await manager.cancelStart();
+  await assert.rejects(started, (cause) => cause.code === 'CANCELLED');
+  assert.deepEqual(disconnected, ['CANCELLED']);
+  assert.equal(manager.port, null); assert.equal(port.opened, false);
+  waitStarted?.(); // settle the deliberately non-cancellable test timer
 });
