@@ -50,7 +50,9 @@ export async function downloadBackup(rpc, sections, { signal } = {}) {
     }
     if (signal?.aborted) throw new DOMException('Backup cancelled', 'AbortError');
     if (CRC32(bytes) !== start.crc32) throw new Error('Backup transfer integrity check failed');
-    return JSON.parse(decoder.decode(bytes));
+    const backup = JSON.parse(decoder.decode(bytes));
+    bytes.fill(0);
+    return backup;
   } catch (error) {
     try { await rpc('backup.abort', {}); } catch { /* session cleanup also discards the buffer */ }
     bytes.fill(0);
