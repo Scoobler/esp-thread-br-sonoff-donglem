@@ -589,7 +589,7 @@ The onboard RGB LED is active-high PWM controlled.
 
 These GPIO assignments are defined in the board configuration, but the release firmware does not use GPIO15 to automatically reset a failed MG24. Espressif has a GPIO reset handler in the codebase, but it is registered only when automatic RCP updating is enabled; the Dongle-M release deliberately disables that feature.
 
-OpenThread can also request an **RCP software reset over the Spinel/UART connection**. That is different from physically pulsing the MG24 reset pin and may not recover an unresponsive RCP. Automatic MG24 firmware flashing is not supported.
+OpenThread can also request an **RCP software reset over the Spinel/UART connection**. That is different from physically pulsing the MG24 reset pin and may not recover an unresponsive RCP. The embedded manager retains its bounded recovery path when no compatible RCP responds; it does not automatically replace a working RCP. The Web Flasher can separately request a controlled update after installation.
 
 **GPIO12 is also an ESP32 bootstrapping pin**. Any future MG24 bootloader-control feature must avoid driving it high during ESP32 reset.
 
