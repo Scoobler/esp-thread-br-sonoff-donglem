@@ -786,7 +786,9 @@ $("restore-apply").addEventListener("click", async () => {
       const matches = typeof expectedTlvs === "string" && typeof readback?.tlvs === "string" &&
         readback.tlvs.toLowerCase() === expectedTlvs.toLowerCase();
       if (typeof readback?.tlvs === "string") readback.tlvs = "";
-      if (!matches) throw Object.assign(new Error("Thread dataset readback did not match"), { code: "DATASET_READBACK_MISMATCH" });
+      if (!matches) throw Object.assign(new Error("Thread dataset readback did not match"), {
+        code: "DATASET_READBACK_MISMATCH", result: { outcome: "partial_or_unknown" },
+      });
     } else {
       result = await restoreBackupTransfer(rpc, payload);
     }
@@ -804,6 +806,10 @@ $("restore-apply").addEventListener("click", async () => {
     const outcome = error?.result?.restore?.result?.outcome || error?.result?.outcome;
     const message = stageOneConfirmed && outcome === "failed_rolled_back"
       ? "Device settings were restored, but the Thread network was not. The device confirmed the previous Thread state was restored."
+      : stageOneConfirmed && outcome === "rejected_before_mutation"
+        ? "Device settings were restored, but the Thread restore was rejected before changing the network. Reconnect to the same Dongle-M and continue when it is ready."
+      : stageOneConfirmed && (outcome === "partial_or_unknown" || error?.code === "OPERATION_FAILED" || error?.code === "DATASET_READBACK_MISMATCH")
+        ? "Device settings were restored, but the Thread restore may have changed the network. Check the device before trying again."
       : stageOneConfirmed
         ? "Device settings were restored, but the Thread network is still pending. Reconnect to the same Dongle-M and continue when it is ready."
       : outcome === "rejected_before_mutation" || error?.code === "THREAD_UNAVAILABLE"
