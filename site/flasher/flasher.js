@@ -8,9 +8,11 @@ import {
 import { isDmpkg1, parseDmpkg1, parseLegacyRaw, selectPublishedPackage, sha256 } from "./dmpkg.mjs";
 import { programAfterPreflight } from "./flash-preflight.mjs";
 import { createFlashProgress } from "./flash-progress.mjs";
-import { discoverManagement } from "./installation-flow.mjs";
+import { discoverManagement, readBackupAvailability } from "./installation-flow.mjs";
 import { planRestore, selectStageOneSections, waitForDatasetReadiness } from "./restore-staging.mjs";
 import { FlasherUiState, postInstallState, rcpUpdateVerified } from "./flasher-ui-state.mjs";
+import { RestoreDialogController, classifyReadinessError, classifyReadinessResponse, renderRestoreDialogState } from "./restore-dialog-controller.mjs";
+import { ensureManagementSession } from "../shared/management-session.mjs";
 import "../br/backup_crypto.js";
 
 const $ = (id) => document.getElementById(id);
@@ -40,7 +42,7 @@ let unlockResolver = null;
 let pendingRestore = null;
 let restoreBusy = false;
 let restoreCancelRequested = false;
-let restoreReadinessRequest = 0;
+let restoreDialogController = null;
 let currentDeviceIdentity = null;
 let lastFirmware = null;
 
@@ -142,12 +144,17 @@ function addConnectionListeners(manager) {
   });
   manager.on("recovery-wait-started", () => status("Checking your device…", { record: false }));
   manager.on("attempt-failed", (detail) => log(`Connection retry ${detail.attempt} ended (${detail.code || "unknown"}).`));
-  manager.on("connected", () => log("USB session ready."));
+  manager.on("connected", () => {
+    log("USB session ready.");
+    if ($("restore-dialog").open && !restoreBusy) void refreshRestoreReadiness();
+  });
   manager.on("connection-error", (error) => log(`USB read issue (${error?.code || error?.name || "transport error"}).`));
   manager.on("connect-error", (error) => log(`Automatic reconnect could not complete (${error?.code || error?.name || "connection error"}).`));
   manager.on("disconnected", (reason) => {
     log(`USB session closed (${reason}).`);
     currentCapabilities = null;
+    currentDeviceIdentity = null;
+    restoreDialogController?.invalidate();
     settingsReady = false;
     clearSensitiveInputs();
     managementStatus("Disconnected.");
@@ -178,13 +185,16 @@ function getConnection() {
 
 async function ensureManagement() {
   const manager = getConnection();
-  if (manager.transport?.state === "NEGOTIATED_SESSION" && currentCapabilities) return manager;
-  await manager.start();
-  preferredPort = manager.selectedPort || preferredPort;
-  const info = await rpc("device.get_info");
-  currentDeviceIdentity = info;
-  log(`Connected device: ${info.product || "Dongle-M"}; firmware ${info.firmware_version || "unknown"}.`);
-  currentCapabilities = await rpc("capabilities.get");
+  await ensureManagementSession({
+    manager,
+    request: rpc,
+    getCapabilities: () => currentCapabilities,
+    setCapabilities: (value) => { currentCapabilities = value; },
+    getIdentity: () => currentDeviceIdentity,
+    setIdentity: (value) => { currentDeviceIdentity = value; },
+    setPreferredPort: (value) => { preferredPort = value || preferredPort; },
+    onConnected: (info) => log(`Connected device: ${info.product || "Dongle-M"}; firmware ${info.firmware_version || "unknown"}.`),
+  });
   return manager;
 }
 
@@ -210,6 +220,7 @@ async function disconnectManagement(reason = "USER_CLOSED") {
   finally {
     preferredPort = active.selectedPort || preferredPort;
     currentCapabilities = null;
+    currentDeviceIdentity = null;
     settingsReady = false;
     clearSensitiveInputs();
     refresh();
@@ -421,16 +432,9 @@ function settleBackupDialog(action) {
 async function openBackupDialog(context) {
   if (!context || (context === "settings" && (!isConnected() || !hasCapability("backup")))) return Promise.resolve({ action: "cancel", backupCreated: false });
   backupAvailability = null;
-  try { backupAvailability = await rpc("backup.get_availability"); }
+  try { backupAvailability = await readBackupAvailability(rpc, hasCapability("backup")); }
   catch (error) {
-    backupAvailability = error?.code === "UNSUPPORTED_OPERATION" && hasCapability("backup")
-      ? { legacyFallback: true, sections: {
-        device: { supported: true, available: true },
-        advanced_thread: { supported: true, available: true },
-        wifi: { supported: true, available: null, guidance: "This older firmware cannot check Wi-Fi availability until you create the backup." },
-        active_thread_dataset: { supported: true, available: null, guidance: "This older firmware cannot check dataset availability until you create the backup." },
-      } }
-      : { sections: {} };
+    backupAvailability = { sections: {} };
     log("Backup availability check failed (" + (error?.code || "device error") + ").");
   }
   backupContext = context;
@@ -551,46 +555,38 @@ $("backup-create").addEventListener("click", () => { void handleCreateBackup(); 
 $("open-backup").addEventListener("click", () => { void openBackupDialog("settings"); });
 $("open-restore").addEventListener("click", () => $("restore-file").click());
 
-function setRestoreApplyState() {
-  const selected = RESTORE_KEYS.some(([key]) => $("restore-choice-" + key)?.checked);
-  const datasetSelected = $("restore-choice-active_thread_dataset")?.checked === true;
-  const stagedNeedsConfirm = !$('restore-staged-wrap').classList.contains("hidden");
-  const stageOneHasSelection = RESTORE_KEYS.some(([key]) => key !== "active_thread_dataset" && $("restore-choice-" + key)?.checked);
-  $("restore-dataset-confirm-wrap").classList.toggle("hidden", !datasetSelected);
-  if (!datasetSelected) $("restore-dataset-confirm").checked = false;
-  $("restore-apply").disabled = !selected || (datasetSelected && !$("restore-dataset-confirm").checked) ||
-    (datasetSelected && stagedNeedsConfirm && !$("restore-staged-confirm").checked) || !isConnected() || restoreBusy;
-  if (datasetSelected && stagedNeedsConfirm && !stageOneHasSelection) $("restore-apply").disabled = true;
+function readRestoreSelections() {
+  return Object.fromEntries(RESTORE_KEYS.map(([key]) => [key, $("restore-choice-" + key)?.checked === true]));
+}
+function setRestoreApplyState({ clearStatus = false } = {}) {
+  if (!restoreDialogController) return;
+  renderRestoreDialogState(restoreDialogController, {
+    datasetConfirmWrap: $("restore-dataset-confirm-wrap"), stagedWrap: $("restore-staged-wrap"),
+    retryButton: $("restore-readiness-retry"), datasetConfirm: $("restore-dataset-confirm"),
+    stagedConfirm: $("restore-staged-confirm"), applyButton: $("restore-apply"), status: $("restore-dialog-status"),
+  }, {
+    selected: readRestoreSelections(), connected: isConnected(), busy: restoreBusy,
+    datasetConfirmed: $("restore-dataset-confirm").checked,
+    stagedConfirmed: $("restore-staged-confirm").checked,
+  }, { clearStatus });
 }
 async function refreshRestoreReadiness() {
-  const request = ++restoreReadinessRequest;
-  const datasetSelected = $("restore-choice-active_thread_dataset")?.checked === true;
-  const staged = $("restore-staged-wrap");
-  staged.classList.add("hidden");
-  $("restore-staged-confirm").checked = false;
-  if (!datasetSelected || !isConnected()) { setRestoreApplyState(); return; }
-  try {
-    const readiness = await rpc("restore.get_readiness");
-    if (request !== restoreReadinessRequest || !$('restore-dialog').open) return;
-    if (readiness.rcp_state === "fault_hold") {
-      $("restore-dialog-status").textContent = "The Thread radio is in recovery mode. No restore has started; resolve the radio issue before restoring the Thread network.";
-    } else if (readiness.dataset_write_ready !== true && readiness.rcp_state === "healthy") {
-      staged.classList.remove("hidden");
-      const nonDataset = RESTORE_KEYS.some(([key]) => key !== "active_thread_dataset" && $("restore-choice-" + key)?.checked);
-      const network = readiness.network_state === "provisioning" || readiness.network_state === "none";
-      $("restore-staged-message").textContent = network
-        ? "Your Dongle-M is waiting for network setup. Restore the selected settings first, connect it to Ethernet or Wi-Fi, then restore the Thread network."
-        : "OpenThread is not ready yet. Restore the selected settings first, then the flasher will reconnect and check readiness before restoring the Thread network.";
-      if (!nonDataset) $("restore-dialog-status").textContent = "Select Wi-Fi or another setting from this backup to restore first, or cancel and provision the device manually. Unselected backup sections will not be applied.";
-    }
-  } catch (error) {
-    if (request === restoreReadinessRequest) $("restore-dialog-status").textContent = "Could not check Thread readiness. No restore has started; reconnect and try again.";
-  }
+  if (!restoreDialogController) return;
+  await restoreDialogController.update({
+    datasetSelected: $("restore-choice-active_thread_dataset")?.checked === true,
+    connected: isConnected(),
+  });
   setRestoreApplyState();
 }
-function updateRestoreDialog() {
-  if ($("restore-dialog").open) setRestoreApplyState();
+function updateRestoreDialog(options) {
+  if ($("restore-dialog").open) setRestoreApplyState(options);
 }
+restoreDialogController = new RestoreDialogController({
+  requestReadiness: () => rpc("restore.get_readiness"),
+  isOpen: () => $("restore-dialog").open,
+  onDiagnostic: (detail) => log(`Restore readiness detail: kind=${safeDiagnosticToken(detail.kind)} code=${safeDiagnosticToken(detail.code)}`),
+  onChange: () => setRestoreApplyState(),
+});
 
 function showRestoreSections(backup) {
   const available = availableBackupSections(backup);
@@ -604,7 +600,7 @@ function showRestoreSections(backup) {
     box.type = "checkbox";
     box.id = `restore-choice-${key}`;
     box.checked = true;
-    box.addEventListener("change", () => { setRestoreApplyState(); void refreshRestoreReadiness(); });
+    box.addEventListener("change", () => { $("restore-dialog-status").textContent = ""; if (key === "active_thread_dataset") void refreshRestoreReadiness(); else setRestoreApplyState({ clearStatus: true }); });
     row.append(box, document.createTextNode(label));
     target.append(row);
   }
@@ -615,6 +611,7 @@ function showRestoreSections(backup) {
     $("restore-description").textContent = "Choose the sections to restore. Unselected settings will remain unchanged.";
   }
   $("restore-dialog-status").textContent = "Review your choices. Nothing will change until you select Restore.";
+  restoreDialogController.invalidate();
   $("restore-staged-wrap").classList.add("hidden");
   $("restore-staged-confirm").checked = false;
   $("restore-apply").disabled = true;
@@ -624,8 +621,8 @@ function showRestoreSections(backup) {
 }
 
 let restoreResolver = null;
-function closeRestoreDialog() {
-  if (restoreBusy) {
+function closeRestoreDialog({ force = false } = {}) {
+  if (restoreBusy && !force) {
     restoreCancelRequested = true;
     $("restore-dialog-status").textContent = "The current restore step must finish safely. The flasher will stop before starting another step.";
     return;
@@ -638,7 +635,7 @@ function closeRestoreDialog() {
   $("restore-file").value = "";
   if (resolver) resolver();
 }
-$("restore-cancel").addEventListener("click", closeRestoreDialog);
+$("restore-cancel").addEventListener("click", () => closeRestoreDialog());
 $("restore-dialog").addEventListener("cancel", (event) => { event.preventDefault(); closeRestoreDialog(); });
 $("restore-dialog").addEventListener("click", (event) => { if (event.target === $("restore-dialog")) closeRestoreDialog(); });
 $("restore-dialog").addEventListener("close", () => {
@@ -648,6 +645,8 @@ $("restore-dialog").addEventListener("close", () => {
 });
 $("restore-dataset-confirm").addEventListener("change", setRestoreApplyState);
 $("restore-staged-confirm").addEventListener("change", setRestoreApplyState);
+$("restore-readiness-retry").addEventListener("click", () => { void refreshRestoreReadiness(); });
+$("restore-dialog").addEventListener("close", () => restoreDialogController.invalidate());
 $("restore-cancel-wait").addEventListener("click", () => { restoreCancelRequested = true; $("restore-dialog-status").textContent = "Cancelling the readiness wait…"; });
 
 function unlockBackupDialog(message = "") {
@@ -747,13 +746,38 @@ $("restore-apply").addEventListener("click", async () => {
   status("Restoring selected settings…", { record: false });
   try {
     let result;
-    const readiness = selected.active_thread_dataset ? await rpc("restore.get_readiness") : null;
+    let readiness = null;
+    let readinessState = { kind: "not_required" };
+    if (selected.active_thread_dataset) {
+      try {
+        readiness = await rpc("restore.get_readiness");
+        readinessState = classifyReadinessResponse(readiness);
+      } catch (error) {
+        readinessState = classifyReadinessError(error);
+        restoreDialogController.setState(readinessState, { diagnostic: true });
+        throw Object.assign(new Error("Thread readiness check failed before restore."), {
+          code: `READINESS_${readinessState.kind.toUpperCase()}`, readinessPreflight: true,
+          cause: error, result: { outcome: "rejected_before_mutation" },
+        });
+      }
+      restoreDialogController.setState(readinessState);
+      if (readinessState.kind === "invalid_response" || readinessState.kind === "unknown" || readinessState.kind === "thread_unavailable") {
+        restoreDialogController.setState(readinessState, { diagnostic: true });
+        throw Object.assign(new Error("Thread readiness was not confirmed before restore."), {
+          code: `READINESS_${readinessState.kind.toUpperCase()}`, readinessPreflight: true,
+          result: { outcome: "rejected_before_mutation" },
+        });
+      }
+    }
     const restorePlan = selected.active_thread_dataset ? planRestore(selected, readiness) : "single";
     const staged = restorePlan === "staged";
     if (restorePlan === "fault_hold") {
-      throw Object.assign(new Error("RCP fault hold"), { code: "RCP_FAULT_HOLD", result: { outcome: "rejected_before_mutation" } });
+      throw Object.assign(new Error("RCP fault hold"), { code: "READINESS_FAULT_HOLD", readinessPreflight: true, result: { outcome: "rejected_before_mutation" } });
     }
-    if (restorePlan === "not_ready") throw Object.assign(new Error("Thread readiness could not be established"), { code: "THREAD_UNAVAILABLE", result: { outcome: "rejected_before_mutation" } });
+    if (restorePlan === "not_ready") {
+      restoreDialogController.setState({ kind: "unknown", code: "RCP_STATE_UNKNOWN" }, { diagnostic: true });
+      throw Object.assign(new Error("Thread readiness could not be established"), { code: "READINESS_UNKNOWN", readinessPreflight: true, result: { outcome: "rejected_before_mutation" } });
+    }
     if (staged) {
       if (!$('restore-staged-confirm').checked) throw Object.assign(new Error("Staged restore was not confirmed"), { code: "STAGED_CONFIRMATION_REQUIRED" });
       const stageOneSelections = selectStageOneSections(selected);
@@ -821,7 +845,7 @@ $("restore-apply").addEventListener("click", async () => {
     $("restore-dialog-status").textContent = message;
     $("backup-status").textContent = message;
     status(message);
-    closeRestoreDialog();
+    closeRestoreDialog({ force: true });
   } catch (error) {
     const outcome = error?.result?.restore?.result?.outcome || error?.result?.outcome;
     const serviceResult = error?.result?.restore?.result || error?.result;
@@ -829,7 +853,14 @@ $("restore-apply").addEventListener("click", async () => {
     if (diagnostic && typeof diagnostic === "object") {
       log(`Restore detail: outcome=${safeDiagnosticToken(serviceResult.outcome)} phase=${safeDiagnosticToken(diagnostic.phase)} section=${safeDiagnosticToken(diagnostic.section)} reason=${safeDiagnosticToken(diagnostic.reason)} code=${safeDiagnosticToken(diagnostic.code)}`);
     }
-    const message = stageOneConfirmed && outcome === "failed_rolled_back"
+    const readinessFailure = error?.readinessPreflight === true;
+    const message = readinessFailure && error?.code === "READINESS_FAULT_HOLD"
+      ? "The Thread radio is in recovery mode. No restore has started. Deselect Active Thread dataset to restore other selected settings, or resolve the radio recovery before restoring the dataset."
+      : readinessFailure && error?.code === "READINESS_UNSUPPORTED"
+        ? "This firmware cannot check Thread readiness, so no restore has started. Deselect Active Thread dataset to restore the other selected sections, or use firmware that supports USB dataset readiness."
+      : readinessFailure
+        ? "Thread readiness could not be confirmed, so no restore has started. Retry the check or deselect Active Thread dataset to restore the other selected sections."
+      : stageOneConfirmed && outcome === "failed_rolled_back"
       ? "Device settings were restored, but the Thread network was not. The device confirmed the previous Thread state was restored."
       : stageOneConfirmed && outcome === "rejected_before_mutation"
         ? "Device settings were restored, but the Thread restore was rejected before changing the network. Reconnect to the same Dongle-M and continue when it is ready."
@@ -846,11 +877,13 @@ $("restore-apply").addEventListener("click", async () => {
           ? "The restore may have changed some settings. Reconnect and check the device before trying again."
           : `The restore outcome is uncertain (${error?.code || "connection error"}). Reconnect and check the device before trying again.`;
     $("restore-dialog-status").textContent = message;
-    $("restore-apply").disabled = true;
     $("backup-status").textContent = message;
     log(`Restore stopped (${error?.code || error?.name || "error"}); the final request will not be repeated.`);
-    if (pendingRestore) clearBackupSecrets(pendingRestore);
-    pendingRestore = null;
+    const confirmedNoMutation = !stageOneConfirmed && (readinessFailure || outcome === "rejected_before_mutation" || outcome === "failed_rolled_back");
+    if (!confirmedNoMutation) {
+      if (pendingRestore) clearBackupSecrets(pendingRestore);
+      pendingRestore = null;
+    }
   } finally {
     if (payload) clearBackupSecrets(payload);
     payload = null;
@@ -862,10 +895,18 @@ $("restore-apply").addEventListener("click", async () => {
 
 function showInstallDecision(discovery) {
   const unavailable = discovery.state === "unavailable";
-  $("install-title").textContent = unavailable ? "Could not check settings" : "Settings backup unavailable";
+  const version = currentDeviceIdentity?.firmware_version || "";
+  const v24 = /(?:^|\b)v?2\.4\.[0-9]+(?:\b|$)/i.test(version);
+  const olderThanV24 = /(?:^|\b)v?(?:1\.|2\.[0-3]\.)[0-9]+/i.test(version);
+  const backupGuidance = v24
+    ? "For v2.4.x, use the onboard network WebUI to make a settings backup before installing."
+    : olderThanV24
+      ? "Earlier firmware uses the documented manual Thread dataset backup method. Stock Sonoff firmware remains eligible for Fresh installation."
+      : "Use the onboard network WebUI backup when available. Stock Sonoff firmware remains eligible for Fresh installation.";
+  $("install-title").textContent = unavailable ? "Could not check settings" : "USB backup unavailable";
   $("install-message").textContent = unavailable
-    ? "We could not check this device’s settings. This does not mean the firmware is incompatible. You can try again, continue without a backup, or cancel."
-    : "This device does not offer settings backup over USB. You can continue with supported firmware installation.";
+    ? "We could not check this device’s settings. This does not mean its firmware is unsupported. Retry, continue without a backup, or cancel."
+    : `USB settings backup is not supported by this firmware. ${backupGuidance}`;
   $("install-retry").hidden = !unavailable;
   $("install-continue").textContent = unavailable ? "Continue without backup" : "Continue installation";
   $("install-dialog-status").textContent = "";
@@ -1001,7 +1042,7 @@ async function prepareSettingsAfterInstall({ verified, rcpRequested, backupCreat
   let connected = false;
   try {
     if (resetConfirmed && !isConnected() && !connectionAttempted) connected = await connectForSettings({ duringInstall: true });
-    else if (isConnected()) { await loadSettings(); connected = true; }
+    else if (isConnected()) { await ensureManagement(); await loadSettings(); connected = true; }
   } catch (error) {
     managementStatus(`${friendlyConnectionError(error)} You can try Connect again in Settings.`);
   }

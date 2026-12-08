@@ -21,6 +21,21 @@ export async function discoverManagement(connectAndReadCapabilities) {
   }
 }
 
+/** Preserve backup support when older management firmware lacks availability discovery. */
+export async function readBackupAvailability(request, hasBackupCapability) {
+  try {
+    return await request("backup.get_availability");
+  } catch (error) {
+    if (error?.code !== "UNSUPPORTED_OPERATION" || !hasBackupCapability) throw error;
+    return { legacyFallback: true, sections: {
+      device: { supported: true, available: true },
+      advanced_thread: { supported: true, available: true },
+      wifi: { supported: true, available: null, guidance: "This older firmware cannot check Wi-Fi availability until you create the backup." },
+      active_thread_dataset: { supported: true, available: null, guidance: "This older firmware cannot check dataset availability until you create the backup." },
+    } };
+  }
+}
+
 /** Keep installation paused until a backup succeeds or the user explicitly skips it. */
 export async function resolveInstallationGate({ discovery, choose, createBackup }) {
   const canBackup = discovery.state === "compatible" && discovery.backupAvailable;

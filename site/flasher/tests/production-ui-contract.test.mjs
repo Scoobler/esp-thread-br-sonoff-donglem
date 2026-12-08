@@ -4,6 +4,7 @@ import test from "node:test";
 
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
 const script = await readFile(new URL("../flasher.js", import.meta.url), "utf8");
+const installFlow = await readFile(new URL("../installation-flow.mjs", import.meta.url), "utf8");
 const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
 
 test("production page opens Flash by default and shares status below both panels", () => {
@@ -38,13 +39,14 @@ test("production backup dialog chooses sections from firmware availability and o
   assert.match(script, /if \(connection\) return connection/);
   assert.match(script, /selectTab\("settings", \{ internal: true \}\)/);
   assert.match(script, /box\.id = `restore-choice-\$\{key\}`/);
-  assert.match(script, /backup\.get_availability/);
+  assert.match(script, /readBackupAvailability\(rpc, hasCapability\("backup"\)\)/);
+  assert.match(script, /\$\("restore-readiness-retry"\)\.addEventListener\("click", \(\) => \{ void refreshRestoreReadiness\(\); \}\)/);
   assert.match(script, /input\.checked = false/);
   assert.match(script, /mode-warning.*classList\.toggle/);
   assert.match(html, /id="wifi-ssid" type="text"/);
   assert.match(script, /Upgrade keeps your existing settings, but we still recommend making a backup when updating\./);
-  assert.match(script, /error\?\.code === "UNSUPPORTED_OPERATION" && hasCapability\("backup"\)/);
-  assert.match(script, /legacyFallback: true/);
+  assert.match(installFlow, /error\?\.code !== "UNSUPPORTED_OPERATION" \|\| !hasBackupCapability/);
+  assert.match(installFlow, /legacyFallback: true/);
   assert.match(script, /section\?\.supported === true && section\?\.available == null/);
   assert.match(script, /error\?\.code === "SECTION_UNAVAILABLE"/);
   assert.match(script, /Thread restore may have changed the network\. Check the device before trying again\./);
