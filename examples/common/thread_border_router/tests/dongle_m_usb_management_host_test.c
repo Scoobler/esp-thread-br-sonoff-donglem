@@ -69,9 +69,10 @@ esp_err_t esp_br_settings_management_backup(bool device, bool settings, bool wif
 }
 esp_err_t esp_br_settings_management_backup_availability(cJSON *result) { (void)result; return ESP_OK; }
 esp_err_t esp_br_settings_management_restore_readiness(cJSON *result) { (void)result; return ESP_OK; }
+esp_err_t test_production_restore_json(const char *json, size_t length, cJSON **response);
 esp_err_t esp_br_settings_management_restore_json(const char *json, size_t length, cJSON **response) {
-    assert(length > 2048 && json[length] == '\0'); restore_calls++; *response = cJSON_CreateObject(); cJSON_AddNumberToObject(*response, "error", 0);
-    cJSON_AddItemToObject(*response, "result", cJSON_CreateObject()); return ESP_OK;
+    assert(length > 2048 && json[length] == '\0'); restore_calls++;
+    return test_production_restore_json(json, length, response);
 }
 static void reset(void) { clear_transfer(); in_len = in_pos = out_len = ticks = 0; fail_write = fail_task = fail_semaphore = done = inject_output = inside_write = restart_count = 0; s_restart_after_session = false; hook = NULL; allocations = 0; fail_at = 0; restore_calls = 0; dataset_get_error = ESP_OK; dataset_set_error = ESP_OK; }
 static void append(const char *s) { size_t n = strlen(s); memcpy(input_data + in_len, s, n); in_len += n; }
@@ -243,8 +244,8 @@ static void test_bulk_backup_and_restore_transfers(void)
     assert(cJSON_IsString(cJSON_GetObjectItemCaseSensitive(parsed_backup, "padding")));
     cJSON_Delete(parsed_backup); free(downloaded); cJSON_Delete(begin);
 
-    char *restore_json = malloc(3001); assert(restore_json);
-    strcpy(restore_json, "{\"format\":\"dongle-m-backup\",\"version\":1,\"sections\":{},\"padding\":\"");
+    char *restore_json = malloc(4096); assert(restore_json);
+    strcpy(restore_json, "{\"format\":\"dongle-m-backup\",\"version\":1,\"sections\":{\"device\":{\"netmode\":\"auto\",\"hostname\":\"mesh-node\"},\"advanced_thread\":{\"router_eligible\":true},\"wifi\":{\"included\":true,\"ssid\":\"ThreadNet\",\"password\":\"not-a-real-secret\"},\"active_thread_dataset\":{\"included\":false}},\"padding\":\"");
     size_t json_length = strlen(restore_json); memset(restore_json + json_length, 'z', 2900); json_length += 2900;
     restore_json[json_length++] = '"'; restore_json[json_length++] = '}'; restore_json[json_length] = '\0';
     cJSON *upload = cJSON_CreateObject(); cJSON_AddNumberToObject(upload, "total_bytes", json_length);
@@ -263,8 +264,11 @@ static void test_bulk_backup_and_restore_transfers(void)
         offset += (uint32_t)count; sequence++;
     }
     cJSON *committed = rpc("restore.commit", cJSON_CreateObject());
-    assert(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(committed, "restore"), "error")) == 0);
-    cJSON_Delete(committed); assert(restore_calls == 1); memset(restore_json, 0, 3001); free(restore_json);
+    const cJSON *service_response = cJSON_GetObjectItemCaseSensitive(committed, "restore");
+    assert(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(service_response, "error")) == 0);
+    assert(strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(
+        cJSON_GetObjectItemCaseSensitive(service_response, "result"), "outcome")), "applied") == 0);
+    cJSON_Delete(committed); assert(restore_calls == 1); memset(restore_json, 0, 4096); free(restore_json);
     cJSON *second_commit = rpc("restore.commit", cJSON_CreateObject()); cJSON_Delete(second_commit);
     assert(restore_calls == 1);
 }

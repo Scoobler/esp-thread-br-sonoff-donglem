@@ -42,7 +42,11 @@ test("production backup dialog chooses sections from firmware availability and o
   assert.match(script, /input\.checked = false/);
   assert.match(script, /mode-warning.*classList\.toggle/);
   assert.match(html, /id="wifi-ssid" type="text"/);
-  assert.match(script, /Upgrade keeps your existing settings, but we still recommend making a backup before updating\./);
+  assert.match(script, /Upgrade keeps your existing settings, but we still recommend making a backup when updating\./);
+  assert.match(script, /error\?\.code === "UNSUPPORTED_OPERATION" && hasCapability\("backup"\)/);
+  assert.match(script, /legacyFallback: true/);
+  assert.match(script, /section\?\.supported === true && section\?\.available == null/);
+  assert.match(script, /error\?\.code === "SECTION_UNAVAILABLE"/);
   assert.match(script, /Thread restore may have changed the network\. Check the device before trying again\./);
   assert.match(script, /Thread restore was rejected before changing the network/);
   assert.match(script, /code: "DATASET_READBACK_MISMATCH", result: \{ outcome: "partial_or_unknown" \}/);

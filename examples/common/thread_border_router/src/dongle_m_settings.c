@@ -63,26 +63,70 @@ static dongle_m_netmode_t default_netmode(void)
 #endif
 }
 
+static bool hostname_valid(const char *hostname);
+#if CONFIG_ESP_BR_SETTINGS
+esp_err_t dongle_m_settings_snapshot(cJSON *section);
+#endif
+
+static esp_err_t stored_netmode_read(dongle_m_netmode_t *mode, bool *configured)
+{
+    if (!mode || !configured) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        *mode = default_netmode();
+        *configured = false;
+        return ESP_OK;
+    }
+    if (err != ESP_OK) return err;
+    uint8_t value = UINT8_MAX;
+    err = nvs_get_u8(handle, NVS_NETMODE, &value);
+    nvs_close(handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        *mode = default_netmode();
+        *configured = false;
+        return ESP_OK;
+    }
+    if (err != ESP_OK) return err;
+    if (value > DONGLE_M_NETMODE_WIFI) return ESP_ERR_INVALID_STATE;
+    *mode = (dongle_m_netmode_t)value;
+    *configured = true;
+    return ESP_OK;
+}
+
 static dongle_m_netmode_t stored_netmode(void)
 {
+    dongle_m_netmode_t mode = default_netmode();
+    bool configured = false;
+    (void)stored_netmode_read(&mode, &configured);
+    return mode;
+}
+
+static esp_err_t stored_hostname_read(char *hostname, size_t length, bool *configured)
+{
+    if (!hostname || length == 0 || !configured) return ESP_ERR_INVALID_ARG;
+    *configured = false;
+    hostname[0] = '\0';
     nvs_handle_t handle;
-    uint8_t value = UINT8_MAX;
-    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
-        nvs_get_u8(handle, NVS_NETMODE, &value);
-        nvs_close(handle);
-    }
-    return value <= DONGLE_M_NETMODE_WIFI ? (dongle_m_netmode_t)value : default_netmode();
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (err != ESP_OK) return err;
+    err = nvs_get_str(handle, NVS_HOSTNAME, hostname, &length);
+    nvs_close(handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (err != ESP_OK) return err;
+    if (!hostname_valid(hostname)) return ESP_ERR_INVALID_STATE;
+    *configured = true;
+    return ESP_OK;
 }
 
 static bool stored_hostname(char *hostname, size_t length)
 {
-    nvs_handle_t handle;
-    bool found = false;
-    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
-        found = nvs_get_str(handle, NVS_HOSTNAME, hostname, &length) == ESP_OK && hostname[0] != '\0';
-        nvs_close(handle);
+    bool configured = false;
+    if (stored_hostname_read(hostname, length, &configured) != ESP_OK) {
+        if (hostname && length) hostname[0] = '\0';
     }
-    return found;
+    return configured;
 }
 
 static esp_err_t store_netmode(dongle_m_netmode_t mode)
@@ -124,7 +168,6 @@ static esp_err_t store_hostname(const char *hostname)
     return err;
 }
 
-static bool hostname_valid(const char *hostname);
 static esp_err_t apply_mdns_hostname(const char *hostname);
 
 static void add_device_setting(cJSON *array, const char *key, const char *label, const char *description,
@@ -555,6 +598,10 @@ void dongle_m_settings_init(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Failed to register device backup handlers: %s", esp_err_to_name(err));
     }
+    err = esp_br_settings_register_device_snapshot(dongle_m_settings_snapshot);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to register device restore snapshot: %s", esp_err_to_name(err));
+    }
     err = esp_br_settings_register_device_settings(describe_device_settings, update_device_settings);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Failed to register unified device settings: %s", esp_err_to_name(err));
@@ -584,12 +631,37 @@ esp_err_t dongle_m_settings_backup(cJSON *section)
     if (!section) {
         return ESP_ERR_INVALID_ARG;
     }
+    dongle_m_netmode_t mode;
+    bool mode_configured = false, custom_hostname = false;
     char saved_hostname[HOSTNAME_MAX_LEN + 1] = {0};
-    bool custom_hostname = stored_hostname(saved_hostname, sizeof(saved_hostname));
-    cJSON_AddStringToObject(section, "netmode", k_netmode_names[stored_netmode()]);
-    cJSON_AddStringToObject(section, "hostname",
-                            custom_hostname ? saved_hostname : CONFIG_ESP_BR_DONGLE_M_HOSTNAME);
-    return ESP_OK;
+    esp_err_t err = stored_netmode_read(&mode, &mode_configured);
+    if (err == ESP_OK) err = stored_hostname_read(saved_hostname, sizeof(saved_hostname), &custom_hostname);
+    if (err != ESP_OK) return err;
+    bool ok = cJSON_AddStringToObject(section, "netmode", k_netmode_names[mode]) != NULL &&
+              cJSON_AddStringToObject(section, "hostname",
+                                      custom_hostname ? saved_hostname : CONFIG_ESP_BR_DONGLE_M_HOSTNAME) != NULL;
+    return ok ? ESP_OK : ESP_ERR_NO_MEM;
+#else
+    (void)section;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+esp_err_t dongle_m_settings_snapshot(cJSON *section)
+{
+#if CONFIG_ESP_BR_SETTINGS
+    if (!section) return ESP_ERR_INVALID_ARG;
+    dongle_m_netmode_t mode;
+    bool mode_configured = false, custom_hostname = false;
+    char saved_hostname[HOSTNAME_MAX_LEN + 1] = {0};
+    esp_err_t err = stored_netmode_read(&mode, &mode_configured);
+    if (err == ESP_OK) err = stored_hostname_read(saved_hostname, sizeof(saved_hostname), &custom_hostname);
+    if (err != ESP_OK) return err;
+    bool ok = (mode_configured ? cJSON_AddStringToObject(section, "netmode", k_netmode_names[mode])
+                               : cJSON_AddNullToObject(section, "netmode")) != NULL &&
+              (custom_hostname ? cJSON_AddStringToObject(section, "hostname", saved_hostname)
+                               : cJSON_AddNullToObject(section, "hostname")) != NULL;
+    return ok ? ESP_OK : ESP_ERR_NO_MEM;
 #else
     (void)section;
     return ESP_ERR_NOT_SUPPORTED;
@@ -604,10 +676,7 @@ esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings, bool 
     }
     const cJSON *netmode = cJSON_GetObjectItemCaseSensitive(section, "netmode");
     const cJSON *hostname = cJSON_GetObjectItemCaseSensitive(section, "hostname");
-    dongle_m_netmode_t old_mode = stored_netmode();
     dongle_m_netmode_t new_mode = default_netmode();
-    char old_hostname[HOSTNAME_MAX_LEN + 1] = {0};
-    bool old_custom_hostname = stored_hostname(old_hostname, sizeof(old_hostname));
     char new_hostname[HOSTNAME_MAX_LEN + 1] = {0};
     bool valid = true;
     if (netmode) {
@@ -645,14 +714,21 @@ esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings, bool 
     if (!apply) {
         return ESP_OK;
     }
+    dongle_m_netmode_t old_mode;
+    char old_hostname[HOSTNAME_MAX_LEN + 1] = {0};
+    bool old_mode_configured = false, old_custom_hostname = false;
+    esp_err_t old_state_error = stored_netmode_read(&old_mode, &old_mode_configured);
+    if (old_state_error == ESP_OK)
+        old_state_error = stored_hostname_read(old_hostname, sizeof(old_hostname), &old_custom_hostname);
+    if (old_state_error != ESP_OK) return old_state_error;
     /* A missing supported key means reset to the current firmware default. */
     esp_err_t err = netmode && !cJSON_IsNull(netmode) ? store_netmode(new_mode) : reset_netmode();
     if (err == ESP_OK) {
         err = hostname && !cJSON_IsNull(hostname) ? store_hostname(new_hostname) : store_hostname(NULL);
     }
     if (err != ESP_OK) {
-        if (old_mode == default_netmode()) reset_netmode();
-        else store_netmode(old_mode);
+        if (old_mode_configured) store_netmode(old_mode);
+        else reset_netmode();
         store_hostname(old_custom_hostname ? old_hostname : NULL);
         return err;
     }

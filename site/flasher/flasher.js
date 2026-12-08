@@ -49,6 +49,7 @@ const log = (message) => {
   $("log").textContent += `[${time}] ${String(message)}\n`;
   $("log").scrollTop = $("log").scrollHeight;
 };
+const safeDiagnosticToken = (value) => typeof value === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(value) ? value : "unknown";
 const status = (message, { record = true } = {}) => {
   $("status").textContent = message;
   if (record) log(message);
@@ -74,7 +75,7 @@ function refresh() {
   $("mode-warning").classList.toggle("info", !mode.destructive);
   $("mode-warning").textContent = mode.destructive
     ? "Fresh installation erases all ESP32 settings. You may need to set up Wi-Fi and reconnect Thread devices afterwards."
-    : "Upgrade keeps your existing settings, but we still recommend making a backup before updating.";
+    : "Upgrade keeps your existing settings, but we still recommend making a backup when updating.";
   $("fresh-warning").classList.toggle("hidden", !mode.destructive);
   $("upgrade-warning").classList.toggle("hidden", mode.destructive);
   $("confirmation-label").lastChild.textContent = mode.destructive
@@ -372,11 +373,19 @@ function updateBackupDialog() {
     ["device", "backup-device", "device"], ["advanced_thread", "backup-settings", "settings"],
     ["wifi", "backup-wifi", "wifi"], ["active_thread_dataset", "backup-dataset", "dataset"],
   ]) {
-    const available = backupAvailability?.sections?.[key]?.available === true;
+    const section = backupAvailability?.sections?.[key];
+    const available = section?.available === true;
+    const unknown = section?.supported === true && section?.available == null;
+    const selectable = available || unknown;
     const input = $(id);
-    input.disabled = !available || Boolean(backupRun);
-    $("backup-label-" + labelKey).title = available ? "" : (backupAvailability?.sections?.[key]?.guidance || "This section is not available to back up right now.");
-    if (!available) { input.checked = false; blocked.push(backupAvailability?.sections?.[key]?.guidance || "Some sections are unavailable to back up right now."); }
+    input.disabled = !selectable || Boolean(backupRun);
+    $("backup-label-" + labelKey).title = available ? "" : (section?.guidance || "This section is not available to back up right now.");
+    if (!available) {
+      if (!unknown) input.checked = false;
+      blocked.push(section?.guidance || (unknown
+        ? "This older firmware cannot check this section until you create the backup."
+        : "Some sections are unavailable to back up right now."));
+    }
   }
   $("backup-availability-guidance").textContent = [...new Set(blocked)].join(" ");
   $("backup-create").disabled = !state.canCreate || Boolean(backupRun) ||
@@ -414,13 +423,22 @@ async function openBackupDialog(context) {
   backupAvailability = null;
   try { backupAvailability = await rpc("backup.get_availability"); }
   catch (error) {
-    backupAvailability = { sections: {} };
+    backupAvailability = error?.code === "UNSUPPORTED_OPERATION" && hasCapability("backup")
+      ? { legacyFallback: true, sections: {
+        device: { supported: true, available: true },
+        advanced_thread: { supported: true, available: true },
+        wifi: { supported: true, available: null, guidance: "This older firmware cannot check Wi-Fi availability until you create the backup." },
+        active_thread_dataset: { supported: true, available: null, guidance: "This older firmware cannot check dataset availability until you create the backup." },
+      } }
+      : { sections: {} };
     log("Backup availability check failed (" + (error?.code || "device error") + ").");
   }
   backupContext = context;
   backupExitChoice = null;
   for (const [key, id] of [["device", "backup-device"], ["advanced_thread", "backup-settings"], ["wifi", "backup-wifi"], ["active_thread_dataset", "backup-dataset"]]) {
-    $(id).checked = backupAvailability?.sections?.[key]?.available === true;
+    const section = backupAvailability?.sections?.[key];
+    $(id).checked = section?.available === true ||
+      backupAvailability?.legacyFallback === true && (key === "device" || key === "advanced_thread");
   }
   $("backup-encrypt").checked = true;
   $("backup-plain-ack").checked = false;
@@ -510,6 +528,8 @@ async function handleCreateBackup() {
         $("backup-password-confirm").value = "";
         $("backup-dialog-status").textContent = error?.name === "AbortError"
           ? "Backup cancelled. Choose an action to continue."
+          : error?.code === "SECTION_UNAVAILABLE"
+            ? "This firmware cannot back up one of the selected sections. Deselect unavailable sensitive sections and try again, or cancel."
           : "Could not create the backup. Try again, continue without one, or cancel.";
         log(`Backup failed (${error?.code || error?.name || "transfer error"}).`);
       }
@@ -804,6 +824,11 @@ $("restore-apply").addEventListener("click", async () => {
     closeRestoreDialog();
   } catch (error) {
     const outcome = error?.result?.restore?.result?.outcome || error?.result?.outcome;
+    const serviceResult = error?.result?.restore?.result || error?.result;
+    const diagnostic = serviceResult?.diagnostic;
+    if (diagnostic && typeof diagnostic === "object") {
+      log(`Restore detail: outcome=${safeDiagnosticToken(serviceResult.outcome)} phase=${safeDiagnosticToken(diagnostic.phase)} section=${safeDiagnosticToken(diagnostic.section)} reason=${safeDiagnosticToken(diagnostic.reason)} code=${safeDiagnosticToken(diagnostic.code)}`);
+    }
     const message = stageOneConfirmed && outcome === "failed_rolled_back"
       ? "Device settings were restored, but the Thread network was not. The device confirmed the previous Thread state was restored."
       : stageOneConfirmed && outcome === "rejected_before_mutation"
