@@ -74,6 +74,9 @@ static void hold_rcp_fault(void)
     /* The REPL and status LED were initialized before probing.  Deliberately
      * never enter backbone/OpenThread setup or restart from this fault state. */
     ESP_LOGE(TAG, "RCP fault state active; USB console remains available for 'dongle rcp-status'");
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    dongle_m_settings_note_rcp_fault_hold();
+#endif
     for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
 }
 

@@ -26,6 +26,8 @@
 #include "esp_br_settings.h"
 #endif
 
+const char *dongle_m_network_state_name(void);
+
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
 
 #define TAG "dongle_m_usb"
@@ -250,11 +252,16 @@ static esp_err_t send_response(uint32_t request_id, const char *session_id, cJSO
 {
     cJSON *payload = NULL;
     cJSON *root = make_envelope("response", request_id, session_id, &payload);
-    cJSON *item = error ? error : result;
-    if (!item && !error) item = cJSON_CreateObject();
-    if (!root || !item || !cJSON_AddBoolToObject(payload, "ok", error == NULL) ||
-        !cJSON_AddItemToObject(payload, error ? "error" : "result", item)) {
-        secure_delete_json(item);
+    if (!result && !error) result = cJSON_CreateObject();
+    bool error_added = false;
+    bool result_added = false;
+    bool ok = root && payload;
+    if (ok && error) { error_added = cJSON_AddItemToObject(payload, "error", error); ok = error_added; }
+    if (ok && result) { result_added = cJSON_AddItemToObject(payload, "result", result); ok = result_added; }
+    if (ok) ok = cJSON_AddBoolToObject(payload, "ok", error == NULL) != NULL;
+    if (!ok) {
+        if (error && !error_added) secure_delete_json(error);
+        if (result && !result_added) secure_delete_json(result);
         secure_delete_json(root);
         return ESP_ERR_NO_MEM;
     }
@@ -423,6 +430,21 @@ static esp_err_t handle_request(const cJSON *root, const char *session_id, uint3
     if (strcmp(operation->valuestring, "device.get_info") == 0) ok = add_info(result);
     else if (strcmp(operation->valuestring, "capabilities.get") == 0) ok = add_capabilities(result);
     else if (strcmp(operation->valuestring, "rcp.get_status") == 0) ok = dongle_m_settings_add_rcp_status(result);
+    else if (strcmp(operation->valuestring, "backup.get_availability") == 0) {
+        ok = esp_br_settings_management_backup_availability(result) == ESP_OK;
+    } else if (strcmp(operation->valuestring, "restore.get_readiness") == 0) {
+        cJSON *rcp_status = cJSON_CreateObject();
+        bool rcp_known = rcp_status && dongle_m_settings_add_rcp_status(rcp_status) &&
+                         cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rcp_status, "available"));
+        cJSON_Delete(rcp_status);
+        ok = esp_br_settings_management_restore_readiness(result) == ESP_OK &&
+             cJSON_AddStringToObject(result, "network_state", dongle_m_network_state_name()) &&
+             cJSON_AddStringToObject(result, "rcp_state", dongle_m_settings_in_rcp_fault_hold() ? "fault_hold" :
+                                      rcp_known ? "healthy" : "unknown");
+    } else if (strcmp(operation->valuestring, "device.restart_after_close") == 0) {
+        ok = cJSON_AddBoolToObject(result, "restart_after_close", true) != NULL;
+        if (ok) s_restart_after_session = true;
+    }
     else if (strcmp(operation->valuestring, "settings.get") == 0) ok = dongle_m_settings_add_usb_readonly(result);
     else if (strcmp(operation->valuestring, "rcp.request_update") == 0) {
         ok = dongle_m_settings_request_rcp_update() == ESP_OK;

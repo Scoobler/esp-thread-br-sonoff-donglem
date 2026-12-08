@@ -188,6 +188,17 @@ test('simulated serial correlates responses and rejects stale sessions', async (
   assert.deepEqual(await result, { fresh: true }); transport.disconnect();
 });
 
+test('failed RPC retains the structured service result for accurate restore reporting', async () => {
+  const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
+  await transport.negotiate('0123456789abcdef0123456789abcdef');
+  const pending = transport.request('restore.commit');
+  await new Promise((resolve) => setImmediate(resolve));
+  serial.push(encodeFrame({ v: 1, type: 'response', session_id: '0123456789abcdef', request_id: 1,
+    payload: { ok: false, error: { code: 'OPERATION_FAILED' }, result: { outcome: 'failed_rolled_back' } } }));
+  await assert.rejects(pending, (cause) => cause.code === 'OPERATION_FAILED' && cause.result.outcome === 'failed_rolled_back');
+  await transport.disconnect();
+});
+
 test('disconnect rejects an outstanding request without replay', async () => {
   const serial = new FakeSerial(); const transport = new DongleUsbTransport(serial);
   await transport.negotiate('0123456789abcdef0123456789abcdef'); const pending = transport.request('device.get_info'); const cleanup = transport.disconnect('DISCONNECTED');

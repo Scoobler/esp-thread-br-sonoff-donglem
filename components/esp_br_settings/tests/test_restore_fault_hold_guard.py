@@ -27,7 +27,7 @@ class RestoreFaultHoldGuardTest(unittest.TestCase):
     def test_restore_has_no_unbounded_openthread_lock_acquisition(self):
         self.assertNotIn("esp_openthread_lock_acquire(portMAX_DELAY)", self.function)
         self.assertIn("esp_br_settings_openthread_lock_acquire(&ins)", self.function)
-        self.assertIn('"OpenThread became unavailable"', self.function)
+        self.assertIn('"THREAD_UNAVAILABLE"', self.function)
 
 
 if __name__ == "__main__":

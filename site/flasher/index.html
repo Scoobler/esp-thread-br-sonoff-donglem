@@ -17,8 +17,8 @@
     select,input[type=file],input[type=text],input[type=password],input[type=number],textarea{width:100%;padding:11px;color:inherit;background:#0f1c2d;border:1px solid #4b607c;border-radius:9px}
     input[type=checkbox],input[type=radio]{accent-color:#63c0f6}button{padding:12px 18px;border:0;border-radius:10px;background:#5dc0ee;color:#082136;font-weight:750;cursor:pointer}
     button:disabled{opacity:.42;cursor:not-allowed}.hint{font-size:.9rem;color:#a9bfd6}.warning{border-left:3px solid #e8ac5a;background:#342819;padding:12px 15px;border-radius:6px;color:#ffe8c8}
-    .success{color:#9be6bd}a{color:#8bd8ff}progress{width:100%;height:14px;accent-color:#66c7ef}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row button{margin-top:10px}.field{min-width:0}.field label{margin:10px 0 5px}.section-toggle{display:flex;gap:9px;align-items:flex-start;font-weight:500;margin:10px 0}.section-toggle input{margin-top:5px;flex:none}
+    .success{color:#9be6bd}.info{border-left:3px solid #63c0f6;background:#142b40;padding:12px 15px;border-radius:6px;color:#d5edff}a{color:#8bd8ff}progress{width:100%;height:14px;accent-color:#66c7ef}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row button{margin-top:10px}.field{min-width:0}.field>label{display:block;margin:10px 0 5px}.section-toggle{display:flex;gap:9px;align-items:flex-start;font-weight:500;margin:10px 0}.section-toggle input{margin-top:5px;flex:none}
     .subpanel{border-top:1px solid #32425b;margin-top:18px;padding-top:16px}.hidden,[hidden]{display:none!important}.inline-status{min-height:1.5em;color:#b6c4d8}.secondary{background:#344a66;color:#f4f7ff}.danger{background:#d78c55;color:#21170f}.small{font-size:.85rem}
     .status-panel{background:#101c2e;border:1px solid #32425b;border-radius:14px;padding:18px;margin:18px 0}.status-panel p{margin:8px 0}.status-label{font-weight:700;color:#f4f7ff}.progress-row{display:flex;justify-content:space-between;gap:12px;align-items:center}
     pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#08111f;color:#c9e7f9;border-radius:10px;padding:14px;max-height:260px;overflow:auto;font-size:.78rem}details summary{cursor:pointer;color:#b6c4d8}
@@ -113,7 +113,7 @@
       <section class="panel">
         <h2>3 · Manual Wi-Fi configuration</h2>
         <div class="grid">
-          <div class="field"><label for="wifi-ssid">Network name (SSID)</label><input id="wifi-ssid" maxlength="31" autocomplete="off" autocapitalize="none"></div>
+          <div class="field"><label for="wifi-ssid">Network name (SSID)</label><input id="wifi-ssid" type="text" maxlength="31" autocomplete="off" autocapitalize="none"></div>
           <div class="field"><label for="wifi-password">Password</label><div class="password-row"><input id="wifi-password" type="password" maxlength="63" autocomplete="new-password" placeholder="Leave blank to keep saved password"><button id="wifi-reveal" type="button" class="secondary" aria-pressed="false">Reveal</button></div></div>
         </div>
         <label class="section-toggle"><input id="wifi-clear" type="checkbox"> Clear the saved password for an open network</label>
@@ -147,10 +147,11 @@
     <h2 id="backup-title">Create backup</h2>
     <p id="backup-description" class="hint">Choose what to save. Sensitive sections are read only when selected.</p>
     <div class="dialog-content check-list">
-      <label class="section-toggle"><input id="backup-device" type="checkbox" checked> Device settings</label>
-      <label class="section-toggle"><input id="backup-settings" type="checkbox" checked> Advanced Thread settings</label>
-      <label class="section-toggle"><input id="backup-wifi" type="checkbox" checked> Wi-Fi configuration</label>
-      <label class="section-toggle"><input id="backup-dataset" type="checkbox" checked> Active Thread dataset</label>
+      <label id="backup-label-device" class="section-toggle"><input id="backup-device" type="checkbox"> Device settings</label>
+      <label id="backup-label-settings" class="section-toggle"><input id="backup-settings" type="checkbox"> Advanced Thread settings</label>
+      <label id="backup-label-wifi" class="section-toggle"><input id="backup-wifi" type="checkbox"> Wi-Fi configuration</label>
+      <label id="backup-label-dataset" class="section-toggle"><input id="backup-dataset" type="checkbox"> Active Thread dataset</label>
+      <p id="backup-availability-guidance" class="hint"></p>
     </div>
     <div id="backup-security">
       <label class="section-toggle"><input id="backup-encrypt" type="checkbox" checked> Encrypt sensitive sections with a password</label>
@@ -182,8 +183,12 @@
       <p>Restoring the Active Thread dataset can disconnect Thread devices.</p>
       <label class="section-toggle"><input id="restore-dataset-confirm" type="checkbox"> I understand and want to restore this dataset.</label>
     </div>
+    <div id="restore-staged-wrap" class="info hidden">
+      <p id="restore-staged-message">Your device needs network configuration before its Thread network can be restored.</p>
+      <label class="section-toggle"><input id="restore-staged-confirm" type="checkbox"> Restore the selected device settings first, restart, reconnect, then restore the Thread network.</label>
+    </div>
     <p id="restore-dialog-status" class="inline-status" role="alert" aria-live="polite"></p>
-    <div class="dialog-actions"><button id="restore-cancel" type="button" class="secondary">Cancel</button><button id="restore-apply" type="button" class="danger" disabled>Restore selected sections</button></div>
+    <div class="dialog-actions"><button id="restore-cancel-wait" type="button" class="secondary hidden">Cancel wait</button><button id="restore-cancel" type="button" class="secondary">Cancel</button><button id="restore-apply" type="button" class="danger" disabled>Restore selected sections</button></div>
   </div>
 </dialog>
 

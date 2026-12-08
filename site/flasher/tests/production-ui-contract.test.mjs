@@ -29,15 +29,20 @@ test("production controls keep sensitive fields masked and restore selection beh
   assert.doesNotMatch(script, /\bwindow\.(?:localStorage|sessionStorage)|\b(?:localStorage|sessionStorage)\b|\bwindow\.prompt\s*\(/);
 });
 
-test("production backup dialog defaults to all four sections and one USB manager owns connections", () => {
+test("production backup dialog chooses sections from firmware availability and one USB manager owns connections", () => {
   for (const id of ["backup-device", "backup-settings", "backup-wifi", "backup-dataset"]) {
-    assert.match(html, new RegExp(`id="${id}"[^>]*checked`));
+    assert.match(html, new RegExp(`id="${id}"[^>]*type="checkbox"`));
   }
   assert.match(html, /id="backup-encrypt"[^>]*checked/);
   assert.equal((script.match(/new DongleUsbConnection\(/g) || []).length, 1);
   assert.match(script, /if \(connection\) return connection/);
   assert.match(script, /selectTab\("settings", \{ internal: true \}\)/);
   assert.match(script, /box\.id = `restore-choice-\$\{key\}`/);
+  assert.match(script, /backup\.get_availability/);
+  assert.match(script, /input\.checked = false/);
+  assert.match(script, /mode-warning.*classList\.toggle/);
+  assert.match(html, /id="wifi-ssid" type="text"/);
+  assert.match(script, /Upgrade keeps your existing settings, but we still recommend making a backup before updating\./);
   for (const match of script.matchAll(/\$\(["']([^"']+)["']\)/g)) {
     assert.ok(ids.has(match[1]) || match[1].startsWith("restore-choice-"), `script references missing page element #${match[1]}`);
   }

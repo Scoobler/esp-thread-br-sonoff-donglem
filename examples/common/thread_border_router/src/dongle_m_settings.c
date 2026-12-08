@@ -43,6 +43,7 @@ static dongle_m_netmode_t s_netmode;
 static char s_hostname[HOSTNAME_MAX_LEN + 1];
 static bool s_custom_hostname;
 static bool s_cached_rcp_valid;
+static bool s_rcp_fault_hold;
 static dongle_m_rcp_observation_t s_cached_rcp;
 
 static const dongle_m_rcp_manager_nvs_t s_rcp_transaction_storage = {
@@ -671,6 +672,7 @@ esp_err_t dongle_m_settings_restore(const cJSON *section, cJSON *warnings, bool 
 
 void dongle_m_settings_cache_rcp(const dongle_m_rcp_observation_t *observation)
 {
+    s_rcp_fault_hold = false;
     if (observation == NULL || !observation->operational) {
         s_cached_rcp_valid = false;
         memset(&s_cached_rcp, 0, sizeof(s_cached_rcp));
@@ -679,6 +681,9 @@ void dongle_m_settings_cache_rcp(const dongle_m_rcp_observation_t *observation)
     s_cached_rcp = *observation;
     s_cached_rcp_valid = true;
 }
+
+void dongle_m_settings_note_rcp_fault_hold(void) { s_rcp_fault_hold = true; }
+bool dongle_m_settings_in_rcp_fault_hold(void) { return s_rcp_fault_hold; }
 
 bool dongle_m_settings_add_rcp_status(cJSON *result)
 {

@@ -1278,6 +1278,80 @@ esp_err_t esp_br_settings_management_backup(bool device, bool settings, bool wif
     return ESP_OK;
 }
 
+esp_err_t esp_br_settings_management_backup_availability(cJSON *result)
+{
+    if (!result) return ESP_ERR_INVALID_ARG;
+    cJSON *sections = cJSON_AddObjectToObject(result, "sections");
+    if (!sections) return ESP_ERR_NO_MEM;
+    cJSON *device = cJSON_AddObjectToObject(sections, "device");
+    cJSON *advanced = cJSON_AddObjectToObject(sections, "advanced_thread");
+    cJSON *wifi = cJSON_AddObjectToObject(sections, "wifi");
+    cJSON *dataset = cJSON_AddObjectToObject(sections, "active_thread_dataset");
+    if (!device || !advanced || !wifi || !dataset) return ESP_ERR_NO_MEM;
+    bool wifi_configured = false;
+    bool wifi_known = false;
+    nvs_handle_t wifi_handle;
+    esp_err_t wifi_open = nvs_open("wifi_config", NVS_READONLY, &wifi_handle);
+    if (wifi_open == ESP_OK) {
+        size_t ssid_length = 0;
+        size_t password_length = 0;
+        esp_err_t ssid_error = nvs_get_str(wifi_handle, "ssid", NULL, &ssid_length);
+        esp_err_t password_error = nvs_get_str(wifi_handle, "password", NULL, &password_length);
+        wifi_known = (ssid_error == ESP_OK || ssid_error == ESP_ERR_NVS_NOT_FOUND) &&
+                     (password_error == ESP_OK || password_error == ESP_ERR_NVS_NOT_FOUND);
+        wifi_configured = wifi_known && ssid_error == ESP_OK && password_error == ESP_OK && ssid_length > 1;
+        nvs_close(wifi_handle);
+    } else if (wifi_open == ESP_ERR_NVS_NOT_FOUND) {
+        wifi_known = true;
+    }
+    otInstance *ins = esp_openthread_get_instance();
+    bool dataset_available = false;
+    if (ins && esp_br_settings_openthread_lock_acquire(&ins)) {
+        dataset_available = otDatasetIsCommissioned(ins);
+        esp_openthread_lock_release();
+    }
+#define ADD_AVAILABILITY(section, support, available, guidance) do { \
+    if (!cJSON_AddBoolToObject((section), "supported", (support)) || \
+        !cJSON_AddBoolToObject((section), "available", (available)) || \
+        ((guidance) && !cJSON_AddStringToObject((section), "guidance", (guidance)))) return ESP_ERR_NO_MEM; \
+} while (0)
+    ADD_AVAILABILITY(device, s_device_backup != NULL, s_device_backup != NULL,
+                    s_device_backup ? NULL : "Device settings backup is not supported.");
+    ADD_AVAILABILITY(advanced, true, true, NULL);
+    ADD_AVAILABILITY(wifi, true, wifi_known && wifi_configured,
+                     wifi_known ? "No saved Wi-Fi configuration is available to back up." :
+                                  "Wi-Fi configuration availability could not be checked.");
+    ADD_AVAILABILITY(dataset, true, dataset_available,
+                     "An active Thread dataset is not available to back up.");
+#undef ADD_AVAILABILITY
+    return ESP_OK;
+}
+
+esp_err_t esp_br_settings_management_restore_readiness(cJSON *result)
+{
+    if (!result) return ESP_ERR_INVALID_ARG;
+    otInstance *ins = esp_openthread_get_instance();
+    bool locked = ins && esp_br_settings_openthread_lock_acquire(&ins);
+    const char *state = !ins ? "not_initialized" : locked ? "ready" : "lock_unavailable";
+    bool commissioned = locked && otDatasetIsCommissioned(ins);
+    bool ok = cJSON_AddStringToObject(result, "openthread_state", state) &&
+              cJSON_AddBoolToObject(result, "dataset_write_ready", locked) &&
+              cJSON_AddBoolToObject(result, "dataset_commissioned", commissioned);
+    if (locked) {
+        otDeviceRole role = otThreadGetDeviceRole(ins);
+        const char *role_name = role == OT_DEVICE_ROLE_DISABLED ? "disabled" :
+                                role == OT_DEVICE_ROLE_DETACHED ? "detached" :
+                                role == OT_DEVICE_ROLE_CHILD ? "child" :
+                                role == OT_DEVICE_ROLE_ROUTER ? "router" :
+                                role == OT_DEVICE_ROLE_LEADER ? "leader" : "unknown";
+        ok = ok && cJSON_AddStringToObject(result, "thread_role", role_name);
+        esp_openthread_lock_release();
+    } else {
+        ok = ok && cJSON_AddStringToObject(result, "thread_role", "unavailable");
+    }
+    return ok ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
 esp_err_t esp_br_settings_management_set(const cJSON *changes, cJSON *result, cJSON *errors)
 {
     if (!cJSON_IsObject(changes) || !result || !errors) return ESP_ERR_INVALID_ARG;
@@ -1838,12 +1912,6 @@ static esp_err_t restore_reply(httpd_req_t *req, cJSON **response, const char **
     return root ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
-static esp_err_t restore_error(httpd_req_t *req, cJSON **response, const char **http_status,
-                               const char *status, const char *message, cJSON *details)
-{
-    return restore_reply(req, response, http_status, status, OT_ERROR_INVALID_ARGS, details, message);
-}
-
 static bool restore_json_shape_valid(const char *json, size_t length)
 {
     char stack[8];
@@ -1914,9 +1982,13 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
         valid = false;
     }
     if (!valid) {
-        secure_delete_json(request); cJSON_Delete(warnings); cJSON_Delete(errors); cJSON_Delete(changes); cJSON_Delete(result);
-        return restore_error(req, response, http_status, "400 Bad Request",
-                             "Not a supported backup (format/version/sections)", NULL);
+        cJSON_AddStringToObject(result, "outcome", "rejected_before_mutation");
+        cJSON_AddStringToObject(errors, "restore", "unsupported_backup_format_or_version");
+        cJSON_AddItemToObject(result, "errors", errors);
+        cJSON_AddItemToObject(result, "warnings", warnings);
+        secure_delete_json(request); cJSON_Delete(changes);
+        return restore_reply(req, response, http_status, "400 Bad Request", OT_ERROR_INVALID_ARGS, result,
+                             "Restore: unsupported backup");
     }
     if (current) {
         settings = cJSON_GetObjectItemCaseSensitive(sections, "advanced_thread");
@@ -1995,6 +2067,7 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
             if (strcmp(item->string, "included") != 0 && strcmp(item->string, "sensitive") != 0)
                 cJSON_AddItemToObject(device_changes, item->string, cJSON_Duplicate(item, true));
         }
+        if (!s_device_restore || s_device_restore(device_changes, warnings, false) != ESP_OK) valid = false;
     }
     otInstance *ins = esp_openthread_get_instance();
     /* A non-NULL instance alone does not establish that the OpenThread API
@@ -2019,9 +2092,8 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
             valid = false;
         }
     }
-    if (valid && want_dataset && !ins) valid = false;
-    if (valid && want_device && (!s_device_restore || s_device_restore(device_changes, warnings, false) != ESP_OK)) valid = false;
     if (!valid) {
+        cJSON_AddStringToObject(result, "outcome", "rejected_before_mutation");
         cJSON_AddStringToObject(errors, "restore", "validation_failed");
         cJSON_AddItemToObject(result, "errors", errors);
         cJSON_AddItemToObject(result, "warnings", warnings);
@@ -2040,35 +2112,57 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
             if (ins) esp_openthread_lock_release();
         }
         if (!old_settings) {
-            cJSON_Delete(old_device);
+            cJSON_AddStringToObject(result, "outcome", "rejected_before_mutation");
+            cJSON_AddStringToObject(errors, "settings", locked ? "rollback_snapshot_unavailable" : "THREAD_UNAVAILABLE");
+            cJSON_AddItemToObject(result, "errors", errors);
+            cJSON_AddItemToObject(result, "warnings", warnings);
             secure_delete_json(request); cJSON_Delete(filtered); cJSON_Delete(device_changes);
-            cJSON_Delete(changes); cJSON_Delete(warnings); cJSON_Delete(errors); cJSON_Delete(result);
-            return restore_error(req, response, http_status, "409 Conflict",
-                                 locked ? "Settings rollback snapshot could not be created"
-                                        : "OpenThread became unavailable before restore",
-                                 NULL);
+            cJSON_Delete(changes); cJSON_Delete(old_device);
+            return restore_reply(req, response, http_status, "409 Conflict", OT_ERROR_FAILED, result,
+                                 "Restore: rollback snapshot unavailable");
         }
     }
     if (want_device) {
         old_device = cJSON_CreateObject();
         if (!s_device_backup || s_device_backup(old_device) != ESP_OK) {
-            cJSON_Delete(old_settings); cJSON_Delete(old_device);
+            cJSON_AddStringToObject(result, "outcome", "rejected_before_mutation");
+            cJSON_AddStringToObject(errors, "device", "rollback_snapshot_unavailable");
+            cJSON_AddItemToObject(result, "errors", errors);
+            cJSON_AddItemToObject(result, "warnings", warnings);
             secure_delete_json(request); cJSON_Delete(filtered); cJSON_Delete(device_changes);
-            return restore_error(req, response, http_status, "409 Conflict",
-                                 "Device settings could not be captured for rollback", NULL);
+            cJSON_Delete(changes); cJSON_Delete(old_settings); cJSON_Delete(old_device);
+            return restore_reply(req, response, http_status, "409 Conflict", OT_ERROR_FAILED, result,
+                                 "Restore: rollback snapshot unavailable");
         }
     }
     char old_wifi_ssid[WIFI_SSID_MAX_LEN + 1] = {0};
     char old_wifi_password[WIFI_PASSWORD_MAX_LEN + 1] = {0};
     bool old_wifi_configured = false, old_wifi_password_configured = false;
-    if (want_wifi && esp_ot_wifi_config_init() == ESP_OK) {
-        old_wifi_configured = esp_ot_wifi_config_get_ssid(old_wifi_ssid) == ESP_OK;
-        old_wifi_password_configured = old_wifi_configured && esp_ot_wifi_config_get_password(old_wifi_password) == ESP_OK;
+    if (want_wifi) {
+        bool wifi_snapshot_ready = esp_ot_wifi_config_init() == ESP_OK;
+        if (wifi_snapshot_ready) {
+            old_wifi_configured = esp_ot_wifi_config_get_ssid(old_wifi_ssid) == ESP_OK;
+            old_wifi_password_configured = old_wifi_configured &&
+                                           esp_ot_wifi_config_get_password(old_wifi_password) == ESP_OK;
+        }
+        if (!wifi_snapshot_ready) {
+            cJSON_AddStringToObject(result, "outcome", "rejected_before_mutation");
+            cJSON_AddStringToObject(errors, "wifi", "rollback_snapshot_unavailable");
+            cJSON_AddItemToObject(result, "errors", errors);
+            cJSON_AddItemToObject(result, "warnings", warnings);
+            secure_delete_json(request); cJSON_Delete(filtered); cJSON_Delete(device_changes);
+            cJSON_Delete(changes); cJSON_Delete(old_settings); cJSON_Delete(old_device);
+            memset(wifi_password, 0, sizeof(wifi_password));
+            return restore_reply(req, response, http_status, "409 Conflict", OT_ERROR_FAILED, result,
+                                 "Restore: rollback snapshot unavailable");
+        }
     }
 
     bool ok = true;
     const char *dataset_result = "skipped", *wifi_result = "skipped", *device_result = "skipped";
     bool settings_applied = false, device_applied = false, wifi_applied = false;
+    bool wifi_mutation_attempted = false, operation_state_uncertain = false;
+    bool dataset_rollback_confirmed = true;
     if (want_settings) {
         bool locked = !ins || esp_br_settings_openthread_lock_acquire(&ins);
         if (locked) {
@@ -2079,18 +2173,25 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
             ok = false;
         }
         settings_applied = ok;
+        if (!ok) operation_state_uncertain = true;
     }
     if (ok && want_device) {
         ok = s_device_restore(device_changes, warnings, true) == ESP_OK;
         device_applied = ok;
+        if (!ok) operation_state_uncertain = true;
         device_result = ok ? "applied_after_reboot" : "failed_partial_possible";
     }
     if (ok && want_wifi) {
+        wifi_mutation_attempted = true;
         esp_err_t wifi_error = esp_ot_wifi_config_set_ssid(wifi_ssid);
         if (wifi_error == ESP_OK) wifi_error = esp_ot_wifi_config_set_password(wifi_password);
         if (wifi_error != ESP_OK) {
-            restore_wifi_snapshot(old_wifi_configured, old_wifi_ssid, old_wifi_password_configured, old_wifi_password);
-            cJSON_AddStringToObject(errors, "wifi", "persistence_failed_rollback_attempted"); ok = false; wifi_result = "failed";
+            esp_err_t rollback_error = restore_wifi_snapshot(old_wifi_configured, old_wifi_ssid,
+                                                              old_wifi_password_configured, old_wifi_password);
+            cJSON_AddStringToObject(errors, "wifi", rollback_error == ESP_OK ?
+                                    "persistence_failed_rollback_succeeded" : "persistence_failed_rollback_failed");
+            operation_state_uncertain = rollback_error != ESP_OK;
+            ok = false; wifi_result = "failed";
         } else { wifi_result = "applied_after_reboot"; wifi_applied = true; }
     }
     if (ok && want_dataset) {
@@ -2099,13 +2200,16 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
             dataset_result = "thread_unavailable";
             ok = false;
         } else {
-            if (esp_br_settings_apply_dataset_locked(ins, &tlvs, &dataset_result) != OT_ERROR_NONE) ok = false;
+            if (esp_br_settings_apply_dataset_locked(ins, &tlvs, &dataset_result) != OT_ERROR_NONE) {
+                ok = false;
+                dataset_rollback_confirmed = strcmp(dataset_result, "failed_rollback_succeeded") == 0;
+            }
             esp_openthread_lock_release();
         }
     }
     if (!ok) {
-        bool rollback_ok = true;
-        if (wifi_applied && restore_wifi_snapshot(old_wifi_configured, old_wifi_ssid, old_wifi_password_configured,
+        bool rollback_ok = dataset_rollback_confirmed;
+        if ((wifi_applied || wifi_mutation_attempted) && restore_wifi_snapshot(old_wifi_configured, old_wifi_ssid, old_wifi_password_configured,
                                                   old_wifi_password) != ESP_OK) {
             rollback_ok = false;
             cJSON_AddStringToObject(errors, "wifi", "rollback_failed");
@@ -2125,7 +2229,12 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
             }
             cJSON_Delete(rollback_changes);
         }
-        cJSON_AddStringToObject(result, "rollback", rollback_ok ? "attempted_succeeded" : "attempted_failed");
+        cJSON_AddStringToObject(result, "rollback", rollback_ok && !operation_state_uncertain ?
+                                "attempted_succeeded" : "attempted_failed");
+        cJSON_AddStringToObject(result, "outcome", rollback_ok && !operation_state_uncertain ?
+                                "failed_rolled_back" : "partial_or_unknown");
+    } else {
+        cJSON_AddStringToObject(result, "outcome", "applied");
     }
     cJSON_AddStringToObject(result, "dataset", dataset_result);
     cJSON_AddStringToObject(result, "wifi", wifi_result);
@@ -2160,7 +2269,11 @@ esp_err_t esp_br_settings_management_restore_json(const char *json, size_t lengt
     if (!json || !response) return ESP_ERR_INVALID_ARG;
     *response = NULL;
     if (length == 0 || length > ESP_BR_SETTINGS_RESTORE_MAX_JSON_BYTES || !restore_json_shape_valid(json, length)) {
-        *response = envelope(OT_ERROR_INVALID_ARGS, NULL, "Not a supported backup JSON payload");
+        cJSON *details = cJSON_CreateObject();
+        cJSON_AddStringToObject(details, "outcome", "rejected_before_mutation");
+        cJSON *errors = cJSON_AddObjectToObject(details, "errors");
+        cJSON_AddStringToObject(errors, "restore", "invalid_json_or_shape");
+        *response = envelope(OT_ERROR_INVALID_ARGS, details, "Not a supported backup JSON payload");
         return *response ? ESP_OK : ESP_ERR_NO_MEM;
     }
     char *terminated = malloc(length + 1);

@@ -49,7 +49,9 @@ unsigned esp_get_free_heap_size(void) { return 1000; }
 void esp_restart(void) { restart_count++; }
 uint32_t esp_random(void) { return 0; }
 bool dongle_m_settings_add_rcp_status(cJSON *o) { (void)o; return true; }
+bool dongle_m_settings_in_rcp_fault_hold(void) { return false; }
 bool dongle_m_settings_add_usb_readonly(cJSON *o) { (void)o; return true; }
+const char *dongle_m_network_state_name(void) { return "provisioning"; }
 esp_err_t dongle_m_settings_request_rcp_update(void) { return ESP_OK; }
 static unsigned restore_calls;
 static esp_err_t dataset_get_error;
@@ -65,6 +67,8 @@ esp_err_t esp_br_settings_management_backup(bool device, bool settings, bool wif
     cJSON_AddNumberToObject(*backup, "version", 1); cJSON_AddStringToObject(*backup, "padding", (char[3001]){[0 ... 2999] = 'x'});
     return ESP_OK;
 }
+esp_err_t esp_br_settings_management_backup_availability(cJSON *result) { (void)result; return ESP_OK; }
+esp_err_t esp_br_settings_management_restore_readiness(cJSON *result) { (void)result; return ESP_OK; }
 esp_err_t esp_br_settings_management_restore_json(const char *json, size_t length, cJSON **response) {
     assert(length > 2048 && json[length] == '\0'); restore_calls++; *response = cJSON_CreateObject(); cJSON_AddNumberToObject(*response, "error", 0);
     cJSON_AddItemToObject(*response, "result", cJSON_CreateObject()); return ESP_OK;
@@ -167,6 +171,26 @@ static void test_dataset_set_fault_hold_rejection_keeps_request_session_usable(v
     decoded[length] = 0; assert(strstr((const char *)decoded, "\"ok\":true"));
 }
 
+static void test_error_response_keeps_structured_service_result(void) {
+    reset();
+    cJSON *result = cJSON_CreateObject();
+    cJSON *error = cJSON_CreateObject();
+    assert(cJSON_AddStringToObject(result, "outcome", "partial_or_unknown"));
+    assert(cJSON_AddStringToObject(error, "code", "OPERATION_FAILED"));
+    assert(send_response(1, "0123456789abcdef", result, error) == ESP_OK);
+    uint8_t decoded[DONGLE_USB_DECODED_MAX + 1]; size_t length = 0;
+    assert(dongle_usb_decode(output_data, out_len, decoded, DONGLE_USB_JSON_MAX, &length) == DONGLE_USB_CODEC_OK);
+    decoded[length] = 0;
+    cJSON *response = cJSON_Parse((const char *)decoded); assert(response);
+    const cJSON *payload = cJSON_GetObjectItemCaseSensitive(response, "payload");
+    assert(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(payload, "ok")));
+    assert(strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(
+        cJSON_GetObjectItemCaseSensitive(payload, "result"), "outcome")), "partial_or_unknown") == 0);
+    assert(strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(
+        cJSON_GetObjectItemCaseSensitive(payload, "error"), "code")), "OPERATION_FAILED") == 0);
+    cJSON_Delete(response);
+}
+
 static uint32_t rpc_id, last_rpc_id;
 static cJSON *rpc(const char *operation, cJSON *payload)
 {
@@ -264,4 +288,4 @@ static void test_failures(void) {
     for (size_t i = 1; i < 25; i++) { reset(); append(neg); frame(hello); fail_at = i; esp_err_t err = dongle_m_usb_management_command(); assert(err != ESP_OK); assert(!s_output_active && !s_command_running && hook == NULL); }
     cJSON_InitHooks(NULL);
 }
-int main(void) { test_hello(); test_incomplete_restore_is_discarded_on_session_close(); test_capabilities(); test_explicit_rcp_update_restarts_only_after_orderly_session_release(); test_dataset_fault_hold_error_is_explicit(); test_dataset_set_fault_hold_rejection_keeps_request_session_usable(); test_bulk_backup_and_restore_transfers(); test_transfer_invalid_offset_and_timeout_abort_staging(); test_failures(); puts("management firmware host tests passed"); return 0; }
+int main(void) { test_hello(); test_incomplete_restore_is_discarded_on_session_close(); test_capabilities(); test_explicit_rcp_update_restarts_only_after_orderly_session_release(); test_dataset_fault_hold_error_is_explicit(); test_dataset_set_fault_hold_rejection_keeps_request_session_usable(); test_error_response_keeps_structured_service_result(); test_bulk_backup_and_restore_transfers(); test_transfer_invalid_offset_and_timeout_abort_staging(); test_failures(); puts("management firmware host tests passed"); return 0; }

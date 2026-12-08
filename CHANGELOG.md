@@ -7,6 +7,14 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Make the Web Flasher warning follow Fresh or Upgrade selection, style the
+  Wi-Fi SSID field consistently, and select backup sections from non-sensitive
+  firmware availability. Restore now reports confirmed outcomes and can guide
+  a confirmed two-step restore while a fresh device is being provisioned.
+  Targeted physical qualification is required.
+
 ### Added
 
 - Integrate the production Web Flasher with USB device management, settings,

@@ -138,7 +138,8 @@ class BackupContractTests(unittest.TestCase):
         self.assertLess(device_validation, advanced_apply)
         self.assertLess(advanced_apply, wifi_write)
         self.assertLess(wifi_write, dataset_write)
-        self.assertIn('persistence_failed_rollback_attempted', source)
+        self.assertIn('persistence_failed_rollback_succeeded', source)
+        self.assertIn('persistence_failed_rollback_failed', source)
         self.assertIn('failed_rollback_succeeded', dataset_source)
 
     def test_http_and_usb_share_management_settings_wifi_dataset_backup_and_restore_services(self):
@@ -183,7 +184,10 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn('"OpenThread is unavailable"', restore)
         self.assertIn('esp_br_settings_openthread_lock_acquire(&ins)', restore)
         self.assertIn('MANAGEMENT_OT_LOCK_TIMEOUT_MS 1000', dataset_source)
-        self.assertIn('if (valid && want_dataset && !ins) valid = false', restore)
+        dataset_preflight = restore.index('if (valid && want_dataset)')
+        first_snapshot = restore.index('old_settings = saved_advanced_settings()')
+        self.assertIn('if (!ins || !esp_br_settings_openthread_lock_acquire(&ins))', restore[dataset_preflight:first_snapshot])
+        self.assertIn('"outcome", "rejected_before_mutation"', restore[dataset_preflight:first_snapshot])
         self.assertIn('if (valid && want_settings) {', restore)
         self.assertIn('esp_br_settings_management_dataset_get', dataset_source)
         usb = (ROOT.parents[1] / 'examples' / 'common' / 'thread_border_router' / 'src' /
@@ -227,10 +231,11 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn('backup_section_included(wifi, legacy)', restore)
         self.assertIn('backup_section_included(dataset, legacy)', restore)
         self.assertIn('if (!want_settings && !want_dataset && !want_wifi && !want_device)', restore)
-        self.assertIn('if (!valid) {\n        cJSON_AddStringToObject(errors, "restore", "validation_failed")', restore)
-        self.assertIn('if (!ok) {\n        bool rollback_ok = true;', restore)
+        self.assertIn('cJSON_AddStringToObject(result, "outcome", "rejected_before_mutation")', restore)
+        self.assertIn('cJSON_AddStringToObject(errors, "restore", "validation_failed")', restore)
+        self.assertIn('if (!ok) {\n        bool rollback_ok = dataset_rollback_confirmed;', restore)
         self.assertIn('rollback_failed', restore)
-        self.assertIn('rollback_ok ? "attempted_succeeded" : "attempted_failed"', restore)
+        self.assertIn('"failed_rolled_back" : "partial_or_unknown"', restore)
 
     def test_saved_device_values_and_section_defaults_are_explicit(self):
         source = SOURCE.read_text()
@@ -240,6 +245,37 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn('cJSON_AddBoolToObject(settings, "included", true)', source)
         self.assertIn('cJSON_AddBoolToObject(device, "included", true)', source)
         self.assertIn('unknown or obsolete device setting ignored', dongle)
+
+    def test_backup_availability_uses_nvs_metadata_without_reading_sensitive_values(self):
+        source = SOURCE.read_text()
+        start = source.index('esp_err_t esp_br_settings_management_backup_availability')
+        end = source.index('esp_err_t esp_br_settings_management_restore_readiness', start)
+        availability = source[start:end]
+        self.assertIn('nvs_get_str(wifi_handle, "ssid", NULL, &ssid_length)', availability)
+        self.assertIn('nvs_get_str(wifi_handle, "password", NULL, &password_length)', availability)
+        self.assertNotIn('esp_ot_wifi_config_get_password', availability)
+        self.assertNotIn('otDatasetGetActiveTlvs', availability)
+        self.assertIn('otDatasetIsCommissioned(ins)', availability)
+        self.assertIn('"supported"', availability)
+        self.assertIn('"available"', availability)
+
+    def test_restore_readiness_separates_commissioned_dataset_from_write_ready(self):
+        source = SOURCE.read_text()
+        start = source.index('esp_err_t esp_br_settings_management_restore_readiness')
+        end = source.index('esp_err_t esp_br_settings_management_set', start)
+        readiness = source[start:end]
+        self.assertIn('cJSON_AddBoolToObject(result, "dataset_write_ready", locked)', readiness)
+        self.assertIn('cJSON_AddBoolToObject(result, "dataset_commissioned", commissioned)', readiness)
+        self.assertIn('otThreadGetDeviceRole(ins)', readiness)
+
+    def test_device_restore_fields_are_validated_before_restore_snapshots_or_writes(self):
+        source = SOURCE.read_text()
+        start = source.index('static esp_err_t restore_execute')
+        end = source.index('static esp_err_t restore_post_handler', start)
+        restore = source[start:end]
+        validation = restore.index('s_device_restore(device_changes, warnings, false)')
+        first_snapshot = restore.index('old_settings = saved_advanced_settings()')
+        self.assertLess(validation, first_snapshot)
 
     def test_hostname_backend_rejects_values_over_the_persisted_buffer_limit_before_write(self):
         dongle = (ROOT.parents[1] / 'examples' / 'common' / 'thread_border_router' / 'src' /

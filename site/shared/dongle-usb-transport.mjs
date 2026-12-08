@@ -252,7 +252,10 @@ export class DongleUsbTransport {
     if (object.type === 'close_ack') { this.closingAcknowledged = true; this.closeWaiter?.resolve(object); this.closeWaiter = null; return; }
     if (object.type === 'response' && this.pending && object.request_id === this.pending.id) {
       const pending = this.pending; this.pending = null; this.clearTimer(pending.timer);
-      if (object.payload?.ok) pending.resolve(object.payload.result); else pending.reject(Object.assign(error(object.payload?.error?.code || 'ERROR'), { detail: object.payload?.error }));
+      if (object.payload?.ok) pending.resolve(object.payload.result); else pending.reject(Object.assign(
+        error(object.payload?.error?.code || 'ERROR'),
+        { detail: object.payload?.error, result: object.payload?.result },
+      ));
     } else if (object.type === 'event') this.emit('event', object);
   }
   primeRead() {

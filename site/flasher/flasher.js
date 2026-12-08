@@ -9,6 +9,7 @@ import { isDmpkg1, parseDmpkg1, parseLegacyRaw, selectPublishedPackage, sha256 }
 import { programAfterPreflight } from "./flash-preflight.mjs";
 import { createFlashProgress } from "./flash-progress.mjs";
 import { discoverManagement } from "./installation-flow.mjs";
+import { planRestore, selectStageOneSections, waitForDatasetReadiness } from "./restore-staging.mjs";
 import { FlasherUiState, postInstallState, rcpUpdateVerified } from "./flasher-ui-state.mjs";
 import "../br/backup_crypto.js";
 
@@ -33,10 +34,14 @@ let backupContext = "settings";
 let backupRun = null;
 let backupAbort = null;
 let backupExitChoice = null;
+let backupAvailability = null;
 let installResolver = null;
 let unlockResolver = null;
 let pendingRestore = null;
 let restoreBusy = false;
+let restoreCancelRequested = false;
+let restoreReadinessRequest = 0;
+let currentDeviceIdentity = null;
 let lastFirmware = null;
 
 const log = (message) => {
@@ -65,6 +70,11 @@ function refresh() {
   const busy = isBusy();
   const developerFile = developerMode && $("developer-file").files.length > 0;
   $("developer-details").hidden = !developerMode;
+  $("mode-warning").classList.toggle("warning", mode.destructive);
+  $("mode-warning").classList.toggle("info", !mode.destructive);
+  $("mode-warning").textContent = mode.destructive
+    ? "Fresh installation erases all ESP32 settings. You may need to set up Wi-Fi and reconnect Thread devices afterwards."
+    : "Upgrade keeps your existing settings, but we still recommend making a backup before updating.";
   $("fresh-warning").classList.toggle("hidden", !mode.destructive);
   $("upgrade-warning").classList.toggle("hidden", mode.destructive);
   $("confirmation-label").lastChild.textContent = mode.destructive
@@ -171,6 +181,7 @@ async function ensureManagement() {
   await manager.start();
   preferredPort = manager.selectedPort || preferredPort;
   const info = await rpc("device.get_info");
+  currentDeviceIdentity = info;
   log(`Connected device: ${info.product || "Dongle-M"}; firmware ${info.firmware_version || "unknown"}.`);
   currentCapabilities = await rpc("capabilities.get");
   return manager;
@@ -356,6 +367,18 @@ function updateBackupDialog() {
   $("backup-security").hidden = !state.sensitive;
   $("backup-passwords").hidden = !state.showPasswords;
   $("backup-plain-warning").classList.toggle("hidden", !state.showPlainWarning);
+  const blocked = [];
+  for (const [key, id, labelKey] of [
+    ["device", "backup-device", "device"], ["advanced_thread", "backup-settings", "settings"],
+    ["wifi", "backup-wifi", "wifi"], ["active_thread_dataset", "backup-dataset", "dataset"],
+  ]) {
+    const available = backupAvailability?.sections?.[key]?.available === true;
+    const input = $(id);
+    input.disabled = !available || Boolean(backupRun);
+    $("backup-label-" + labelKey).title = available ? "" : (backupAvailability?.sections?.[key]?.guidance || "This section is not available to back up right now.");
+    if (!available) { input.checked = false; blocked.push(backupAvailability?.sections?.[key]?.guidance || "Some sections are unavailable to back up right now."); }
+  }
+  $("backup-availability-guidance").textContent = [...new Set(blocked)].join(" ");
   $("backup-create").disabled = !state.canCreate || Boolean(backupRun) ||
     isBusy() && !["install", "backup"].includes(ui.operation);
   if (!state.sensitive || !$("backup-encrypt").checked) {
@@ -386,11 +409,19 @@ function settleBackupDialog(action) {
   if (resolver) resolver({ action, backupCreated: false });
 }
 
-function openBackupDialog(context) {
+async function openBackupDialog(context) {
   if (!context || (context === "settings" && (!isConnected() || !hasCapability("backup")))) return Promise.resolve({ action: "cancel", backupCreated: false });
+  backupAvailability = null;
+  try { backupAvailability = await rpc("backup.get_availability"); }
+  catch (error) {
+    backupAvailability = { sections: {} };
+    log("Backup availability check failed (" + (error?.code || "device error") + ").");
+  }
   backupContext = context;
   backupExitChoice = null;
-  for (const id of ["backup-device", "backup-settings", "backup-wifi", "backup-dataset"]) $(id).checked = true;
+  for (const [key, id] of [["device", "backup-device"], ["advanced_thread", "backup-settings"], ["wifi", "backup-wifi"], ["active_thread_dataset", "backup-dataset"]]) {
+    $(id).checked = backupAvailability?.sections?.[key]?.available === true;
+  }
   $("backup-encrypt").checked = true;
   $("backup-plain-ack").checked = false;
   $("backup-password").value = "";
@@ -503,9 +534,39 @@ $("open-restore").addEventListener("click", () => $("restore-file").click());
 function setRestoreApplyState() {
   const selected = RESTORE_KEYS.some(([key]) => $("restore-choice-" + key)?.checked);
   const datasetSelected = $("restore-choice-active_thread_dataset")?.checked === true;
+  const stagedNeedsConfirm = !$('restore-staged-wrap').classList.contains("hidden");
+  const stageOneHasSelection = RESTORE_KEYS.some(([key]) => key !== "active_thread_dataset" && $("restore-choice-" + key)?.checked);
   $("restore-dataset-confirm-wrap").classList.toggle("hidden", !datasetSelected);
   if (!datasetSelected) $("restore-dataset-confirm").checked = false;
-  $("restore-apply").disabled = !selected || (datasetSelected && !$("restore-dataset-confirm").checked) || !isConnected() || restoreBusy;
+  $("restore-apply").disabled = !selected || (datasetSelected && !$("restore-dataset-confirm").checked) ||
+    (datasetSelected && stagedNeedsConfirm && !$("restore-staged-confirm").checked) || !isConnected() || restoreBusy;
+  if (datasetSelected && stagedNeedsConfirm && !stageOneHasSelection) $("restore-apply").disabled = true;
+}
+async function refreshRestoreReadiness() {
+  const request = ++restoreReadinessRequest;
+  const datasetSelected = $("restore-choice-active_thread_dataset")?.checked === true;
+  const staged = $("restore-staged-wrap");
+  staged.classList.add("hidden");
+  $("restore-staged-confirm").checked = false;
+  if (!datasetSelected || !isConnected()) { setRestoreApplyState(); return; }
+  try {
+    const readiness = await rpc("restore.get_readiness");
+    if (request !== restoreReadinessRequest || !$('restore-dialog').open) return;
+    if (readiness.rcp_state === "fault_hold") {
+      $("restore-dialog-status").textContent = "The Thread radio is in recovery mode. No restore has started; resolve the radio issue before restoring the Thread network.";
+    } else if (readiness.dataset_write_ready !== true && readiness.rcp_state === "healthy") {
+      staged.classList.remove("hidden");
+      const nonDataset = RESTORE_KEYS.some(([key]) => key !== "active_thread_dataset" && $("restore-choice-" + key)?.checked);
+      const network = readiness.network_state === "provisioning" || readiness.network_state === "none";
+      $("restore-staged-message").textContent = network
+        ? "Your Dongle-M is waiting for network setup. Restore the selected settings first, connect it to Ethernet or Wi-Fi, then restore the Thread network."
+        : "OpenThread is not ready yet. Restore the selected settings first, then the flasher will reconnect and check readiness before restoring the Thread network.";
+      if (!nonDataset) $("restore-dialog-status").textContent = "Select Wi-Fi or another setting from this backup to restore first, or cancel and provision the device manually. Unselected backup sections will not be applied.";
+    }
+  } catch (error) {
+    if (request === restoreReadinessRequest) $("restore-dialog-status").textContent = "Could not check Thread readiness. No restore has started; reconnect and try again.";
+  }
+  setRestoreApplyState();
 }
 function updateRestoreDialog() {
   if ($("restore-dialog").open) setRestoreApplyState();
@@ -523,7 +584,7 @@ function showRestoreSections(backup) {
     box.type = "checkbox";
     box.id = `restore-choice-${key}`;
     box.checked = true;
-    box.addEventListener("change", setRestoreApplyState);
+    box.addEventListener("change", () => { setRestoreApplyState(); void refreshRestoreReadiness(); });
     row.append(box, document.createTextNode(label));
     target.append(row);
   }
@@ -534,6 +595,8 @@ function showRestoreSections(backup) {
     $("restore-description").textContent = "Choose the sections to restore. Unselected settings will remain unchanged.";
   }
   $("restore-dialog-status").textContent = "Review your choices. Nothing will change until you select Restore.";
+  $("restore-staged-wrap").classList.add("hidden");
+  $("restore-staged-confirm").checked = false;
   $("restore-apply").disabled = true;
   $("restore-dialog").showModal();
   setRestoreApplyState();
@@ -542,6 +605,11 @@ function showRestoreSections(backup) {
 
 let restoreResolver = null;
 function closeRestoreDialog() {
+  if (restoreBusy) {
+    restoreCancelRequested = true;
+    $("restore-dialog-status").textContent = "The current restore step must finish safely. The flasher will stop before starting another step.";
+    return;
+  }
   const resolver = restoreResolver;
   restoreResolver = null;
   if ($("restore-dialog").open) $("restore-dialog").close();
@@ -559,6 +627,8 @@ $("restore-dialog").addEventListener("close", () => {
   $("restore-file").value = "";
 });
 $("restore-dataset-confirm").addEventListener("change", setRestoreApplyState);
+$("restore-staged-confirm").addEventListener("change", setRestoreApplyState);
+$("restore-cancel-wait").addEventListener("click", () => { restoreCancelRequested = true; $("restore-dialog-status").textContent = "Cancelling the readiness wait…"; });
 
 function unlockBackupDialog(message = "") {
   $("restore-password").value = "";
@@ -596,6 +666,8 @@ $("unlock-form").addEventListener("submit", (event) => {
 
 $("restore-file").addEventListener("change", async () => {
   if (isBusy() || !isConnected() || !hasCapability("restore")) return;
+  $("backup-status").textContent = "";
+  $("restore-dialog-status").textContent = "";
   const file = $("restore-file").files?.[0];
   if (!file) return;
   if (!ui.beginOperation("restore")) return;
@@ -625,6 +697,7 @@ $("restore-file").addEventListener("change", async () => {
     pendingRestore = backup;
     backup = null;
     showRestoreSections(pendingRestore);
+    await refreshRestoreReadiness();
     await new Promise((resolve) => { restoreResolver = resolve; });
   } catch (error) {
     if (error?.name !== "AbortError") $("backup-status").textContent = error?.message || "Could not open this backup.";
@@ -646,21 +719,101 @@ $("restore-apply").addEventListener("click", async () => {
   try { payload = buildRestorePayload(pendingRestore, selected); }
   catch (error) { $("restore-dialog-status").textContent = error.message; return; }
   restoreBusy = true;
+  let stageOneConfirmed = false;
+  restoreCancelRequested = false;
   setRestoreApplyState();
+  $("restore-cancel-wait").classList.add("hidden");
   $("restore-dialog-status").textContent = "Restoring your selected settings…";
   status("Restoring selected settings…", { record: false });
   try {
-    const result = await restoreBackupTransfer(rpc, payload);
+    let result;
+    const readiness = selected.active_thread_dataset ? await rpc("restore.get_readiness") : null;
+    const restorePlan = selected.active_thread_dataset ? planRestore(selected, readiness) : "single";
+    const staged = restorePlan === "staged";
+    if (restorePlan === "fault_hold") {
+      throw Object.assign(new Error("RCP fault hold"), { code: "RCP_FAULT_HOLD", result: { outcome: "rejected_before_mutation" } });
+    }
+    if (restorePlan === "not_ready") throw Object.assign(new Error("Thread readiness could not be established"), { code: "THREAD_UNAVAILABLE", result: { outcome: "rejected_before_mutation" } });
+    if (staged) {
+      if (!$('restore-staged-confirm').checked) throw Object.assign(new Error("Staged restore was not confirmed"), { code: "STAGED_CONFIRMATION_REQUIRED" });
+      const stageOneSelections = selectStageOneSections(selected);
+      if (!RESTORE_KEYS.some(([key]) => stageOneSelections[key])) throw Object.assign(new Error("Select a section to restore first"), { code: "STAGE_ONE_EMPTY" });
+      const stageOne = buildRestorePayload(pendingRestore, stageOneSelections);
+      $("restore-dialog-status").textContent = "Restoring device and Wi-Fi settings…";
+      status("Restoring device and Wi-Fi settings…", { record: false });
+      try { result = await restoreBackupTransfer(rpc, stageOne); }
+      finally { clearBackupSecrets(stageOne); }
+      const firstOutcome = result?.restore?.result || result?.result || {};
+      if (firstOutcome.outcome !== "applied") throw Object.assign(new Error("Stage 1 did not confirm success"), { code: "STAGE_ONE_UNCONFIRMED", result: firstOutcome });
+      stageOneConfirmed = true;
+      $("restore-dialog-status").textContent = "Settings restored. Restarting your Dongle-M…";
+      status("Settings restored. Restarting your Dongle-M…", { record: false });
+      const restart = await rpc("device.restart_after_close");
+      if (!restart?.restart_after_close) throw Object.assign(new Error("Restart was not confirmed"), { code: "RESTART_UNCONFIRMED", result: { outcome: "partial_or_unknown" } });
+      const expectedPort = connection?.selectedPort;
+      const expectedIdentity = currentDeviceIdentity;
+      await connection.close("RESTORE_RESTART");
+      $("restore-dialog-status").textContent = "Waiting for your Dongle-M to connect to the network…";
+      status("Waiting for your Dongle-M to connect to the network…", { record: false });
+      await ensureManagement();
+      if (expectedPort && connection?.selectedPort !== expectedPort) throw Object.assign(new Error("Different USB device selected"), { code: "DEVICE_IDENTITY_CHANGED" });
+      const identity = await rpc("device.get_info");
+      if (identity.product !== expectedIdentity?.product || identity.chip !== expectedIdentity?.chip || identity.firmware_version !== expectedIdentity?.firmware_version) {
+        throw Object.assign(new Error("Device identity changed"), { code: "DEVICE_IDENTITY_CHANGED" });
+      }
+      await waitForDatasetReadiness(() => rpc("restore.get_readiness", {}, 2500), {
+        cancelled: () => restoreCancelRequested,
+        onStart: () => $("restore-cancel-wait").classList.remove("hidden"),
+        onPending: (state) => {
+        $("restore-dialog-status").textContent = state.network_state === "provisioning" || state.network_state === "none"
+          ? "Waiting for Ethernet or Wi-Fi. If the provisioning network is active, finish setup, then leave the Dongle-M connected by USB."
+          : "Waiting for OpenThread to become ready…";
+        },
+      });
+      if (restoreCancelRequested) throw Object.assign(new Error("Wait cancelled"), { code: "RESTORE_CANCELLED" });
+      $("restore-dialog-status").textContent = "Restoring your Thread network…";
+      status("Restoring your Thread network…", { record: false });
+      const stageTwo = buildRestorePayload(pendingRestore, { device: false, advanced_thread: false, wifi: false, active_thread_dataset: true });
+      try { result = await restoreBackupTransfer(rpc, stageTwo); }
+      finally { clearBackupSecrets(stageTwo); }
+      const datasetOutcome = result?.restore?.result || result?.result || {};
+      if (datasetOutcome.outcome !== "applied") throw Object.assign(new Error("Thread restore did not confirm success"), { code: "STAGE_TWO_UNCONFIRMED", result: datasetOutcome });
+      $("restore-dialog-status").textContent = "Checking restored settings…";
+      status("Checking restored settings…", { record: false });
+      const readback = await rpc("dataset.get");
+      const datasetSection = pendingRestore.sections?.active_thread_dataset || pendingRestore.dataset;
+      const expectedTlvs = datasetSection?.tlvs || datasetSection?.active;
+      const matches = typeof expectedTlvs === "string" && typeof readback?.tlvs === "string" &&
+        readback.tlvs.toLowerCase() === expectedTlvs.toLowerCase();
+      if (typeof readback?.tlvs === "string") readback.tlvs = "";
+      if (!matches) throw Object.assign(new Error("Thread dataset readback did not match"), { code: "DATASET_READBACK_MISMATCH" });
+    } else {
+      result = await restoreBackupTransfer(rpc, payload);
+    }
     const outcome = result?.restore?.result || result?.result || {};
     const details = ["device", "wifi", "dataset"].filter((key) => outcome[key]).map((key) => `${key}: ${outcome[key]}`);
     const warnings = outcome.warnings && Object.keys(outcome.warnings).length ? ` Review: ${Object.keys(outcome.warnings).join(", ")}.` : "";
-    const message = `Selected settings restored${details.length ? ` (${details.join("; ")})` : ""}.${warnings}`;
+    const message = outcome.outcome === "applied"
+      ? `Restore complete. Selected settings were saved${details.length ? ` (${details.join("; ")})` : ""}.${warnings}`
+      : "The restore response did not confirm completion. Check the device before trying again.";
     $("restore-dialog-status").textContent = message;
     $("backup-status").textContent = message;
     status(message);
     closeRestoreDialog();
   } catch (error) {
-    const message = `The restore did not finish (${error?.code || "connection error"}). If the final step may have completed, reconnect and check your settings before trying again.`;
+    const outcome = error?.result?.restore?.result?.outcome || error?.result?.outcome;
+    const message = stageOneConfirmed && outcome === "failed_rolled_back"
+      ? "Device settings were restored, but the Thread network was not. The device confirmed the previous Thread state was restored."
+      : stageOneConfirmed
+        ? "Device settings were restored, but the Thread network is still pending. Reconnect to the same Dongle-M and continue when it is ready."
+      : outcome === "rejected_before_mutation" || error?.code === "THREAD_UNAVAILABLE"
+      ? error?.code === "THREAD_UNAVAILABLE" ? "The Thread network is not ready. No settings were changed; connect the Dongle-M to Ethernet or Wi-Fi, then try again." : "The restore was rejected before any settings changed. Review the selected sections and try again."
+      : outcome === "failed_rolled_back" ? "The restore failed, and the device confirmed it restored the previous settings. You can try again."
+        : error?.code === "READINESS_TIMEOUT" || error?.code === "RESTORE_CANCELLED" || error?.code === "RCP_FAULT_HOLD" || error?.code === "DEVICE_IDENTITY_CHANGED" || error?.code === "DATASET_READBACK_MISMATCH"
+        ? "Some settings were restored, but the Thread network is still pending. Reconnect to the same Dongle-M and continue when it is ready."
+        : outcome === "partial_or_unknown" || error?.code === "OPERATION_FAILED"
+          ? "The restore may have changed some settings. Reconnect and check the device before trying again."
+          : `The restore outcome is uncertain (${error?.code || "connection error"}). Reconnect and check the device before trying again.`;
     $("restore-dialog-status").textContent = message;
     $("restore-apply").disabled = true;
     $("backup-status").textContent = message;
@@ -671,6 +824,7 @@ $("restore-apply").addEventListener("click", async () => {
     if (payload) clearBackupSecrets(payload);
     payload = null;
     restoreBusy = false;
+    $("restore-cancel-wait").classList.add("hidden");
     refresh();
   }
 });

@@ -70,6 +70,8 @@ esp_err_t esp_br_settings_management_wifi_set(const cJSON *request, cJSON *resul
 esp_err_t esp_br_settings_management_dataset_get(cJSON *result);
 esp_err_t esp_br_settings_management_dataset_set(const cJSON *request, cJSON *result);
 esp_err_t esp_br_settings_management_backup(bool device, bool settings, bool wifi, bool dataset, cJSON **backup);
+esp_err_t esp_br_settings_management_backup_availability(cJSON *result);
+esp_err_t esp_br_settings_management_restore_readiness(cJSON *result);
 esp_err_t esp_br_settings_management_restore(const cJSON *request, cJSON **response);
 esp_err_t esp_br_settings_management_restore_json(const char *json, size_t length, cJSON **response);
 
