@@ -5,6 +5,7 @@ import test from "node:test";
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
 const script = await readFile(new URL("../flasher.js", import.meta.url), "utf8");
 const restoreController = await readFile(new URL("../restore-dialog-controller.mjs", import.meta.url), "utf8");
+const restartWorkflow = await readFile(new URL("../restart-workflow.mjs", import.meta.url), "utf8");
 const installFlow = await readFile(new URL("../installation-flow.mjs", import.meta.url), "utf8");
 const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
 
@@ -67,4 +68,25 @@ test("restore uses one contextual acknowledgement and the production single-acti
   assert.match(restoreController, /Your Dongle-M will restart after restoring its network settings\. We'll reconnect automatically and finish restoring your Thread network\./);
   assert.match(script, /device\.restart_after_close/);
   assert.match(script, /ensureManagement\(\)/);
+});
+
+test("Device and Wi-Fi saves share confirmed restart, reconnect and verification without leaking result tokens", () => {
+  assert.match(html, /id="save-device"[^>]*>Save and restart/);
+  assert.match(html, /id="save-wifi"[^>]*>Save and restart Wi-Fi/);
+  assert.match(script, /settingsResultRequiresRestart\(result\)/);
+  assert.match(script, /wifiResultRequiresRestart\(result\)/);
+  assert.match(script, /No device settings changed[\s\S]*no restart was needed/);
+  assert.match(script, /No Wi-Fi settings changed[\s\S]*no restart was needed/);
+  assert.match(script, /deviceSettingsMatch\(readback, expected\)/);
+  assert.match(script, /wifiSettingsMatch\(readback, expected\)/);
+  assert.match(restartWorkflow, /response\?\.restart_after_close !== true/);
+  assert.match(restartWorkflow, /getPort\(\) !== expectedPort/);
+  assert.match(restartWorkflow, /loadSettings\(\)/);
+  assert.match(script, /restoreResultRequiresRestart\(firstOutcome\)/);
+  assert.match(script, /restoreResultRequiresRestart\(applied\)/);
+  assert.match(script, /verifyRestoredAdvancedSettings\(pendingRestore/);
+  assert.match(script, /clearSensitiveInputs\(\{ preserveRestore: reason === "RESTORE_RESTART" \}\)/);
+  assert.match(script, /Use Connect in Settings to reconnect and check them/);
+  assert.match(restoreController, /Selected settings may require a restart[\s\S]*verify them before reporting completion/);
+  assert.doesNotMatch(script, /Restore complete\.[^\n]*applied_after_reboot/);
 });

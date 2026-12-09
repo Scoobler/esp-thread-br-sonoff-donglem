@@ -65,6 +65,7 @@ test("reselecting the dataset rechecks readiness and restores acknowledgement ga
   assert.equal(h.ui.applyButton.disabled, true);
   await h.controller.update({ datasetSelected: true, connected: true });
   assert.equal(calls, 1);
+  assert.equal(h.ui.status.textContent, "");
   assert.equal(h.ui.applyButton.disabled, true);
   h.render({ confirmed: true });
   assert.equal(h.ui.applyButton.disabled, false);

@@ -34,8 +34,10 @@ export function renderRestoreDialogState(controller, elements, state, { clearSta
   if (!view.confirmVisible) elements.confirm.checked = false;
   elements.applyButton.disabled = view.disabled;
   if (view.statusMessage) elements.status.textContent = view.statusMessage;
-  else if (clearStatus || controller.state.kind === "not_required") {
-    elements.status.textContent = "Review your choices. Nothing will change until you select Restore.";
+  else if (clearStatus || controller.state.kind !== "checking") {
+    elements.status.textContent = controller.state.kind === "not_required"
+      ? "Review your choices. Nothing will change until you select Restore."
+      : "";
   }
   return view;
 }
@@ -104,6 +106,11 @@ export class RestoreDialogController {
     let retryVisible = false;
     switch (this.state.kind) {
       case "checking": statusMessage = datasetSelected ? "Checking Thread readiness…" : ""; break;
+      case "ready":
+        if (selected.device || selected.advanced_thread || selected.wifi) {
+          planMessage = "Selected settings may require a restart. We'll reconnect to this Dongle-M and verify them before reporting completion.";
+        }
+        break;
       case "staged":
         if (!hasStageOne) {
           planMessage = ["ethernet", "wifi"].includes(this.state.response.network_state)
@@ -142,6 +149,7 @@ export class RestoreDialogController {
         else if (selected.device) planMessage = datasetSelected
           ? "Your Dongle-M will restart after restoring its settings. Connect Ethernet or configure Wi-Fi before finishing the Thread restore if needed."
           : "Your Dongle-M will restart after restoring its device settings. We'll reconnect automatically.";
+        else if (selected.advanced_thread) planMessage = "Advanced Thread settings may require a restart. We'll reconnect and verify them before reporting completion.";
         if (!hasSelection) statusMessage = "Select at least one section to restore.";
         break;
     }

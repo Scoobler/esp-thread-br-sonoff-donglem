@@ -9,6 +9,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Add explicit Save and restart actions for Device and Wi-Fi settings. Restart
+  only when a successful result requires it, then reconnect to the same
+  Dongle-M, refresh the settings and verify their readback. Restore now applies
+  the same restart workflow, verifies selected sections before completion, and
+  keeps raw restart result codes in the technical log.
+
 - Restore selected device, Wi-Fi and Advanced Thread settings while OpenThread
   is still waiting for a backbone, then restart and reconnect before restoring
   a Thread dataset. Keep live OpenThread and dataset operations lock-protected;

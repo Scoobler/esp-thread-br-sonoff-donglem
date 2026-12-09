@@ -12,6 +12,7 @@ import { discoverManagement, readBackupAvailability } from "./installation-flow.
 import { planRestore, selectStageOneSections, waitForDatasetReadiness } from "./restore-staging.mjs";
 import { FlasherUiState, postInstallState, rcpUpdateVerified } from "./flasher-ui-state.mjs";
 import { RestoreDialogController, classifyReadinessError, classifyReadinessResponse, renderRestoreDialogState } from "./restore-dialog-controller.mjs";
+import { reconnectAfterRestart, restartAndReconnect, settingsResultRequiresRestart, wifiResultRequiresRestart } from "./restart-workflow.mjs";
 import { ensureManagementSession } from "../shared/management-session.mjs";
 import "../br/backup_crypto.js";
 
@@ -44,6 +45,7 @@ let restoreBusy = false;
 let restoreCancelRequested = false;
 let restoreDialogController = null;
 let currentDeviceIdentity = null;
+let currentWifiMetadata = null;
 let lastFirmware = null;
 
 const log = (message) => {
@@ -156,7 +158,7 @@ function addConnectionListeners(manager) {
     currentDeviceIdentity = null;
     restoreDialogController?.invalidate();
     settingsReady = false;
-    clearSensitiveInputs();
+    clearSensitiveInputs({ preserveRestore: reason === "RESTORE_RESTART" });
     managementStatus("Disconnected.");
     refresh();
   });
@@ -198,40 +200,67 @@ async function ensureManagement() {
   return manager;
 }
 
-async function restartAndReconnectForRestore() {
-  const expectedPort = connection?.selectedPort;
-  const expectedIdentity = currentDeviceIdentity;
-  const restart = await rpc("device.restart_after_close");
-  if (!restart?.restart_after_close) {
-    throw Object.assign(new Error("Restart was not confirmed"), { code: "RESTART_UNCONFIRMED", result: { outcome: "partial_or_unknown" } });
-  }
-  await connection.close("RESTORE_RESTART");
-  $("restore-dialog-status").textContent = "Reconnecting to your Dongle-M…";
-  status("Reconnecting to your Dongle-M…", { record: false });
-  await ensureManagement();
-  if (expectedPort && connection?.selectedPort !== expectedPort) {
-    throw Object.assign(new Error("Different USB device selected"), { code: "DEVICE_IDENTITY_CHANGED", result: { outcome: "partial_or_unknown" } });
-  }
-  const identity = await rpc("device.get_info");
-  if (identity.product !== expectedIdentity?.product || identity.chip !== expectedIdentity?.chip || identity.firmware_version !== expectedIdentity?.firmware_version) {
-    throw Object.assign(new Error("Device identity changed"), { code: "DEVICE_IDENTITY_CHANGED", result: { outcome: "partial_or_unknown" } });
-  }
-  return identity;
+function setRestartProgress(message, panel = null) {
+  status(message, { record: false });
+  if (panel) $(panel).textContent = message;
 }
 
-function clearSensitiveInputs() {
+function restartProgressHandler(panel) {
+  const messages = {
+    restarting: "Settings saved. Requesting a restart…",
+    restart_confirmed: "Restart confirmed. Your Dongle-M is restarting; reconnecting to the same device…",
+    reconnecting: "Reconnecting to your Dongle-M…",
+    verifying: "Connection restored. Refreshing and verifying settings…",
+    complete: "Settings refreshed and verified.",
+  };
+  return (phase) => setRestartProgress(messages[phase] || "Working with your Dongle-M…", panel);
+}
+
+async function restartDeviceAndReconnect({ reason, panel, verifySettings }) {
+  return restartAndReconnect({
+    requestRestart: () => rpc("device.restart_after_close"),
+    closeSession: (closeReason) => connection.close(closeReason),
+    ensureSession: ensureManagement,
+    getPort: () => connection?.selectedPort,
+    getIdentity: () => currentDeviceIdentity,
+    loadSettings,
+    verifySettings,
+    reason,
+    onProgress: restartProgressHandler(panel),
+    settingsSaved: true,
+  });
+}
+
+async function reconnectExistingRestart({ reason, panel, verifySettings = () => true }) {
+  return reconnectAfterRestart({
+    closeSession: (closeReason) => connection.close(closeReason),
+    ensureSession: ensureManagement,
+    getPort: () => connection?.selectedPort,
+    getIdentity: () => currentDeviceIdentity,
+    loadSettings,
+    verifySettings,
+    reason,
+    onProgress: restartProgressHandler(panel),
+    settingsSaved: true,
+  });
+}
+
+function clearSensitiveInputs({ preserveRestore = false } = {}) {
   $("dataset").value = "";
   $("dataset").type = "password";
   $("dataset-reveal").textContent = "Reveal";
   $("dataset-reveal").setAttribute("aria-pressed", "false");
   $("dataset-summary").textContent = "Dataset details have not been loaded.";
   $("wifi-password").value = "";
+  currentWifiMetadata = null;
   $("wifi-password").type = "password";
   $("wifi-reveal").textContent = "Reveal";
   $("wifi-reveal").setAttribute("aria-pressed", "false");
-  if (pendingRestore) clearBackupSecrets(pendingRestore);
-  pendingRestore = null;
-  $("restore-file").value = "";
+  if (!preserveRestore) {
+    if (pendingRestore) clearBackupSecrets(pendingRestore);
+    pendingRestore = null;
+    $("restore-file").value = "";
+  }
 }
 
 async function disconnectManagement(reason = "USER_CLOSED") {
@@ -259,6 +288,7 @@ async function loadSettings() {
   if (!hasCapability("settings_read")) throw Object.assign(new Error("Settings are unavailable on this firmware."), { code: "UNSUPPORTED_OPERATION" });
   const device = await rpc("settings.get");
   const wifi = await rpc("wifi.get");
+  currentWifiMetadata = { configured: wifi.configured === true, ssid: wifi.ssid || "", password_set: wifi.password_set === true };
   $("hostname").value = device.device?.hostname || "";
   $("netmode").value = device.device?.netmode || "auto";
   $("wifi-ssid").value = wifi.ssid || "";
@@ -267,6 +297,7 @@ async function loadSettings() {
   settingsReady = true;
   managementStatus(`Connected to ${device.product || "your Dongle-M"}.`);
   refresh();
+  return { device: device.device || {}, wifi: currentWifiMetadata };
 }
 
 async function connectForSettings({ duringInstall = false } = {}) {
@@ -312,26 +343,161 @@ async function runSettingsAction(action) {
   }
 }
 
+function deviceSettingsMatch(readback, expected) {
+  return readback?.device?.hostname === expected.hostname && readback?.device?.netmode === expected.netmode;
+}
+
+function wifiSettingsMatch(readback, expected) {
+  return readback?.wifi?.configured === true && readback.wifi.ssid === expected.ssid &&
+    readback.wifi.password_set === expected.password_set;
+}
+
+function savedRestoreSection(backup, key) {
+  if (backup?.format === "dongle-m-backup") return backup.sections?.[key] || {};
+  const legacy = { device: "device", advanced_thread: "settings", wifi: "wifi", active_thread_dataset: "dataset" };
+  return backup?.[legacy[key]] || {};
+}
+
+function restoreResultRequiresRestart(result) {
+  return result?.device === "applied_after_reboot" || result?.wifi === "applied_after_reboot" ||
+    result?.restart_required === true || settingsResultRequiresRestart(result?.settings);
+}
+
+function verifyRestoredDeviceAndWifi(backup, selected, readback) {
+  if (selected.device) {
+    const expected = savedRestoreSection(backup, "device");
+    if (typeof expected.netmode === "string" && readback?.device?.netmode !== expected.netmode) return false;
+    if (typeof expected.hostname === "string" && readback?.device?.hostname !== expected.hostname) return false;
+  }
+  if (selected.wifi) {
+    const expected = savedRestoreSection(backup, "wifi");
+    const expectedWifi = { ssid: expected.ssid, password_set: typeof expected.password === "string" && expected.password.length > 0 };
+    if (!wifiSettingsMatch(readback, expectedWifi)) return false;
+  }
+  return true;
+}
+
+function advancedSettingsValues(section) {
+  return Object.fromEntries(Object.entries(section || {}).filter(([key]) =>
+    !["included", "sensitive", "available", "warning"].includes(key)));
+}
+
+async function verifyRestoredAdvancedSettings(backup, restoreResult) {
+  const expected = advancedSettingsValues(savedRestoreSection(backup, "advanced_thread"));
+  const observedBackup = await createBackup(rpc, {
+    device: false, advanced_thread: true, wifi: false, active_thread_dataset: false,
+  }, { encrypt: false });
+  try {
+    const observed = advancedSettingsValues(savedRestoreSection(observedBackup, "advanced_thread"));
+    const ignored = new Set(Object.keys(restoreResult?.warnings || {}));
+    for (const key of Object.keys(expected)) if (ignored.has(key)) delete expected[key];
+    const expectedKeys = Object.keys(expected).sort();
+    const observedKeys = Object.keys(observed).sort();
+    return JSON.stringify(expectedKeys) === JSON.stringify(observedKeys) &&
+      expectedKeys.every((key) => JSON.stringify(expected[key]) === JSON.stringify(observed[key]));
+  } finally {
+    clearBackupSecrets(observedBackup);
+  }
+}
+
+async function waitForRestoreThreadReadiness(panel) {
+  setRestartProgress("Waiting for OpenThread to apply the restored settings…", panel);
+  try {
+    await waitForDatasetReadiness(() => rpc("restore.get_readiness", {}, 2500), {
+      cancelled: () => restoreCancelRequested,
+      onStart: () => $("restore-cancel-wait").classList.remove("hidden"),
+      onPending: (readiness) => setRestartProgress(
+        readiness.network_state === "provisioning" || readiness.network_state === "none"
+          ? "Waiting for Ethernet or Wi-Fi before Thread settings can be applied…"
+          : "Waiting for OpenThread to become ready…", panel),
+    });
+  } finally {
+    $("restore-cancel-wait").classList.add("hidden");
+  }
+  if (restoreCancelRequested) throw Object.assign(new Error("Thread readiness wait cancelled"), { code: "RESTORE_CANCELLED" });
+}
+
+function markSettingsSaved(error) {
+  const result = error instanceof Error ? error : new Error("Settings were saved, but verification did not complete");
+  result.settingsSaved = true;
+  return result;
+}
+
+function settingsSaveFailureMessage(error) {
+  if (error?.settingsSaved) {
+    if (error.restartConfirmed === true) {
+      return "Settings were saved and the Dongle-M restarted, but automatic reconnection or verification did not finish. Use Connect in Settings to reconnect and check them. The write will not be repeated.";
+    }
+    if (error.restartConfirmed === false) {
+      return "Settings were saved, but restart could not be confirmed. Use Connect in Settings to check the Dongle-M before trying anything else. The write will not be repeated.";
+    }
+    return "Settings were saved, but readback verification did not finish. Review the displayed settings or reconnect before changing them. The write will not be repeated.";
+  }
+  return `Could not save settings (${error?.code || "device error"}).`;
+}
+
 $("save-device").addEventListener("click", async () => {
+  let writeConfirmed = false;
   try {
     await runSettingsAction(async () => {
-      const changes = { "device.hostname": $("hostname").value.trim(), "device.netmode": $("netmode").value };
-      await rpc("settings.set", { changes });
-      $("device-status").textContent = "Settings saved. A restart may be needed for these changes.";
+      const expected = { hostname: $("hostname").value.trim(), netmode: $("netmode").value };
+      const before = await rpc("settings.get");
+      if (before?.device?.hostname === expected.hostname && before?.device?.netmode === expected.netmode) {
+        const readback = await loadSettings();
+        if (!deviceSettingsMatch(readback, expected)) throw Object.assign(new Error("Device settings readback did not match"), { code: "SETTINGS_VERIFY_MISMATCH" });
+        $("device-status").textContent = "No device settings changed. Current settings were refreshed and verified; no restart was needed.";
+        return;
+      }
+      const result = await rpc("settings.set", { changes: { "device.hostname": expected.hostname, "device.netmode": expected.netmode } });
+      writeConfirmed = true;
+      if (settingsResultRequiresRestart(result)) {
+        await restartDeviceAndReconnect({
+          reason: "DEVICE_SETTINGS_RESTART", panel: "device-status",
+          verifySettings: (readback) => deviceSettingsMatch(readback, expected),
+        });
+      } else {
+        const readback = await loadSettings();
+        if (!deviceSettingsMatch(readback, expected)) throw Object.assign(new Error("Device settings readback did not match"), { code: "SETTINGS_VERIFY_MISMATCH" });
+        $("device-status").textContent = "Device settings saved and verified. The device did not require a restart.";
+      }
     });
-  } catch (error) { $("device-status").textContent = `Could not save settings (${error?.code || "device error"}).`; }
+  } catch (error) { $("device-status").textContent = settingsSaveFailureMessage(writeConfirmed ? markSettingsSaved(error) : error); }
 });
 
 $("save-wifi").addEventListener("click", async () => {
   const payload = { ssid: $("wifi-ssid").value };
   if ($("wifi-password").value) payload.password = $("wifi-password").value;
   if ($("wifi-clear").checked) payload.clear_password = true;
+  let writeConfirmed = false;
   try {
     await runSettingsAction(async () => {
-      await rpc("wifi.set", payload);
-      $("wifi-status").textContent = "Wi-Fi settings saved. Restart the device to apply them.";
+      const before = await rpc("wifi.get");
+      const expected = {
+        ssid: payload.ssid,
+        password_set: payload.clear_password === true ? false : payload.password ? true : before.password_set === true,
+      };
+      const noChange = before?.ssid === expected.ssid && !payload.password &&
+        (payload.clear_password !== true || before.password_set !== true);
+      if (noChange) {
+        const readback = await loadSettings();
+        if (!wifiSettingsMatch(readback, expected)) throw Object.assign(new Error("Wi-Fi settings readback did not match"), { code: "SETTINGS_VERIFY_MISMATCH" });
+        $("wifi-status").textContent = "No Wi-Fi settings changed. Current settings were refreshed and verified; no restart was needed.";
+        return;
+      }
+      const result = await rpc("wifi.set", payload);
+      writeConfirmed = true;
+      if (wifiResultRequiresRestart(result)) {
+        await restartDeviceAndReconnect({
+          reason: "WIFI_SETTINGS_RESTART", panel: "wifi-status",
+          verifySettings: (readback) => wifiSettingsMatch(readback, expected),
+        });
+      } else {
+        const readback = await loadSettings();
+        if (!wifiSettingsMatch(readback, expected)) throw Object.assign(new Error("Wi-Fi settings readback did not match"), { code: "SETTINGS_VERIFY_MISMATCH" });
+        $("wifi-status").textContent = "Wi-Fi settings saved and verified. The device did not require a restart.";
+      }
     });
-  } catch (error) { $("wifi-status").textContent = `Could not save Wi-Fi settings (${error?.code || "device error"}).`; }
+  } catch (error) { $("wifi-status").textContent = settingsSaveFailureMessage(writeConfirmed ? markSettingsSaved(error) : error); }
   finally { payload.password = ""; $("wifi-password").value = ""; }
 });
 
@@ -764,6 +930,7 @@ $("restore-apply").addEventListener("click", async () => {
   catch (error) { $("restore-dialog-status").textContent = error.message; return; }
   restoreBusy = true;
   let stageOneConfirmed = false;
+  let stageOneOutcome = null;
   restoreCancelRequested = false;
   setRestoreApplyState();
   $("restore-cancel-wait").classList.add("hidden");
@@ -821,21 +988,37 @@ $("restore-apply").addEventListener("click", async () => {
       const firstOutcome = result?.restore?.result || result?.result || {};
       if (firstOutcome.outcome !== "applied") throw Object.assign(new Error("Stage 1 did not confirm success"), { code: "STAGE_ONE_UNCONFIRMED", result: firstOutcome });
       stageOneConfirmed = true;
-      $("restore-dialog-status").textContent = "Setup settings saved. Restarting your Dongle-M…";
-      status("Setup settings saved. Restarting your Dongle-M…", { record: false });
-      await restartAndReconnectForRestore();
-      $("restore-dialog-status").textContent = "Waiting for Ethernet, Wi-Fi and Thread readiness…";
-      status("Waiting for network and Thread readiness…", { record: false });
-      await waitForDatasetReadiness(() => rpc("restore.get_readiness", {}, 2500), {
-        cancelled: () => restoreCancelRequested,
-        onStart: () => $("restore-cancel-wait").classList.remove("hidden"),
-        onPending: (state) => {
-        $("restore-dialog-status").textContent = state.network_state === "provisioning" || state.network_state === "none"
-          ? "Waiting for Ethernet or Wi-Fi. If the provisioning network is active, finish setup, then leave the Dongle-M connected by USB."
-          : "Waiting for OpenThread to become ready…";
-        },
-      });
-      if (restoreCancelRequested) throw Object.assign(new Error("Wait cancelled"), { code: "RESTORE_CANCELLED" });
+      stageOneOutcome = firstOutcome;
+      let stageOneReadback;
+      if (restoreResultRequiresRestart(firstOutcome)) {
+        try {
+          const reconnected = await restartDeviceAndReconnect({
+            reason: "RESTORE_RESTART", panel: "restore-dialog-status",
+            verifySettings: (readback) => verifyRestoredDeviceAndWifi(pendingRestore, stageOneSelections, readback),
+          });
+          stageOneReadback = reconnected.settings;
+        } catch (error) {
+          error.result = { ...firstOutcome };
+          throw markSettingsSaved(error);
+        }
+      } else {
+        try {
+          stageOneReadback = await loadSettings();
+          if (!verifyRestoredDeviceAndWifi(pendingRestore, stageOneSelections, stageOneReadback)) {
+            throw Object.assign(new Error("Restored setup settings did not match readback"), { code: "SETTINGS_VERIFY_MISMATCH" });
+          }
+        } catch (error) {
+          error.result = { ...firstOutcome };
+          throw markSettingsSaved(error);
+        }
+      }
+      setRestartProgress("Setup settings verified. Waiting for Ethernet, Wi-Fi and Thread readiness…", "restore-dialog-status");
+      await waitForRestoreThreadReadiness("restore-dialog-status");
+      if (selected.advanced_thread && !(await verifyRestoredAdvancedSettings(pendingRestore, firstOutcome))) {
+        throw markSettingsSaved(Object.assign(new Error("Advanced Thread settings did not match readback"), {
+          code: "ADVANCED_SETTINGS_VERIFY_MISMATCH", result: { ...firstOutcome },
+        }));
+      }
       $("restore-dialog-status").textContent = "Restoring your Thread network…";
       status("Restoring your Thread network…", { record: false });
       const stageTwo = buildRestorePayload(pendingRestore, { device: false, advanced_thread: false, wifi: false, active_thread_dataset: true });
@@ -875,13 +1058,39 @@ $("restore-apply").addEventListener("click", async () => {
       result = await restoreBackupTransfer(rpc, payload);
       const applied = result?.restore?.result || result?.result || {};
       const restartRequired = applied.outcome === "applied" && (
-        applied.device === "applied_after_reboot" || applied.wifi === "applied_after_reboot" ||
-        Object.values(applied.settings || {}).includes("restart_required")
+        restoreResultRequiresRestart(applied)
       );
       if (restartRequired) {
-        $("restore-dialog-status").textContent = "Settings saved. Restarting your Dongle-M…";
-        status("Settings saved. Restarting your Dongle-M…", { record: false });
-        await restartAndReconnectForRestore();
+        try {
+          await restartDeviceAndReconnect({
+            reason: "RESTORE_RESTART", panel: "restore-dialog-status",
+            verifySettings: (readback) => verifyRestoredDeviceAndWifi(pendingRestore, selected, readback),
+          });
+        } catch (error) {
+          error.result = { ...applied };
+          throw markSettingsSaved(error);
+        }
+      } else if (selected.device || selected.wifi) {
+        try {
+          const readback = await loadSettings();
+          if (!verifyRestoredDeviceAndWifi(pendingRestore, selected, readback)) {
+            throw Object.assign(new Error("Restored device or Wi-Fi settings did not match readback"), { code: "SETTINGS_VERIFY_MISMATCH" });
+          }
+        } catch (error) {
+          error.result = { ...applied };
+          throw markSettingsSaved(error);
+        }
+      }
+      if (applied.outcome === "applied" && selected.advanced_thread) {
+        try {
+          await waitForRestoreThreadReadiness("restore-dialog-status");
+          if (!(await verifyRestoredAdvancedSettings(pendingRestore, applied))) {
+            throw Object.assign(new Error("Advanced Thread settings did not match readback"), { code: "ADVANCED_SETTINGS_VERIFY_MISMATCH" });
+          }
+        } catch (error) {
+          error.result = { ...applied };
+          throw markSettingsSaved(error);
+        }
       }
       if (applied.outcome === "applied" && selected.active_thread_dataset) {
         $("restore-dialog-status").textContent = "Checking the restored Thread dataset…";
@@ -897,10 +1106,23 @@ $("restore-apply").addEventListener("click", async () => {
       }
     }
     const outcome = result?.restore?.result || result?.result || {};
-    const details = ["device", "wifi", "dataset"].filter((key) => outcome[key]).map((key) => `${key}: ${outcome[key]}`);
+    const logRestoreResult = (label, value) => {
+      const settingStatuses = Object.entries(value?.settings || {}).map(([key, state]) =>
+        `${safeDiagnosticToken(key)}:${safeDiagnosticToken(state)}`).join(",") || "none";
+      log(`Restore result ${label}: outcome=${safeDiagnosticToken(value?.outcome)} device=${safeDiagnosticToken(value?.device)} wifi=${safeDiagnosticToken(value?.wifi)} dataset=${safeDiagnosticToken(value?.dataset)} settings=${settingStatuses}`);
+      const warningKeys = Object.keys(value?.warnings || {}).map(safeDiagnosticToken);
+      if (warningKeys.length) log(`Restore skipped entries: ${warningKeys.join(",")}`);
+    };
+    if (stageOneOutcome) logRestoreResult("setup", stageOneOutcome);
+    logRestoreResult(staged ? "thread" : "selected", outcome);
+    const verifiedSections = [];
+    if (selected.device) verifiedSections.push("Device settings");
+    if (selected.advanced_thread) verifiedSections.push("Advanced Thread settings");
+    if (selected.wifi) verifiedSections.push("Wi-Fi settings");
+    if (selected.active_thread_dataset) verifiedSections.push("Thread dataset");
     const warnings = outcome.warnings && Object.keys(outcome.warnings).length ? ` Review: ${Object.keys(outcome.warnings).join(", ")}.` : "";
     const message = outcome.outcome === "applied"
-      ? `Restore complete. Selected settings were saved${details.length ? ` (${details.join("; ")})` : ""}.${warnings}`
+      ? `Restore complete. ${verifiedSections.length ? `${verifiedSections.join(", ")} saved and verified.` : "The selected sections were saved and verified."}${warnings ? " Some unsupported backup entries were skipped; see the technical log." : ""}`
       : "The restore response did not confirm completion. Check the device before trying again.";
     $("restore-dialog-status").textContent = message;
     $("backup-status").textContent = message;
@@ -913,8 +1135,17 @@ $("restore-apply").addEventListener("click", async () => {
     if (diagnostic && typeof diagnostic === "object") {
       log(`Restore detail: outcome=${safeDiagnosticToken(serviceResult.outcome)} phase=${safeDiagnosticToken(diagnostic.phase)} section=${safeDiagnosticToken(diagnostic.section)} reason=${safeDiagnosticToken(diagnostic.reason)} code=${safeDiagnosticToken(diagnostic.code)}`);
     }
+    if (serviceResult?.outcome) {
+      const settingStatuses = Object.entries(serviceResult.settings || {}).map(([key, state]) =>
+        `${safeDiagnosticToken(key)}:${safeDiagnosticToken(state)}`).join(",") || "none";
+      log(`Restore result: outcome=${safeDiagnosticToken(serviceResult.outcome)} device=${safeDiagnosticToken(serviceResult.device)} wifi=${safeDiagnosticToken(serviceResult.wifi)} dataset=${safeDiagnosticToken(serviceResult.dataset)} settings=${settingStatuses}`);
+    }
     const readinessFailure = error?.readinessPreflight === true;
-    const message = readinessFailure && error?.code === "READINESS_FAULT_HOLD"
+    const message = error?.settingsSaved
+      ? stageOneConfirmed
+        ? "Setup settings were saved, but automatic restart, reconnection or verification did not finish. Use Connect in Settings to inspect the same Dongle-M. The restore will not be replayed."
+        : settingsSaveFailureMessage(error)
+      : readinessFailure && error?.code === "READINESS_FAULT_HOLD"
       ? "The Thread radio is in recovery mode. No restore has started. Deselect Active Thread dataset to restore other selected settings, or resolve the radio recovery before restoring the dataset."
       : readinessFailure && error?.code === "READINESS_UNSUPPORTED"
         ? "This firmware cannot check Thread readiness, so no restore has started. Deselect Active Thread dataset to restore the other selected sections, or use firmware that supports USB dataset readiness."
@@ -1083,11 +1314,7 @@ async function verifyRequestedRcp(target, { submitRequest = false } = {}) {
       if (!hasCapability("rcp_update")) throw new Error("The installed firmware cannot accept the MG24 update request.");
       const result = await rpc("rcp.request_update", {}, 5000);
       if (result?.restart_after_close !== true) throw new Error("The update request was not confirmed by the device.");
-      await disconnectManagement("RCP_UPDATE_REQUESTED");
-      status("MG24 update requested. Waiting for your Dongle-M to restart…", { record: false });
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      status("Checking your device…", { record: false });
-      await ensureManagement();
+      await reconnectExistingRestart({ reason: "RCP_UPDATE_REQUESTED", panel: "post-install-message" });
     }
     const observed = await rpc("rcp.get_status");
     if (!rcpUpdateVerified(observed, target.version, target.baud)) {
