@@ -14,13 +14,14 @@ const selected = (values = {}) => ({ device: false, advanced_thread: false, wifi
 function fakeUi() {
   const classList = () => ({ values: new Set(), toggle(name, force) { force ? this.values.add(name) : this.values.delete(name); }, contains(name) { return this.values.has(name); } });
   return {
-    datasetConfirmWrap: { classList: classList() }, stagedWrap: { classList: classList() }, retryButton: { classList: classList() },
-    datasetConfirm: { checked: false }, stagedConfirm: { checked: false }, applyButton: { disabled: true }, status: { textContent: "" },
+    confirmWrap: { classList: classList() }, datasetWarning: { classList: classList() }, retryButton: { classList: classList() },
+    confirm: { checked: false }, confirmLabel: { textContent: "" }, planMessage: { textContent: "" },
+    applyButton: { disabled: true }, status: { textContent: "" },
   };
 }
 function makeController(requestReadiness, ui = fakeUi()) {
   const controller = new RestoreDialogController({ requestReadiness, onChange: () => renderRestoreDialogState(controller, ui, state) });
-  let state = { selected: selected(), connected: true, busy: false, datasetConfirmed: false, stagedConfirmed: false };
+  let state = { selected: selected(), connected: true, busy: false, confirmed: false };
   const render = (next = {}) => {
     state = { ...state, ...next };
     return renderRestoreDialogState(controller, ui, state);
@@ -35,11 +36,11 @@ test("unsupported readiness followed by dataset deselection enables non-dataset 
   await h.controller.update({ datasetSelected: true, connected: true });
   assert.equal(h.ui.applyButton.disabled, true);
   assert.equal(h.ui.retryButton.classList.contains("hidden"), true);
-  h.render({ selected: selected({ device: true }) , datasetConfirmed: false });
+  h.render({ selected: selected({ device: true }), confirmed: true });
   const view = await h.controller.update({ datasetSelected: false, connected: true });
   assert.equal(view.kind, "not_required");
   assert.equal(h.ui.applyButton.disabled, false);
-  assert.equal(h.ui.datasetConfirm.checked, false);
+  assert.equal(h.ui.confirm.checked, false);
   assert.match(h.ui.status.textContent, /Review your choices/);
   assert.equal(calls, 1);
 });
@@ -49,6 +50,8 @@ test("device, advanced Thread and Wi-Fi selections submit without any OpenThread
   const h = makeController(async () => { calls++; throw Error("OpenThread absent"); });
   h.render({ selected: selected({ device: true, advanced_thread: true, wifi: true }) });
   await h.controller.update({ datasetSelected: false, connected: true });
+  assert.equal(h.ui.applyButton.disabled, true);
+  h.render({ confirmed: true });
   assert.equal(h.ui.applyButton.disabled, false);
   assert.equal(calls, 0);
 });
@@ -63,21 +66,37 @@ test("reselecting the dataset rechecks readiness and restores acknowledgement ga
   await h.controller.update({ datasetSelected: true, connected: true });
   assert.equal(calls, 1);
   assert.equal(h.ui.applyButton.disabled, true);
-  h.render({ datasetConfirmed: true });
+  h.render({ confirmed: true });
   assert.equal(h.ui.applyButton.disabled, false);
-  assert.equal(h.ui.datasetConfirmWrap.classList.contains("hidden"), false);
+  assert.equal(h.ui.confirmWrap.classList.contains("hidden"), false);
+  assert.equal(h.ui.datasetWarning.classList.contains("hidden"), false);
 });
 
 test("healthy unprovisioned devices offer the guided two-stage path without a commissioned dataset", async () => {
   const h = makeController(async () => provisioning);
   h.render({ selected: selected({ wifi: true, active_thread_dataset: true }) });
   await h.controller.update({ datasetSelected: true, connected: true });
-  assert.equal(h.ui.stagedWrap.classList.contains("hidden"), false);
-  assert.match(h.ui.status.textContent, /waiting for network setup/i);
-  h.render({ datasetConfirmed: true });
-  assert.equal(h.ui.applyButton.disabled, true);
-  h.render({ stagedConfirmed: true });
+  assert.equal(h.ui.confirmWrap.classList.contains("hidden"), false);
+  assert.equal(h.ui.datasetWarning.classList.contains("hidden"), false);
+  assert.equal(h.ui.planMessage.textContent, "Your Dongle-M will restart after restoring its network settings. We'll reconnect automatically and finish restoring your Thread network.");
+  h.render({ confirmed: true });
   assert.equal(h.ui.applyButton.disabled, false);
+});
+
+test("dataset-only restore waits on an already selected backbone, but does not promise setup without one", async () => {
+  for (const network_state of ["ethernet", "wifi"]) {
+    const h = makeController(async () => ({ ...provisioning, network_state }));
+    h.render({ selected: selected({ active_thread_dataset: true }) });
+    await h.controller.update({ datasetSelected: true, connected: true });
+    assert.match(h.ui.planMessage.textContent, new RegExp(`${network_state === "ethernet" ? "Ethernet" : "Wi-Fi"} connection is selected`));
+    h.render({ confirmed: true });
+    assert.equal(h.ui.applyButton.disabled, false);
+  }
+  const noBackbone = makeController(async () => provisioning);
+  noBackbone.render({ selected: selected({ active_thread_dataset: true }) });
+  await noBackbone.controller.update({ datasetSelected: true, connected: true });
+  assert.equal(noBackbone.ui.applyButton.disabled, true);
+  assert.match(noBackbone.ui.planMessage.textContent, /connect Ethernet/i);
 });
 
 test("fault hold and unknown readiness block only the dataset; disconnected state still blocks all work", async () => {
@@ -86,7 +105,7 @@ test("fault hold and unknown readiness block only the dataset; disconnected stat
     { ...ready, rcp_state: "unknown" },
   ]) {
     const h = makeController(async () => response);
-    h.render({ selected: selected({ device: true, active_thread_dataset: true }), datasetConfirmed: true });
+    h.render({ selected: selected({ device: true, active_thread_dataset: true }), confirmed: true });
     await h.controller.update({ datasetSelected: true, connected: true });
     assert.equal(h.ui.applyButton.disabled, true);
     h.render({ selected: selected({ device: true }) });
@@ -110,10 +129,10 @@ test("stale and out-of-order readiness replies cannot overwrite the latest datas
   pending[0](provisioning);
   await first;
   assert.equal(h.controller.state.kind, "ready");
-  assert.equal(h.ui.stagedWrap.classList.contains("hidden"), true);
+  assert.equal(h.ui.confirmWrap.classList.contains("hidden"), false);
 
   const stale = h.controller.update({ datasetSelected: true, connected: true });
-  h.render({ selected: selected({ wifi: true }) });
+  h.render({ selected: selected({ wifi: true }), confirmed: true });
   await h.controller.update({ datasetSelected: false, connected: true });
   pending[2](provisioning);
   await stale;

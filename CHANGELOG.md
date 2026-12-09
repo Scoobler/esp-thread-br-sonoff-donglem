@@ -9,6 +9,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Restore selected device, Wi-Fi and Advanced Thread settings while OpenThread
+  is still waiting for a backbone, then restart and reconnect before restoring
+  a Thread dataset. Keep live OpenThread and dataset operations lock-protected;
+  simplify the guided restore to one contextual acknowledgement.
+
 - Make the Web Flasher warning follow Fresh or Upgrade selection, style the
   Wi-Fi SSID field consistently, and select backup sections from non-sensitive
   firmware availability. Restore now reports confirmed outcomes and can guide

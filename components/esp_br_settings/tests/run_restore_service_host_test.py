@@ -48,10 +48,13 @@ def extract(signature):
     return extract_from(source, signature)
 
 functions = [
-    "static int find_setting(", "static esp_err_t persist_setting(",
+    "static int find_setting(", "static esp_err_t read_persisted_settings(",
+    "static esp_err_t persist_setting_value(", "static esp_err_t persist_setting(",
     "static esp_err_t load_settings(", "static cJSON *value_to_json(",
     "static bool json_to_value(", "static bool update_settings(",
+    "static bool persist_settings_for_restart(",
     "static cJSON *saved_advanced_settings(",
+    "esp_err_t esp_br_settings_management_restore_readiness(",
     "static esp_err_t snapshot_wifi_configuration(",
     "static esp_err_t restore_wifi_snapshot(",
     "static bool backup_section_included(", "static bool backup_section_flags_valid(",
@@ -64,6 +67,7 @@ functions = [
 preamble = r'''#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,6 +76,7 @@ preamble = r'''#include <assert.h>
 typedef int esp_err_t;
 typedef int otError;
 typedef struct otInstance { int ready; } otInstance;
+typedef enum { OT_DEVICE_ROLE_DISABLED, OT_DEVICE_ROLE_DETACHED, OT_DEVICE_ROLE_CHILD, OT_DEVICE_ROLE_ROUTER, OT_DEVICE_ROLE_LEADER } otDeviceRole;
 typedef struct httpd_req httpd_req_t;
 typedef int nvs_handle_t;
 #define ESP_OK 0
@@ -108,10 +113,12 @@ typedef enum { SETTING_BOOL, SETTING_INT, SETTING_ENUM } setting_type_t;
 typedef struct { const char *key, *nvs_key; setting_type_t type; int32_t min,max; const char *const *options; bool requires_restart; } setting_def_t;
 static const setting_def_t s_settings[NUM_SETTINGS] = {{"router_eligible", "router_elig", SETTING_BOOL, 0, 1, NULL, true}};
 static bool s_has_override[NUM_SETTINGS], s_settings_loaded, s_booted;
+static atomic_bool s_settings_ot_ready;
 static int32_t s_override[NUM_SETTINGS], s_default[NUM_SETTINGS];
 static bool s_has_default[NUM_SETTINGS];
 static otError s_apply_error[NUM_SETTINGS];
 static otInstance *s_instance;
+static bool s_lock_available;
 static bool fail_wifi_password_once;
 static const char *fail_readonly_namespace;
 typedef enum { DONGLE_M_NETMODE_AUTO, DONGLE_M_NETMODE_ETHERNET, DONGLE_M_NETMODE_WIFI } dongle_m_netmode_t;
@@ -124,7 +131,7 @@ typedef esp_err_t (*device_snapshot_fn)(cJSON *);
 static device_restore_fn s_device_restore;
 static device_backup_fn s_device_backup;
 static device_snapshot_fn s_device_snapshot;
-static const char *err_name(esp_err_t e) { return e == ESP_OK ? "ESP_OK" : e == ESP_ERR_NVS_NOT_FOUND ? "ESP_ERR_NVS_NOT_FOUND" : e == ESP_ERR_INVALID_ARG ? "ESP_ERR_INVALID_ARG" : "ESP_FAIL"; }
+static const char *err_name(esp_err_t e) { return e == ESP_OK ? "ESP_OK" : e == ESP_ERR_NVS_NOT_FOUND ? "ESP_ERR_NVS_NOT_FOUND" : e == ESP_ERR_INVALID_ARG ? "ESP_ERR_INVALID_ARG" : e == ESP_ERR_INVALID_STATE ? "ESP_ERR_INVALID_STATE" : "ESP_FAIL"; }
 #define esp_err_to_name err_name
 
 #define NS_MAX 8
@@ -145,7 +152,9 @@ static esp_err_t nvs_get_str(nvs_handle_t h,const char *key,char *v,size_t *len)
 static esp_err_t nvs_set_str(nvs_handle_t h,const char *key,const char *v) {int i=alloc_key(handle_namespaces[h],key);if(i<0)return ESP_FAIL;strcpy(nvs[i].value,v);return ESP_OK;}
 static esp_err_t nvs_set_str_generic(const char *ns,const char *key,const char *v) {nvs_handle_t h;esp_err_t e=nvs_open(ns,NVS_READWRITE,&h);return e==ESP_OK?nvs_set_str(h,key,v):e;}
 static otInstance *esp_openthread_get_instance(void) {return s_instance;}
-static bool esp_br_settings_openthread_lock_acquire(otInstance **i) {if(!s_instance)return false;*i=s_instance;return true;}
+static bool esp_br_settings_openthread_lock_acquire(otInstance **i) {if(!s_instance||!s_lock_available){if(i)*i=NULL;return false;}*i=s_instance;return true;}
+static bool otDatasetIsCommissioned(otInstance *i) {(void)i;return false;}
+static otDeviceRole otThreadGetDeviceRole(otInstance *i) {(void)i;return OT_DEVICE_ROLE_DISABLED;}
 static void esp_openthread_lock_acquire(int t) {(void)t;}
 static void esp_openthread_lock_release(void) {}
 static otError apply_setting(otInstance *i,size_t n,bool boot) {(void)i;(void)n;(void)boot;return OT_ERROR_NONE;}
@@ -166,7 +175,8 @@ static esp_err_t restore_wifi_snapshot(bool ssid_configured,const char *ssid,boo
 '''
 
 harness = r'''
-static void run_case(const char *name,const char *json,bool ready,const char *expected) { cJSON *response=NULL; s_instance=ready?(otInstance*)1:NULL; esp_err_t e=esp_br_settings_management_restore_json(json,strlen(json),&response); assert(e==ESP_OK&&response); cJSON *result=cJSON_GetObjectItemCaseSensitive(response,"result"); cJSON *out=cJSON_GetObjectItemCaseSensitive(result,"outcome"); if(!out||strcmp(out->valuestring,expected)){char *p=cJSON_PrintUnformatted(response);fprintf(stderr,"%s: %s\n",name,p);abort();} cJSON_Delete(response); }
+static void run_case_mode(const char *name,const char *json,bool instance_visible,bool lock_available,bool booted,const char *expected) { cJSON *response=NULL; s_instance=instance_visible?(otInstance*)1:NULL; s_lock_available=lock_available; s_booted=booted; atomic_store(&s_settings_ot_ready,booted); esp_err_t e=esp_br_settings_management_restore_json(json,strlen(json),&response); assert(e==ESP_OK&&response); cJSON *result=cJSON_GetObjectItemCaseSensitive(response,"result"); cJSON *out=cJSON_GetObjectItemCaseSensitive(result,"outcome"); if(!out||strcmp(out->valuestring,expected)){char *p=cJSON_PrintUnformatted(response);fprintf(stderr,"%s: %s\n",name,p);abort();} cJSON_Delete(response); }
+static void run_case(const char *name,const char *json,bool ready,const char *expected) {run_case_mode(name,json,ready,ready,ready,expected);}
 static void assert_snapshot_error(const char *json,const char *section) {
  cJSON *response=NULL; s_instance=NULL; assert(esp_br_settings_management_restore_json(json,strlen(json),&response)==ESP_OK);
  const cJSON *result=cJSON_GetObjectItemCaseSensitive(response,"result");
@@ -185,6 +195,20 @@ int main(void) {
  const char *wifi="{\"format\":\"dongle-m-backup\",\"version\":1,\"sections\":{\"wifi\":{\"included\":true,\"ssid\":\"ThreadNet\",\"password\":\"not-a-real-secret\"}}}";
  run_case("device with no prior keys",dev,false,"applied"); memset(nvs,0,sizeof(nvs)); memset(namespaces,0,sizeof(namespaces)); memset(handle_namespaces,0,sizeof(handle_namespaces)); s_settings_loaded=false;
  run_case("advanced settings with missing namespace",adv,false,"applied"); assert(slot(NVS_NAMESPACE,"router_elig")>=0); memset(nvs,0,sizeof(nvs)); memset(namespaces,0,sizeof(namespaces)); memset(handle_namespaces,0,sizeof(handle_namespaces)); s_settings_loaded=false;
+ /* ESP-IDF returns its singleton instance address before esp_openthread_init;
+  * the lock mutexes are absent while Dongle-M waits in SoftAP provisioning. */
+ s_settings_loaded=false;
+ run_case_mode("singleton visible before OpenThread lock initialization",adv,true,false,false,"applied");
+ assert(slot(NVS_NAMESPACE,"router_elig")>=0);
+ cJSON *readiness=cJSON_CreateObject(); assert(esp_br_settings_management_restore_readiness(readiness)==ESP_OK);
+ assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(readiness,"openthread_state")),"not_initialized"));
+ assert(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(readiness,"dataset_write_ready"))); cJSON_Delete(readiness);
+ memset(nvs,0,sizeof(nvs)); memset(namespaces,0,sizeof(namespaces)); memset(handle_namespaces,0,sizeof(handle_namespaces)); s_settings_loaded=false;
+ run_case_mode("OpenThread lock exists before settings application",adv,true,true,false,"applied");
+ assert(slot(NVS_NAMESPACE,"router_elig")>=0);
+ memset(nvs,0,sizeof(nvs)); memset(namespaces,0,sizeof(namespaces)); memset(handle_namespaces,0,sizeof(handle_namespaces)); s_settings_loaded=false;
+ run_case("advanced settings with a genuinely absent OpenThread instance",adv,false,"applied");
+ memset(nvs,0,sizeof(nvs)); memset(namespaces,0,sizeof(namespaces)); memset(handle_namespaces,0,sizeof(handle_namespaces)); s_settings_loaded=false;
  fail_readonly_namespace="br_settings"; assert_snapshot_error(adv,"advanced_thread"); fail_readonly_namespace=NULL; assert(slot(NVS_NAMESPACE,"router_elig")<0);
  const char *device_only="{\"format\":\"dongle-m-backup\",\"version\":1,\"sections\":{\"device\":{\"netmode\":\"wifi\"}}}";
  fail_readonly_namespace="br"; assert_snapshot_error(device_only,"device"); fail_readonly_namespace=NULL; assert(slot("br","net_mode")<0);
@@ -195,9 +219,27 @@ int main(void) {
  fail_wifi_password_once=true; run_case("Stage 1 rollback preserves absent device, advanced and Wi-Fi keys",stage1,false,"failed_rolled_back");
  assert(slot("br","net_mode")<0&&slot("br","hostname")<0&&slot(NVS_NAMESPACE,"router_elig")<0&&slot("wifi_config","ssid")<0&&slot("wifi_config","password")<0);
  memset(nvs,0,sizeof(nvs)); memset(namespaces,0,sizeof(namespaces)); memset(handle_namespaces,0,sizeof(handle_namespaces)); memset(s_has_override,0,sizeof(s_has_override)); s_settings_loaded=false;
- run_case("all non-dataset Stage 1 sections under provisioning SoftAP",stage1,false,"applied"); assert(slot("br","net_mode")>=0&&slot("br","hostname")>=0&&s_has_override[0]&&slot("wifi_config","ssid")>=0);
+ run_case("all non-dataset Stage 1 sections under provisioning SoftAP",stage1,false,"applied"); assert(slot("br","net_mode")>=0&&slot("br","hostname")>=0&&slot(NVS_NAMESPACE,"router_elig")>=0&&slot("wifi_config","ssid")>=0);
  const char *stage2="{\"format\":\"dongle-m-backup\",\"version\":1,\"sections\":{\"active_thread_dataset\":{\"included\":true,\"tlvs\":\"00112233\"}}}";
  run_case("Stage 2 after readiness",stage2,true,"applied");
+ memset(nvs,0,sizeof(nvs)); memset(namespaces,0,sizeof(namespaces)); memset(handle_namespaces,0,sizeof(handle_namespaces)); s_settings_loaded=false;
+ run_case("advanced settings with operational OpenThread",adv,true,"applied"); assert(slot(NVS_NAMESPACE,"router_elig")>=0);
+ readiness=cJSON_CreateObject(); assert(esp_br_settings_management_restore_readiness(readiness)==ESP_OK);
+ assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(readiness,"openthread_state")),"ready")); cJSON_Delete(readiness);
+ memset(nvs,0,sizeof(nvs)); memset(namespaces,0,sizeof(namespaces)); memset(handle_namespaces,0,sizeof(handle_namespaces)); s_settings_loaded=false;
+ s_instance=(otInstance*)1; s_lock_available=false; s_booted=true; atomic_store(&s_settings_ot_ready,true);
+ cJSON *contended=NULL; assert(esp_br_settings_management_restore_json(stage1,strlen(stage1),&contended)==ESP_OK);
+ const cJSON *contended_result=cJSON_GetObjectItemCaseSensitive(contended,"result");
+ const cJSON *contended_out=cJSON_GetObjectItemCaseSensitive(contended_result,"outcome");
+ const cJSON *contended_diag=cJSON_GetObjectItemCaseSensitive(contended_result,"diagnostic");
+ assert(contended_out&&!strcmp(contended_out->valuestring,"rejected_before_mutation"));
+ assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(contended_diag,"phase")),"validation"));
+ assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(contended_diag,"section")),"advanced_thread"));
+ assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(contended_diag,"reason")),"thread_lock_unavailable"));
+ assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(contended_diag,"code")),"ESP_ERR_INVALID_STATE"));
+ assert(slot(NVS_NAMESPACE,"router_elig")<0&&slot("br","net_mode")<0&&slot("wifi_config","ssid")<0); cJSON_Delete(contended);
+ readiness=cJSON_CreateObject(); assert(esp_br_settings_management_restore_readiness(readiness)==ESP_OK);
+ assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(readiness,"openthread_state")),"lock_unavailable")); cJSON_Delete(readiness);
  puts("production restore-service host tests passed (live board callbacks, absent-key rollback, three Stage 1 sections, then Stage 2)"); return 0;
 }
 '''
@@ -225,7 +267,10 @@ esp_err_t test_production_restore_json(const char *json, size_t length, cJSON **
 }
 '''
 if len(sys.argv) == 3 and sys.argv[1] == "--generate-usb-service":
-    Path(sys.argv[2]).write_text(preamble + "\n#define esp_br_settings_management_restore_json test_actual_restore_json\n" + functions_text + "\n" + usb_adapter)
+    usb_functions = [signature for signature in functions
+                     if signature != "esp_err_t esp_br_settings_management_restore_readiness("]
+    usb_functions_text = "\n\n".join(extract(sig) for sig in usb_functions) + "\n\n" + board_text
+    Path(sys.argv[2]).write_text(preamble + "\n#define esp_br_settings_management_restore_json test_actual_restore_json\n" + usb_functions_text + "\n" + usb_adapter)
     raise SystemExit(0)
 # The service's own wrapper reads bounded JSON and calls the extracted live restore_execute.
 # Its final cJSON response is inspected above; all side effects use the NVS model.

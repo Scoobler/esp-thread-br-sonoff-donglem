@@ -17,6 +17,11 @@ test("healthy device without OpenThread readiness requests an explicitly staged 
   assert.equal(planRestore({ active_thread_dataset: true }, {
     rcp_state: "healthy", dataset_write_ready: false, network_state: "provisioning",
   }), "needs_stage_one");
+  for (const network_state of ["ethernet", "wifi"]) {
+    assert.equal(planRestore({ active_thread_dataset: true }, {
+      rcp_state: "healthy", dataset_write_ready: false, network_state,
+    }), "wait");
+  }
 });
 
 test("fault hold and unknown radio state never authorize a staged restore", () => {

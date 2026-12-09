@@ -179,13 +179,10 @@
     <h2 id="restore-title">Restore backup</h2>
     <p id="restore-description" class="hint">Choose the sections to restore. Unselected settings will remain unchanged.</p>
     <div id="restore-sections" class="dialog-content check-list"></div>
-    <div id="restore-dataset-confirm-wrap" class="warning hidden">
-      <p>Restoring the Active Thread dataset can disconnect Thread devices.</p>
-      <label class="section-toggle"><input id="restore-dataset-confirm" type="checkbox"> I understand and want to restore this dataset.</label>
-    </div>
-    <div id="restore-staged-wrap" class="info hidden">
-      <p id="restore-staged-message">Your device needs network configuration before its Thread network can be restored.</p>
-      <label class="section-toggle"><input id="restore-staged-confirm" type="checkbox"> Restore the selected device settings first, restart, reconnect, then restore the Thread network.</label>
+    <div id="restore-confirm-wrap" class="info hidden">
+      <p id="restore-dataset-warning" class="warning hidden">Replacing the Active Thread dataset can disconnect Thread devices.</p>
+      <p id="restore-plan-message"></p>
+      <label class="section-toggle"><input id="restore-confirm" type="checkbox"> <span id="restore-confirm-label">I understand and authorize restoring these selected sections.</span></label>
     </div>
     <p id="restore-dialog-status" class="inline-status" role="alert" aria-live="polite"></p>
     <div class="dialog-actions"><button id="restore-readiness-retry" type="button" class="secondary hidden">Retry readiness check</button><button id="restore-cancel-wait" type="button" class="secondary hidden">Cancel wait</button><button id="restore-cancel" type="button" class="secondary">Cancel</button><button id="restore-apply" type="button" class="danger" disabled>Restore selected sections</button></div>

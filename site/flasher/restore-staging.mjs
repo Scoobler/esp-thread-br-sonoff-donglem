@@ -3,9 +3,9 @@ export function planRestore(selected, readiness) {
   if (readiness?.rcp_state === "fault_hold") return "fault_hold";
   if (readiness?.rcp_state === "healthy" && readiness.dataset_write_ready === true) return "single";
   if (readiness?.rcp_state !== "healthy") return "not_ready";
-  return Object.entries(selected).some(([key, value]) => key !== "active_thread_dataset" && value === true)
-    ? "staged"
-    : "needs_stage_one";
+  const hasStageOne = Object.entries(selected).some(([key, value]) => key !== "active_thread_dataset" && value === true);
+  if (hasStageOne) return "staged";
+  return ["ethernet", "wifi"].includes(readiness.network_state) ? "wait" : "needs_stage_one";
 }
 
 export function selectStageOneSections(selected) {

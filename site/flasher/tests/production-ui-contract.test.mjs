@@ -4,6 +4,7 @@ import test from "node:test";
 
 const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
 const script = await readFile(new URL("../flasher.js", import.meta.url), "utf8");
+const restoreController = await readFile(new URL("../restore-dialog-controller.mjs", import.meta.url), "utf8");
 const installFlow = await readFile(new URL("../installation-flow.mjs", import.meta.url), "utf8");
 const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
 
@@ -55,4 +56,15 @@ test("production backup dialog chooses sections from firmware availability and o
   for (const match of script.matchAll(/\$\(["']([^"']+)["']\)/g)) {
     assert.ok(ids.has(match[1]) || match[1].startsWith("restore-choice-"), `script references missing page element #${match[1]}`);
   }
+});
+
+test("restore uses one contextual acknowledgement and the production single-action flow", () => {
+  assert.match(script, /\["device", "Device settings"\][\s\S]*\["advanced_thread", "Advanced Thread settings"\][\s\S]*\["wifi", "Wi-Fi configuration"\][\s\S]*\["active_thread_dataset", "Active Thread dataset"\]/);
+  assert.match(html, /id="restore-apply"[^>]*>Restore selected sections/);
+  assert.match(html, /id="restore-confirm"[^>]*type="checkbox"/);
+  assert.equal((html.match(/id="restore-confirm"/g) || []).length, 1);
+  assert.doesNotMatch(html, /restore-(?:dataset-confirm|staged-confirm|dataset-confirm-wrap|staged-wrap)/);
+  assert.match(restoreController, /Your Dongle-M will restart after restoring its network settings\. We'll reconnect automatically and finish restoring your Thread network\./);
+  assert.match(script, /device\.restart_after_close/);
+  assert.match(script, /ensureManagement\(\)/);
 });

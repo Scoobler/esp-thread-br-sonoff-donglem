@@ -129,12 +129,13 @@ class BackupContractTests(unittest.TestCase):
         source = SOURCE.read_text()
         dataset_source = (SOURCE.parent / "esp_br_settings_dataset.c").read_text()
         restore_start = source.index('static esp_err_t restore_execute')
-        validation = source.index('update_settings(ins, filtered, true, errors, changes, false)', restore_start)
+        validation = source.index('update_settings(NULL, filtered, true, errors, changes, false)', restore_start)
         device_validation = source.index('s_device_restore(device_changes, warnings, false)', restore_start)
         advanced_apply = source.index('update_settings(ins, filtered, true, errors, changes, true)', restore_start)
         wifi_write = source.index('esp_ot_wifi_config_set_ssid(wifi_ssid)', restore_start)
         dataset_write = source.index('esp_br_settings_apply_dataset_locked(ins, &tlvs, &dataset_result)', restore_start)
         self.assertLess(validation, advanced_apply)
+        self.assertIn('persist_settings_for_restart(filtered, true, errors, changes', source[restore_start:])
         self.assertLess(device_validation, advanced_apply)
         self.assertLess(advanced_apply, wifi_write)
         self.assertLess(wifi_write, dataset_write)
@@ -185,7 +186,7 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn('esp_br_settings_openthread_lock_acquire(&ins)', restore)
         self.assertIn('MANAGEMENT_OT_LOCK_TIMEOUT_MS 1000', dataset_source)
         dataset_preflight = restore.index('if (valid && want_dataset)')
-        first_snapshot = restore.index('old_settings = saved_advanced_settings()')
+        first_snapshot = restore.index('old_settings = saved_advanced_settings(&snapshot_error)')
         self.assertIn('if (!ins || !esp_br_settings_openthread_lock_acquire(&ins))', restore[dataset_preflight:first_snapshot])
         self.assertIn('"outcome", "rejected_before_mutation"', restore[dataset_preflight:first_snapshot])
         self.assertIn('if (valid && want_settings) {', restore)
@@ -233,7 +234,7 @@ class BackupContractTests(unittest.TestCase):
         self.assertIn('if (!want_settings && !want_dataset && !want_wifi && !want_device)', restore)
         self.assertIn('cJSON_AddStringToObject(result, "outcome", "rejected_before_mutation")', restore)
         self.assertIn('cJSON_AddStringToObject(errors, "restore", "validation_failed")', restore)
-        self.assertIn('if (!ok) {\n        bool rollback_ok = dataset_rollback_confirmed;', restore)
+        self.assertIn('if (!ok && !rejected_before_mutation) {\n        bool rollback_ok = dataset_rollback_confirmed;', restore)
         self.assertIn('rollback_failed', restore)
         self.assertIn('"failed_rolled_back" : "partial_or_unknown"', restore)
 
@@ -264,6 +265,8 @@ class BackupContractTests(unittest.TestCase):
         start = source.index('esp_err_t esp_br_settings_management_restore_readiness')
         end = source.index('esp_err_t esp_br_settings_management_set', start)
         readiness = source[start:end]
+        self.assertIn('atomic_load_explicit(&s_settings_ot_ready, memory_order_acquire)', readiness)
+        self.assertIn('!settings_ot_ready ? "not_initialized" : locked ? "ready" : "lock_unavailable"', readiness)
         self.assertIn('cJSON_AddBoolToObject(result, "dataset_write_ready", locked)', readiness)
         self.assertIn('cJSON_AddBoolToObject(result, "dataset_commissioned", commissioned)', readiness)
         self.assertIn('otThreadGetDeviceRole(ins)', readiness)
@@ -274,7 +277,7 @@ class BackupContractTests(unittest.TestCase):
         end = source.index('static esp_err_t restore_post_handler', start)
         restore = source[start:end]
         validation = restore.index('s_device_restore(device_changes, warnings, false)')
-        first_snapshot = restore.index('old_settings = saved_advanced_settings()')
+        first_snapshot = restore.index('old_settings = saved_advanced_settings(&snapshot_error)')
         self.assertLess(validation, first_snapshot)
 
     def test_hostname_backend_rejects_values_over_the_persisted_buffer_limit_before_write(self):

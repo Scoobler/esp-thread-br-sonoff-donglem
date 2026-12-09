@@ -26,16 +26,15 @@ export function classifyReadinessError(error) {
 /** Render the exact restore controls used by the production dialog. */
 export function renderRestoreDialogState(controller, elements, state, { clearStatus = false } = {}) {
   const view = controller.view(state);
-  elements.datasetConfirmWrap.classList.toggle("hidden", !view.datasetConfirmVisible);
-  elements.stagedWrap.classList.toggle("hidden", !view.stagedVisible);
+  elements.confirmWrap.classList.toggle("hidden", !view.confirmVisible);
+  elements.datasetWarning.classList.toggle("hidden", !view.datasetSelected);
   elements.retryButton.classList.toggle("hidden", !view.retryVisible);
-  if (!view.datasetConfirmVisible) {
-    elements.datasetConfirm.checked = false;
-    elements.stagedConfirm.checked = false;
-  }
+  elements.confirmLabel.textContent = view.confirmLabel;
+  elements.planMessage.textContent = view.planMessage;
+  if (!view.confirmVisible) elements.confirm.checked = false;
   elements.applyButton.disabled = view.disabled;
-  if (view.message) elements.status.textContent = view.message;
-  else if (clearStatus || !view.datasetConfirmVisible || controller.state.kind === "not_required") {
+  if (view.statusMessage) elements.status.textContent = view.statusMessage;
+  else if (clearStatus || controller.state.kind === "not_required") {
     elements.status.textContent = "Review your choices. Nothing will change until you select Restore.";
   }
   return view;
@@ -93,32 +92,69 @@ export class RestoreDialogController {
     return this.state;
   }
 
-  view({ selected, connected, busy, datasetConfirmed, stagedConfirmed }) {
+  view({ selected, connected, busy, confirmed }) {
     const hasSelection = Object.values(selected).some(Boolean);
     const datasetSelected = selected.active_thread_dataset === true;
     const hasStageOne = selected.device || selected.advanced_thread || selected.wifi;
     const staged = datasetSelected && this.state.kind === "staged";
-    let message = "";
+    const confirmVisible = datasetSelected || selected.device === true || selected.advanced_thread === true || selected.wifi === true;
+    let planMessage = "";
+    let statusMessage = "";
+    let confirmLabel = "I understand and authorize restoring these selected sections.";
     let retryVisible = false;
     switch (this.state.kind) {
-      case "checking": message = "Checking Thread readiness…"; break;
-      case "staged": message = !hasStageOne
-        ? "Thread is waiting for network setup. Select Device, Advanced Thread or Wi-Fi to restore first, or deselect the dataset."
-        : this.state.response.network_state === "provisioning" || this.state.response.network_state === "none"
-          ? "Your Dongle-M is waiting for network setup. Restore the selected settings first, connect it to Ethernet or Wi-Fi, then restore the Thread network."
-          : "OpenThread is not ready yet. Restore selected settings first, then check readiness again before restoring the Thread network."; break;
-      case "fault_hold": message = "The Thread radio is in recovery mode. No restore has started. Dataset restore is unavailable until the radio issue is resolved; other selected settings can still be restored."; break;
-      case "unsupported": message = "This firmware cannot check Thread readiness. No restore has started. Deselect Active Thread dataset to restore other selected settings, or use firmware with USB restore readiness."; break;
-      case "thread_unavailable": message = "Thread readiness is unavailable. No restore has started. Retry the check or deselect Active Thread dataset to restore other selected settings."; retryVisible = true; break;
-      case "invalid_response": message = "The firmware returned an invalid Thread readiness response. No restore has started. Retry or deselect Active Thread dataset to restore other selected settings."; retryVisible = true; break;
-      case "transport_error": message = "Could not check Thread readiness. No restore has started. Retry, or deselect Active Thread dataset to restore other selected settings."; retryVisible = true; break;
-      case "unknown": message = "Thread readiness could not be confirmed. No restore has started. Retry or deselect Active Thread dataset to restore other selected settings."; retryVisible = true; break;
+      case "checking": statusMessage = datasetSelected ? "Checking Thread readiness…" : ""; break;
+      case "staged":
+        if (!hasStageOne) {
+          planMessage = ["ethernet", "wifi"].includes(this.state.response.network_state)
+            ? `Your ${this.state.response.network_state === "ethernet" ? "Ethernet" : "Wi-Fi"} connection is selected. We'll wait for Thread readiness before restoring the dataset.`
+            : "Select Device, Advanced Thread or Wi-Fi to restore first, or connect Ethernet before restoring the Thread network.";
+        } else if (this.state.response.network_state === "provisioning" || this.state.response.network_state === "none") {
+          planMessage = selected.wifi
+            ? "Your Dongle-M will restart after restoring its network settings. We'll reconnect automatically and finish restoring your Thread network."
+            : "The selected settings cannot establish a backbone. Connect Ethernet or select Wi-Fi configuration before restoring Thread.";
+        } else {
+          planMessage = "Your Dongle-M will restart after restoring its network settings. We'll reconnect automatically and finish restoring your Thread network.";
+        }
+        break;
+      case "fault_hold":
+        if (datasetSelected) planMessage = "The Thread radio is in recovery mode. Dataset restoration is unavailable until the radio issue is resolved; other selected settings can still be restored.";
+        break;
+      case "unsupported":
+        if (datasetSelected) planMessage = "This firmware cannot check Thread readiness. Retry with supported firmware or deselect Active Thread dataset to restore the other selected sections.";
+        break;
+      case "thread_unavailable":
+        if (datasetSelected) { planMessage = "Thread readiness is unavailable. Retry or deselect Active Thread dataset to restore the other selected sections."; retryVisible = true; }
+        break;
+      case "invalid_response":
+        if (datasetSelected) { planMessage = "The firmware returned an invalid readiness response. Retry or deselect Active Thread dataset to restore the other selected sections."; retryVisible = true; }
+        break;
+      case "transport_error":
+        if (datasetSelected) { planMessage = "Thread readiness could not be checked. Retry or deselect Active Thread dataset to restore the other selected sections."; retryVisible = true; }
+        break;
+      case "unknown":
+        if (datasetSelected) { planMessage = "Thread readiness could not be confirmed. Retry or deselect Active Thread dataset to restore the other selected sections."; retryVisible = true; }
+        break;
       case "not_required":
-        if (!hasSelection) message = "Select at least one section to restore.";
+        if (selected.wifi) planMessage = datasetSelected
+          ? "Your Dongle-M will restart after restoring its network settings. We'll reconnect automatically and finish restoring your Thread network."
+          : "Your Dongle-M will restart after restoring its network settings. We'll reconnect automatically.";
+        else if (selected.device) planMessage = datasetSelected
+          ? "Your Dongle-M will restart after restoring its settings. Connect Ethernet or configure Wi-Fi before finishing the Thread restore if needed."
+          : "Your Dongle-M will restart after restoring its device settings. We'll reconnect automatically.";
+        if (!hasSelection) statusMessage = "Select at least one section to restore.";
         break;
     }
-    let readinessAllowsDataset = !datasetSelected || this.state.kind === "ready" || staged && hasStageOne && stagedConfirmed;
-    const disabled = !hasSelection || !connected || busy || (datasetSelected && !datasetConfirmed) || !readinessAllowsDataset;
-    return { disabled, stagedVisible: staged, retryVisible, message, datasetConfirmVisible: datasetSelected };
+    if (datasetSelected) {
+      confirmLabel = staged
+        ? "I understand the Thread dataset will be restored after restart and reconnect."
+        : "I understand this will replace the active Thread dataset.";
+    } else if (confirmVisible) {
+      confirmLabel = "I understand the Dongle-M may restart to apply these settings.";
+    }
+    const waitOnSelectedBackbone = staged && !hasStageOne && ["ethernet", "wifi"].includes(this.state.response.network_state);
+    const readinessAllowsDataset = !datasetSelected || this.state.kind === "ready" || staged && hasStageOne || waitOnSelectedBackbone;
+    const disabled = !hasSelection || !connected || busy || (confirmVisible && !confirmed) || !readinessAllowsDataset;
+    return { disabled, confirmVisible, confirmLabel, datasetSelected, retryVisible, planMessage, statusMessage };
   }
 }

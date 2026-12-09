@@ -13,6 +13,7 @@
 #include <inttypes.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -414,6 +415,8 @@ static int32_t s_default[NUM_SETTINGS];
 static bool s_has_default[NUM_SETTINGS];
 static otError s_apply_error[NUM_SETTINGS];
 static bool s_booted;
+/* Published after apply_boot has acquired the OpenThread lock and captured defaults. */
+static atomic_bool s_settings_ot_ready;
 static bool s_settings_loaded;
 static esp_br_settings_device_backup_fn s_device_backup;
 static esp_br_settings_device_snapshot_fn s_device_snapshot;
@@ -434,24 +437,47 @@ static int find_setting(const char *key)
     return -1;
 }
 
-static esp_err_t persist_setting(size_t index)
+static esp_err_t read_persisted_settings(bool *has_override, int32_t *override)
+{
+    if (!has_override || !override) return ESP_ERR_INVALID_ARG;
+    memset(has_override, 0, sizeof(bool) * NUM_SETTINGS);
+    memset(override, 0, sizeof(int32_t) * NUM_SETTINGS);
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (err != ESP_OK) return err;
+    for (size_t i = 0; i < NUM_SETTINGS; i++) {
+        int32_t value;
+        err = nvs_get_i32(handle, s_settings[i].nvs_key, &value);
+        if (err == ESP_ERR_NVS_NOT_FOUND) continue;
+        if (err != ESP_OK || value < s_settings[i].min || value > s_settings[i].max) {
+            nvs_close(handle);
+            return err != ESP_OK ? err : ESP_ERR_INVALID_STATE;
+        }
+        has_override[i] = true;
+        override[i] = value;
+    }
+    nvs_close(handle);
+    return ESP_OK;
+}
+
+static esp_err_t persist_setting_value(size_t index, bool has_override, int32_t override)
 {
     nvs_handle_t handle;
     ESP_RETURN_ON_ERROR(nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle), TAG, "Failed to open NVS");
-    esp_err_t err;
-    if (s_has_override[index]) {
-        err = nvs_set_i32(handle, s_settings[index].nvs_key, s_override[index]);
-    } else {
-        err = nvs_erase_key(handle, s_settings[index].nvs_key);
-        if (err == ESP_ERR_NVS_NOT_FOUND) {
-            err = ESP_OK;
-        }
-    }
+    esp_err_t err = has_override ? nvs_set_i32(handle, s_settings[index].nvs_key, override)
+                                 : nvs_erase_key(handle, s_settings[index].nvs_key);
+    if (err == ESP_ERR_NVS_NOT_FOUND && !has_override) err = ESP_OK;
     if (err == ESP_OK) {
         err = nvs_commit(handle);
     }
     nvs_close(handle);
     return err;
+}
+
+static esp_err_t persist_setting(size_t index)
+{
+    return persist_setting_value(index, s_has_override[index], s_override[index]);
 }
 
 static esp_err_t load_settings(void)
@@ -545,6 +571,7 @@ void esp_br_settings_apply_boot(void)
         }
     }
     s_booted = true;
+    atomic_store_explicit(&s_settings_ot_ready, true, memory_order_release);
     esp_openthread_lock_release();
 }
 
@@ -785,6 +812,76 @@ static bool update_settings(otInstance *ins, const cJSON *changes, bool replace,
         }
     }
     return operation_ok;
+}
+
+/* Persist validated overrides without touching OpenThread or its lock-protected cache. This path is used before
+ * apply_boot publishes a live stack. The caller restarts before the saved overrides are applied. */
+static bool persist_settings_for_restart(const cJSON *changes, bool replace, cJSON *errors, cJSON *results,
+                                         bool *rollback_confirmed)
+{
+    if (rollback_confirmed) *rollback_confirmed = true;
+    int32_t values[NUM_SETTINGS] = {0};
+    bool present[NUM_SETTINGS] = {false};
+    bool clear[NUM_SETTINGS] = {false};
+    bool old_has[NUM_SETTINGS];
+    int32_t old_values[NUM_SETTINGS];
+    bool target_has[NUM_SETTINGS];
+    int32_t target_values[NUM_SETTINGS];
+    bool written[NUM_SETTINGS] = {false};
+    bool valid = true;
+    const cJSON *item;
+
+    cJSON_ArrayForEach(item, changes) {
+        int index = find_setting(item->string);
+        const char *reason = NULL;
+        if (index < 0) {
+            cJSON_AddStringToObject(errors, item->string, "unknown setting");
+            valid = false;
+        } else if (cJSON_IsNull(item)) {
+            present[index] = true;
+            clear[index] = true;
+        } else if (json_to_value(&s_settings[index], item, &values[index], &reason)) {
+            present[index] = true;
+        } else {
+            cJSON_AddStringToObject(errors, item->string, reason);
+            valid = false;
+        }
+    }
+    if (!valid) return false;
+    esp_err_t error = read_persisted_settings(old_has, old_values);
+    if (error != ESP_OK) {
+        cJSON_AddStringToObject(errors, "settings", esp_err_to_name(error));
+        return false;
+    }
+    memcpy(target_has, old_has, sizeof(target_has));
+    memcpy(target_values, old_values, sizeof(target_values));
+    for (size_t i = 0; i < NUM_SETTINGS; i++) {
+        if (present[i]) {
+            target_has[i] = !clear[i];
+            target_values[i] = clear[i] ? 0 : values[i];
+        } else if (replace) {
+            target_has[i] = false;
+            target_values[i] = 0;
+        }
+    }
+    for (size_t i = 0; i < NUM_SETTINGS; i++) {
+        if (target_has[i] == old_has[i] && (!target_has[i] || target_values[i] == old_values[i])) continue;
+        written[i] = true;
+        error = persist_setting_value(i, target_has[i], target_values[i]);
+        if (error != ESP_OK) {
+            cJSON_AddStringToObject(errors, s_settings[i].key, esp_err_to_name(error));
+            for (size_t rollback = NUM_SETTINGS; rollback-- > 0;) {
+                if (!written[rollback]) continue;
+                if (persist_setting_value(rollback, old_has[rollback], old_values[rollback]) != ESP_OK) {
+                    if (rollback_confirmed) *rollback_confirmed = false;
+                    cJSON_AddStringToObject(errors, s_settings[rollback].key, "rollback_persistence_failed");
+                }
+            }
+            return false;
+        }
+        cJSON_AddStringToObject(results, s_settings[i].key, "restart_required");
+    }
+    return true;
 }
 
 /*-----------------------------------------------------------------------------------------------
@@ -1350,8 +1447,9 @@ esp_err_t esp_br_settings_management_restore_readiness(cJSON *result)
 {
     if (!result) return ESP_ERR_INVALID_ARG;
     otInstance *ins = esp_openthread_get_instance();
-    bool locked = ins && esp_br_settings_openthread_lock_acquire(&ins);
-    const char *state = !ins ? "not_initialized" : locked ? "ready" : "lock_unavailable";
+    bool settings_ot_ready = atomic_load_explicit(&s_settings_ot_ready, memory_order_acquire);
+    bool locked = settings_ot_ready && ins && esp_br_settings_openthread_lock_acquire(&ins);
+    const char *state = !settings_ot_ready ? "not_initialized" : locked ? "ready" : "lock_unavailable";
     bool commissioned = locked && otDatasetIsCommissioned(ins);
     bool ok = cJSON_AddStringToObject(result, "openthread_state", state) &&
               cJSON_AddBoolToObject(result, "dataset_write_ready", locked) &&
@@ -1476,12 +1574,21 @@ esp_err_t esp_br_settings_management_wifi_set(const cJSON *request, cJSON *resul
 }
 
 /* Capture only persistent advanced overrides so a later section failure can be recovered. */
-static cJSON *saved_advanced_settings(void)
+static cJSON *saved_advanced_settings(esp_err_t *error)
 {
+    bool has_override[NUM_SETTINGS];
+    int32_t override[NUM_SETTINGS];
+    if (!error) return NULL;
+    *error = read_persisted_settings(has_override, override);
+    if (*error != ESP_OK) return NULL;
     cJSON *settings = cJSON_CreateObject();
+    if (!settings) {
+        *error = ESP_ERR_NO_MEM;
+        return NULL;
+    }
     for (size_t i = 0; i < NUM_SETTINGS; i++) {
-        if (s_has_override[i]) {
-            cJSON_AddItemToObject(settings, s_settings[i].key, value_to_json(&s_settings[i], s_override[i]));
+        if (has_override[i]) {
+            cJSON_AddItemToObject(settings, s_settings[i].key, value_to_json(&s_settings[i], override[i]));
         }
     }
     return settings;
@@ -2160,6 +2267,7 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
         }
     }
     otInstance *ins = esp_openthread_get_instance();
+    bool settings_ot_ready = atomic_load_explicit(&s_settings_ot_ready, memory_order_acquire);
     /* A non-NULL instance alone does not establish that the OpenThread API
      * lock/task is ready. Check this before any selected section is mutated;
      * otherwise Wi-Fi/device settings could be applied before a dataset
@@ -2176,18 +2284,21 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
         }
     }
     if (valid && want_settings) {
-        bool locked = !ins || esp_br_settings_openthread_lock_acquire(&ins);
-        if (locked) {
-            valid = update_settings(ins, filtered, true, errors, changes, false);
-            if (!valid) { invalid_section = "advanced_thread"; invalid_reason = "advanced_settings_invalid"; }
-            if (ins) esp_openthread_lock_release();
-        } else {
+        bool locked = false;
+        if (settings_ot_ready) locked = esp_br_settings_openthread_lock_acquire(&ins);
+        if (settings_ot_ready && !locked) {
             cJSON_AddStringToObject(errors, "settings", "OpenThread is unavailable");
             valid = false;
             invalid_section = "advanced_thread";
             invalid_reason = "thread_lock_unavailable";
             invalid_code = ESP_ERR_INVALID_STATE;
+        } else {
+            /* Value validation is pure and never calls OpenThread. Before apply_boot, the getter may still
+             * return its singleton address even though the lock has not been initialized. */
+            valid = update_settings(NULL, filtered, true, errors, changes, false);
+            if (!valid) { invalid_section = "advanced_thread"; invalid_reason = "advanced_settings_invalid"; }
         }
+        if (locked) esp_openthread_lock_release();
     }
     if (!valid) {
         cJSON_AddStringToObject(result, "outcome", "rejected_before_mutation");
@@ -2204,29 +2315,21 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
     cJSON *old_settings = NULL;
     cJSON *old_device = NULL;
     if (want_settings) {
-        esp_err_t load_error = load_settings();
-        if (load_error != ESP_OK) {
-            cJSON_AddStringToObject(result, "outcome", "rejected_before_mutation");
-            cJSON_AddStringToObject(errors, "advanced_thread", esp_err_to_name(load_error));
-            restore_set_diagnostic(result, "snapshot", "advanced_thread", "prior_settings_read_failed", load_error);
-            cJSON_AddItemToObject(result, "errors", errors);
-            cJSON_AddItemToObject(result, "warnings", warnings);
-            secure_delete_json(request); cJSON_Delete(filtered); cJSON_Delete(device_changes);
-            cJSON_Delete(changes);
-            return restore_reply(req, response, http_status, "409 Conflict", OT_ERROR_FAILED, result,
-                                 "Restore: settings snapshot unavailable");
-        }
-        bool locked = !ins || esp_br_settings_openthread_lock_acquire(&ins);
-        if (locked) {
-            old_settings = saved_advanced_settings();
-            if (ins) esp_openthread_lock_release();
+        esp_err_t snapshot_error = ESP_OK;
+        bool locked = false;
+        if (settings_ot_ready) locked = esp_br_settings_openthread_lock_acquire(&ins);
+        if (!settings_ot_ready || locked) {
+            old_settings = saved_advanced_settings(&snapshot_error);
+            if (locked) esp_openthread_lock_release();
+        } else {
+            snapshot_error = ESP_ERR_INVALID_STATE;
         }
         if (!old_settings) {
             cJSON_AddStringToObject(result, "outcome", "rejected_before_mutation");
-            cJSON_AddStringToObject(errors, "settings", locked ? "rollback_snapshot_unavailable" : "THREAD_UNAVAILABLE");
+            cJSON_AddStringToObject(errors, "settings", settings_ot_ready && !locked ? "THREAD_UNAVAILABLE" : esp_err_to_name(snapshot_error));
             restore_set_diagnostic(result, "snapshot", "advanced_thread",
-                                   locked ? "snapshot_allocation_failed" : "thread_lock_unavailable",
-                                   locked ? ESP_ERR_NO_MEM : ESP_ERR_INVALID_STATE);
+                                   settings_ot_ready && !locked ? "thread_lock_unavailable" : "prior_settings_read_failed",
+                                   settings_ot_ready && !locked ? ESP_ERR_INVALID_STATE : snapshot_error);
             cJSON_AddItemToObject(result, "errors", errors);
             cJSON_AddItemToObject(result, "warnings", warnings);
             secure_delete_json(request); cJSON_Delete(filtered); cJSON_Delete(device_changes);
@@ -2278,31 +2381,42 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
     const char *dataset_result = "skipped", *wifi_result = "skipped", *device_result = "skipped";
     bool settings_applied = false, device_applied = false, wifi_applied = false;
     bool wifi_mutation_attempted = false, operation_state_uncertain = false;
+    bool rejected_before_mutation = false;
     bool dataset_rollback_confirmed = true;
     if (want_settings) {
-        bool settings_lock_failed = false;
-        bool locked = !ins || esp_br_settings_openthread_lock_acquire(&ins);
-        if (locked) {
+        if (!settings_ot_ready) {
+            bool settings_rollback_confirmed = true;
+            ok = persist_settings_for_restart(filtered, true, errors, changes, &settings_rollback_confirmed);
+            settings_applied = ok;
+            operation_state_uncertain = !settings_rollback_confirmed;
+            if (!ok) {
+                restore_set_diagnostic(result, settings_rollback_confirmed ? "persistence" : "rollback",
+                                       "advanced_thread", settings_rollback_confirmed ? "settings_persist_failed" :
+                                       "settings_persist_and_rollback_failed", ESP_FAIL);
+            }
+        } else if (esp_br_settings_openthread_lock_acquire(&ins)) {
             ok = update_settings(ins, filtered, true, errors, changes, true);
-            if (ins) esp_openthread_lock_release();
+            esp_openthread_lock_release();
+            settings_applied = ok;
+            if (!ok) {
+                operation_state_uncertain = true;
+                bool application_failed = false;
+                const cJSON *setting_result;
+                cJSON_ArrayForEach(setting_result, changes) {
+                    if (cJSON_IsString(setting_result) && strcmp(setting_result->valuestring, "apply_failed") == 0) {
+                        application_failed = true;
+                        break;
+                    }
+                }
+                restore_set_diagnostic(result, application_failed ? "application" : "persistence", "advanced_thread",
+                                       application_failed ? "settings_apply_failed" : "settings_persist_failed", ESP_FAIL);
+            }
         } else {
             cJSON_AddStringToObject(errors, "settings", "OpenThread became unavailable");
-            settings_lock_failed = true;
+            rejected_before_mutation = true;
             ok = false;
-        }
-        settings_applied = ok;
-        if (!ok) {
-            operation_state_uncertain = true;
-            bool application_failed = settings_lock_failed;
-            const cJSON *setting_result;
-            cJSON_ArrayForEach(setting_result, changes) {
-                if (cJSON_IsString(setting_result) && strcmp(setting_result->valuestring, "apply_failed") == 0) {
-                    application_failed = true;
-                    break;
-                }
-            }
-            restore_set_diagnostic(result, application_failed ? "application" : "persistence", "advanced_thread",
-                                   application_failed ? "settings_apply_failed" : "settings_persist_failed", ESP_FAIL);
+            restore_set_diagnostic(result, "validation", "advanced_thread", "thread_lock_unavailable",
+                                   ESP_ERR_INVALID_STATE);
         }
     }
     if (ok && want_device) {
@@ -2347,7 +2461,7 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
             esp_openthread_lock_release();
         }
     }
-    if (!ok) {
+    if (!ok && !rejected_before_mutation) {
         bool rollback_ok = dataset_rollback_confirmed;
         if ((wifi_applied || wifi_mutation_attempted) && restore_wifi_snapshot(old_wifi_configured, old_wifi_ssid, old_wifi_password_configured,
                                                   old_wifi_password) != ESP_OK) {
@@ -2362,9 +2476,16 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
         }
         if (settings_applied) {
             cJSON *rollback_changes = cJSON_CreateObject();
-            bool locked = !ins || esp_br_settings_openthread_lock_acquire(&ins);
-            bool rolled_back = locked && update_settings(ins, old_settings, true, errors, rollback_changes, true);
-            if (locked && ins) esp_openthread_lock_release();
+            bool rolled_back = false;
+            if (!settings_ot_ready) {
+                bool rollback_confirmed = true;
+                rolled_back = persist_settings_for_restart(old_settings, true, errors, rollback_changes,
+                                                            &rollback_confirmed) && rollback_confirmed;
+            } else {
+                bool locked = esp_br_settings_openthread_lock_acquire(&ins);
+                rolled_back = locked && update_settings(ins, old_settings, true, errors, rollback_changes, true);
+                if (locked) esp_openthread_lock_release();
+            }
             if (!rolled_back) {
                 rollback_ok = false;
                 cJSON_AddStringToObject(errors, "settings", "rollback_failed");
@@ -2374,8 +2495,11 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
         }
         cJSON_AddStringToObject(result, "rollback", rollback_ok && !operation_state_uncertain ?
                                 "attempted_succeeded" : "attempted_failed");
-        cJSON_AddStringToObject(result, "outcome", rollback_ok && !operation_state_uncertain ?
-                                "failed_rolled_back" : "partial_or_unknown");
+        cJSON_AddStringToObject(result, "outcome", rejected_before_mutation ? "rejected_before_mutation" :
+                                rollback_ok && !operation_state_uncertain ? "failed_rolled_back" : "partial_or_unknown");
+    } else if (rejected_before_mutation) {
+        cJSON_AddStringToObject(result, "outcome", "rejected_before_mutation");
+        cJSON_AddStringToObject(result, "rollback", "not_needed");
     } else {
         cJSON_AddStringToObject(result, "outcome", "applied");
     }

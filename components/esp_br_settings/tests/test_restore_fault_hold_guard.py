@@ -19,7 +19,7 @@ class RestoreFaultHoldGuardTest(unittest.TestCase):
     def test_selected_dataset_probes_instance_and_lock_before_mutation(self):
         probe = self.function.index("if (valid && want_dataset)")
         unavailable_check = self.function.index("if (!ins || !esp_br_settings_openthread_lock_acquire(&ins))", probe)
-        first_persistent_effect = self.function.index("old_settings = saved_advanced_settings()")
+        first_persistent_effect = self.function.index("old_settings = saved_advanced_settings(&snapshot_error)")
         self.assertLess(probe, unavailable_check)
         self.assertLess(unavailable_check, first_persistent_effect)
         self.assertIn('"dataset", "THREAD_UNAVAILABLE"', self.function[probe:first_persistent_effect])
