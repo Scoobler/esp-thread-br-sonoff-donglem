@@ -13,7 +13,7 @@ import { planRestore, selectStageOneSections, waitForDatasetReadiness } from "./
 import { FlasherUiState, postInstallState } from "./flasher-ui-state.mjs";
 import { RestoreDialogController, classifyReadinessError, classifyReadinessResponse, renderRestoreDialogState } from "./restore-dialog-controller.mjs";
 import { reconnectAfterRestart, restartAndReconnect, settingsResultRequiresRestart, wifiResultRequiresRestart } from "./restart-workflow.mjs";
-import { monitorRcpReadiness, rcpTransactionFingerprint } from "./rcp-readiness.mjs";
+import { formatCachedRcpIdentity, monitorRcpReadiness, rcpTransactionFingerprint } from "./rcp-readiness.mjs";
 import { ensureManagementSession } from "../shared/management-session.mjs";
 import "../br/backup_crypto.js";
 
@@ -1366,8 +1366,7 @@ async function monitorInstalledRadio(target, { requested = false, submitRequest 
           const lastError = Number.isInteger(observed.transaction_last_error) ? observed.transaction_last_error : "unknown";
           const transaction = typeof observed.transaction_id === "string" && /^[0-9a-f]{64}$/i.test(observed.transaction_id)
             ? observed.transaction_id.slice(0, 12) : "unavailable";
-          const identity = observed.available === true
-            ? `${safeDiagnosticToken(observed.version)}@${Number.isSafeInteger(observed.baud) ? observed.baud : "unknown"}` : "unavailable";
+          const identity = formatCachedRcpIdentity(observed);
           log(`Radio manager status: phase=${phase} request=${request} attempts=${attempts} last_error=${lastError} transaction=${transaction} cached_identity=${identity} programming_active=${observed.programming_active === true}`);
         }
       },

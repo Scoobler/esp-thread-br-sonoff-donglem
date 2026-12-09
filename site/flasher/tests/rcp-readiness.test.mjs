@@ -1,12 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyRcpReadiness, monitorRcpReadiness, rcpTransactionFingerprint, RCP_MONITOR_TIMEOUT_MS } from "../rcp-readiness.mjs";
+import { classifyRcpReadiness, formatCachedRcpIdentity, monitorRcpReadiness, rcpTransactionFingerprint, RCP_MONITOR_TIMEOUT_MS } from "../rcp-readiness.mjs";
 
 const id = "a".repeat(64);
 const healthy = { available: true, identity_source: "cached", probe: "not_run", version: "SL-OPENTHREAD/2.4.4.0", baud: 115200 };
 
 test("compatible cached RCP is ready without an update request", () => {
   assert.equal(classifyRcpReadiness(healthy).kind, "ready");
+});
+
+test("cached identity diagnostic preserves the OpenThread version slash", () => {
+  assert.equal(formatCachedRcpIdentity({ ...healthy, version: "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4" }),
+    "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4@115200");
+  assert.equal(formatCachedRcpIdentity({ ...healthy, version: "invalid version" }), "unknown@115200");
+  assert.equal(formatCachedRcpIdentity({ ...healthy, available: false }), "unavailable");
 });
 
 test("automatic recovery remains active after reconnect and completes when the cached identity appears", async () => {
@@ -54,7 +61,7 @@ test("bounded monitoring tolerates unavailable status, reports exhaustion, and e
     timeoutMs: 5, intervalMs: 2, now: () => now, sleep: async (ms) => { now += ms; } });
   assert.equal(pending.kind, "unconfirmed");
   assert.equal(now, 5);
-  assert.equal(RCP_MONITOR_TIMEOUT_MS, 16 * 60 * 60 * 1000);
+  assert.equal(RCP_MONITOR_TIMEOUT_MS, 300 * 1000);
 });
 
 test("status checks never request or replay an update", async () => {

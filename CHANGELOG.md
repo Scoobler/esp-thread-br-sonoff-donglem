@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Shortened Web Flasher RCP monitoring to five minutes while keeping timeout outcomes unconfirmed and settings gated; corrected cached RCP version diagnostics containing `/`.
+
 ### Changed
 
 - Explain legacy USB backup detection timeouts without misidentifying firmware,

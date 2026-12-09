@@ -9,11 +9,18 @@ export function rcpTransactionFingerprint(status) {
 }
 
 export const RCP_MONITOR_INTERVAL_MS = 2000;
-// The embedded updater permits a 60 s bootloader start window, up to ten
-// 1.5 s responses per 128-byte packet (120,264-byte image), plus verification
-// and as many as three persisted manager attempts. Sixteen hours covers that
-// worst-case firmware budget and the browser's bounded reconnect allowance.
-export const RCP_MONITOR_TIMEOUT_MS = 16 * 60 * 60 * 1000;
+// Stop waiting after five minutes while leaving the outcome explicitly
+// unconfirmed; the firmware manager retains responsibility for its own
+// bounded transfer, retry, and recovery policy.
+export const RCP_MONITOR_TIMEOUT_MS = 300 * 1000;
+
+export function formatCachedRcpIdentity(status) {
+  if (status?.available !== true) return "unavailable";
+  const version = typeof status.version === "string" && /^[A-Za-z0-9_./+-]{1,64}$/.test(status.version)
+    ? status.version : "unknown";
+  const baud = Number.isSafeInteger(status.baud) ? status.baud : "unknown";
+  return `${version}@${baud}`;
+}
 
 export function classifyRcpReadiness(status, { requested = false, target = null, transactionId = null, baseline = null } = {}) {
   if (!status || typeof status !== "object" || Array.isArray(status)) return { kind: "unavailable" };
