@@ -72,7 +72,14 @@ test("restore uses one contextual acknowledgement and the production single-acti
 
 test("Device and Wi-Fi saves share confirmed restart, reconnect and verification without leaking result tokens", () => {
   assert.match(html, /id="save-device"[^>]*>Save and restart/);
-  assert.match(html, /id="save-wifi"[^>]*>Save and restart Wi-Fi/);
+  assert.match(html, /id="save-wifi"[^>]*>Save and restart</);
+  assert.doesNotMatch(html, /id="save-wifi"[^>]*>Save and restart Wi-Fi/);
+  assert.match(script, /Checking installed firmware…/);
+  assert.match(script, /Checking backup support…/);
+  assert.match(installFlow, /This timeout does not confirm which firmware is installed\./);
+  assert.match(installFlow, /Back up settings in the onboard WebUI on v2\.4\.0 or later/);
+  assert.match(script, /no update request will be repeated/i);
+  assert.match(script, /scrollIntoView\(\{ behavior: "smooth", block: "center" \}\)/);
   assert.match(script, /settingsResultRequiresRestart\(result\)/);
   assert.match(script, /wifiResultRequiresRestart\(result\)/);
   assert.match(script, /No device settings changed[\s\S]*no restart was needed/);

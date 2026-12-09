@@ -329,6 +329,11 @@ static const char *rcp_phase_name(uint8_t phase)
     return phase < sizeof(names) / sizeof(names[0]) ? names[phase] : "invalid";
 }
 
+bool dongle_m_settings_rcp_update_active(void)
+{
+    return dongle_m_rcp_manager_is_active();
+}
+
 #if !CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
 static esp_err_t console_validate_embedded_bundle(void *context, char sha256[65])
 {
@@ -542,6 +547,11 @@ static int cmd_dongle(int argc, char **argv)
     }
     if (argc == 3 && strcmp(argv[1], "hostname") == 0) {
         return cmd_hostname(argv[2]);
+    }
+    if (dongle_m_settings_rcp_update_active() && argc == 2 &&
+        (strcmp(argv[1], "reboot") == 0 || strcmp(argv[1], "update-rcp") == 0)) {
+        printf("Radio programming or verification is active; restart/update was refused.\n");
+        return 1;
     }
     if (strcmp(argv[1], "wifi") == 0) return cmd_wifi(argc, argv);
     if (strcmp(argv[1], "dataset") == 0) return cmd_dataset(argc, argv);
@@ -763,12 +773,29 @@ bool dongle_m_settings_in_rcp_fault_hold(void) { return s_rcp_fault_hold; }
 
 bool dongle_m_settings_add_rcp_status(cJSON *result)
 {
+    dongle_m_rcp_transaction_t transaction = {0};
+    esp_err_t transaction_error = dongle_m_rcp_manager_nvs_load((void *)&s_rcp_transaction_storage, &transaction);
+    const dongle_m_embedded_rcp_t *bundle = dongle_m_embedded_rcp_get();
     if (!result || !cJSON_AddBoolToObject(result, "available", s_cached_rcp_valid) ||
         !cJSON_AddStringToObject(result, "identity_source", s_cached_rcp_valid ? "cached" : "unavailable") ||
         !cJSON_AddStringToObject(result, "probe", "not_run") ||
-        !cJSON_AddStringToObject(result, "uart_owner", "openthread_or_not_started")) return false;
+        !cJSON_AddStringToObject(result, "uart_owner", "openthread_or_not_started") ||
+        !cJSON_AddBoolToObject(result, "programming_active", dongle_m_settings_rcp_update_active()) ||
+        !cJSON_AddBoolToObject(result, "transaction_available", transaction_error == ESP_OK)) return false;
     if (s_cached_rcp_valid && (!cJSON_AddStringToObject(result, "version", s_cached_rcp.version) ||
                                !cJSON_AddNumberToObject(result, "baud", s_cached_rcp.baud))) return false;
+    if (bundle && (!cJSON_AddStringToObject(result, "target_version", bundle->spinel_version) ||
+                   !cJSON_AddNumberToObject(result, "target_baud", bundle->runtime_baud) ||
+                   !cJSON_AddStringToObject(result, "target_id", bundle->sha256))) return false;
+    if (transaction_error == ESP_OK &&
+        (!cJSON_AddStringToObject(result, "transaction_phase", rcp_phase_name(transaction.phase)) ||
+         !cJSON_AddStringToObject(result, "transaction_request",
+              transaction.request == DONGLE_M_RCP_REQUEST_EXPLICIT ? "explicit" : "automatic") ||
+         !cJSON_AddStringToObject(result, "transaction_id", transaction.bundle_sha256) ||
+         !cJSON_AddNumberToObject(result, "transaction_attempts", transaction.attempts) ||
+         !cJSON_AddNumberToObject(result, "transaction_last_error", transaction.last_error) ||
+         !cJSON_AddNumberToObject(result, "transaction_observed_baud", transaction.observed_baud) ||
+         !cJSON_AddStringToObject(result, "transaction_observed_version", transaction.observed_version))) return false;
     return true;
 }
 

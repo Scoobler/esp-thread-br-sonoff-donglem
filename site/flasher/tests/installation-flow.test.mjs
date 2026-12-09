@@ -1,6 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { discoverManagement, resolveInstallationGate } from "../installation-flow.mjs";
+import { discoverManagement, installBackupGuidance, resolveInstallationGate } from "../installation-flow.mjs";
+
+test("legacy negotiation timeout explains backup options without calling firmware incompatible or offering Retry", () => {
+  const upgrade = installBackupGuidance({ discovery: { state: "unavailable" }, mode: "upgrade", negotiationTimedOut: true });
+  assert.match(upgrade.message, /expected when upgrading from our firmware older than v3\.0\.0/);
+  assert.match(upgrade.message, /onboard WebUI on v2\.4\.0 or later/);
+  assert.match(upgrade.message, /console on earlier versions/);
+  assert.match(upgrade.message, /does not confirm which firmware is installed/);
+  assert.equal(upgrade.retryVisible, false);
+  assert.equal(upgrade.continueLabel, "Continue without backup");
+  assert.equal(upgrade.message.includes("Retry"), false);
+
+  const fresh = installBackupGuidance({ discovery: { state: "unavailable" }, mode: "fresh", negotiationTimedOut: true });
+  assert.match(fresh.message, /Stock Sonoff firmware does not provide USB backup/);
+  assert.match(fresh.message, /does not identify the installed firmware/);
+  assert.equal(fresh.retryVisible, false);
+});
+
+test("Fresh installation from stock firmware explains erase and backup limits", () => {
+  const view = installBackupGuidance({ discovery: { state: "unsupported" }, mode: "fresh" });
+  assert.match(view.message, /stock Sonoff firmware/);
+  assert.match(view.message, /erases ESP32 settings/);
+  assert.equal(view.continueLabel, "Continue without backup");
+});
 
 test("classifies compatible and confirmed unsupported capability responses", async () => {
   assert.equal((await discoverManagement(async () => ({ capabilities: true, backup: true }))).state, "compatible");

@@ -35,8 +35,9 @@ export function rcpUpdateVerified(status, expectedVersion = "2.4.4", expectedBau
     status.version.includes(expectedVersion) && status?.baud === expectedBaud;
 }
 
-export function postInstallState({ imageVerified, resetConfirmed, rcpRequested, rcpVerified }) {
+export function postInstallState({ imageVerified, resetConfirmed, rcpRequested, rcpVerified, radioState = null }) {
   if (!imageVerified || !resetConfirmed) return "restart-unconfirmed";
-  if (rcpRequested && !rcpVerified) return "rcp-unconfirmed";
+  if (radioState === "exhausted") return "rcp-exhausted";
+  if (radioState === "unconfirmed" || rcpRequested && !rcpVerified) return "rcp-unconfirmed";
   return "complete";
 }

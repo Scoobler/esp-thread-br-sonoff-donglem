@@ -36,5 +36,7 @@ test("post-install state never reports success before restart or a requested RCP
   assert.equal(postInstallState({ imageVerified: true, resetConfirmed: false, rcpRequested: false, rcpVerified: false }), "restart-unconfirmed");
   assert.equal(postInstallState({ imageVerified: true, resetConfirmed: true, rcpRequested: true, rcpVerified: false }), "rcp-unconfirmed");
   assert.equal(postInstallState({ imageVerified: true, resetConfirmed: true, rcpRequested: true, rcpVerified: true }), "complete");
+  assert.equal(postInstallState({ imageVerified: true, resetConfirmed: true, rcpRequested: false, rcpVerified: false, radioState: "unconfirmed" }), "rcp-unconfirmed");
+  assert.equal(postInstallState({ imageVerified: true, resetConfirmed: true, rcpRequested: false, rcpVerified: false, radioState: "exhausted" }), "rcp-exhausted");
   assert.equal(postInstallState({ imageVerified: false, resetConfirmed: true, rcpRequested: false, rcpVerified: false }), "restart-unconfirmed");
 });

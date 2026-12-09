@@ -77,6 +77,9 @@ esp_err_t dongle_m_rcp_manager_request_install(const dongle_m_rcp_manager_ops_t 
 esp_err_t dongle_m_rcp_manager_start(const dongle_m_rcp_manager_ops_t *ops,
                                      dongle_m_rcp_observation_t *observation);
 
+/* True only while the current boot is programming or verifying the radio. */
+bool dongle_m_rcp_manager_is_active(void);
+
 #ifdef __cplusplus
 }
 #endif

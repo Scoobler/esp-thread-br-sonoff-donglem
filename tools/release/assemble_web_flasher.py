@@ -133,6 +133,7 @@ def assemble(output, release_dir, version):
         if path.is_file() and any(marker in str(path.relative_to(output)).lower() for marker in PRIVATE_MARKERS):
             raise ValueError(f"private diagnostic or qualification artifact entered deployment: {path.relative_to(output)}")
     required = [output / "flasher" / "flasher.js", output / "flasher" / "vendor" / "esptool-js" / "bundle.js",
+                output / "flasher" / "rcp-readiness.mjs",
                 output / "shared" / "dongle-usb-connection.mjs", br / "backup_crypto.js",
                 output / "crypto" / "noble-ciphers" / "aes.js", output / "firmware.json"]
     for path in required:

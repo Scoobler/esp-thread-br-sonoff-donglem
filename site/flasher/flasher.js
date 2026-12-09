@@ -8,11 +8,12 @@ import {
 import { isDmpkg1, parseDmpkg1, parseLegacyRaw, selectPublishedPackage, sha256 } from "./dmpkg.mjs";
 import { programAfterPreflight } from "./flash-preflight.mjs";
 import { createFlashProgress } from "./flash-progress.mjs";
-import { discoverManagement, readBackupAvailability } from "./installation-flow.mjs";
+import { discoverManagement, installBackupGuidance, readBackupAvailability } from "./installation-flow.mjs";
 import { planRestore, selectStageOneSections, waitForDatasetReadiness } from "./restore-staging.mjs";
-import { FlasherUiState, postInstallState, rcpUpdateVerified } from "./flasher-ui-state.mjs";
+import { FlasherUiState, postInstallState } from "./flasher-ui-state.mjs";
 import { RestoreDialogController, classifyReadinessError, classifyReadinessResponse, renderRestoreDialogState } from "./restore-dialog-controller.mjs";
 import { reconnectAfterRestart, restartAndReconnect, settingsResultRequiresRestart, wifiResultRequiresRestart } from "./restart-workflow.mjs";
+import { monitorRcpReadiness, rcpTransactionFingerprint } from "./rcp-readiness.mjs";
 import { ensureManagementSession } from "../shared/management-session.mjs";
 import "../br/backup_crypto.js";
 
@@ -47,6 +48,8 @@ let restoreDialogController = null;
 let currentDeviceIdentity = null;
 let currentWifiMetadata = null;
 let lastFirmware = null;
+let managementNegotiationTimedOut = false;
+let radioProgrammingActive = false;
 
 const log = (message) => {
   const time = new Date().toLocaleTimeString();
@@ -73,6 +76,7 @@ const rpc = (operation, payload = {}, timeout) => {
 function refresh() {
   const mode = currentMode();
   const busy = isBusy();
+  const radioOutcomeUnconfirmed = lastFirmware?.radioState === "unconfirmed";
   const developerFile = developerMode && $("developer-file").files.length > 0;
   $("developer-details").hidden = !developerMode;
   $("mode-warning").classList.toggle("warning", mode.destructive);
@@ -97,6 +101,8 @@ function refresh() {
     if (control.type === "file") control.disabled = busy || !isConnected() || !hasCapability("restore");
     else control.disabled = busy || !isConnected() || (control.id === "save-device" || control.id === "save-wifi" || control.id === "save-dataset") && !hasCapability("settings_write") ||
       control.id === "open-backup" && !hasCapability("backup") || control.id === "open-restore" && !hasCapability("restore");
+    if (radioProgrammingActive && ["hostname", "netmode", "save-device", "dataset", "save-dataset", "wifi-ssid", "wifi-password", "wifi-clear", "save-wifi", "open-backup", "open-restore", "restore-file"].includes(control.id)) control.disabled = true;
+    if (radioOutcomeUnconfirmed && control.id !== "disconnect-manage") control.disabled = true;
   }
   for (const tab of [$("flash-tab"), $("settings-tab")]) tab.disabled = !ui.canSwitchTabs();
   updateBackupDialog();
@@ -140,12 +146,15 @@ $("developer-file").addEventListener("change", refresh);
 $("confirm").addEventListener("change", refresh);
 
 function addConnectionListeners(manager) {
-  manager.on("attempt-started", () => status("Connecting to your Dongle-M…", { record: false }));
+  manager.on("attempt-started", () => status("Connecting to your device…", { record: false }));
   manager.on("attempt-stage", (detail) => {
-    if (detail.stage === "activation-written") status("Checking your device…", { record: false });
+    if (detail.stage === "activation-written") status("Checking installed firmware…", { record: false });
   });
   manager.on("recovery-wait-started", () => status("Checking your device…", { record: false }));
-  manager.on("attempt-failed", (detail) => log(`Connection retry ${detail.attempt} ended (${detail.code || "unknown"}).`));
+  manager.on("attempt-failed", (detail) => {
+    if (detail.code === "NEGOTIATION_TIMEOUT") managementNegotiationTimedOut = true;
+    log(`Connection retry ${detail.attempt} ended (${detail.code || "unknown"}).`);
+  });
   manager.on("connected", () => {
     log("USB session ready.");
     if ($("restore-dialog").open && !restoreBusy) void refreshRestoreReadiness();
@@ -307,6 +316,13 @@ async function connectForSettings({ duringInstall = false } = {}) {
     managementStatus("Choose your Dongle-M. Connecting…");
     status("Connecting to your Dongle-M…", { record: false });
     await ensureManagement();
+    if (hasCapability("rcp_status")) {
+      try {
+        const radio = await rpc("rcp.get_status", {}, 5000);
+        radioProgrammingActive = radio?.programming_active === true;
+        if (radioProgrammingActive) managementStatus("MG24 radio programming is active. Read-only management is available; changes and restarts are paused.");
+      } catch { /* Keep the last confirmed active state until a successful status read clears it. */ }
+    }
     await loadSettings();
     return true;
   } catch (error) {
@@ -1128,6 +1144,8 @@ $("restore-apply").addEventListener("click", async () => {
     $("backup-status").textContent = message;
     status(message);
     closeRestoreDialog({ force: true });
+    selectTab("settings", { internal: true });
+    requestAnimationFrame(() => $("backup-status").scrollIntoView({ behavior: "smooth", block: "center" }));
   } catch (error) {
     const outcome = error?.result?.restore?.result?.outcome || error?.result?.outcome;
     const serviceResult = error?.result?.restore?.result || error?.result;
@@ -1187,21 +1205,14 @@ $("restore-apply").addEventListener("click", async () => {
 });
 
 function showInstallDecision(discovery) {
-  const unavailable = discovery.state === "unavailable";
-  const version = currentDeviceIdentity?.firmware_version || "";
-  const v24 = /(?:^|\b)v?2\.4\.[0-9]+(?:\b|$)/i.test(version);
-  const olderThanV24 = /(?:^|\b)v?(?:1\.|2\.[0-3]\.)[0-9]+/i.test(version);
-  const backupGuidance = v24
-    ? "For v2.4.x, use the onboard network WebUI to make a settings backup before installing."
-    : olderThanV24
-      ? "Earlier firmware uses the documented manual Thread dataset backup method. Stock Sonoff firmware remains eligible for Fresh installation."
-      : "Use the onboard network WebUI backup when available. Stock Sonoff firmware remains eligible for Fresh installation.";
-  $("install-title").textContent = unavailable ? "Could not check settings" : "USB backup unavailable";
-  $("install-message").textContent = unavailable
-    ? "We could not check this device’s settings. This does not mean its firmware is unsupported. Retry, continue without a backup, or cancel."
-    : `USB settings backup is not supported by this firmware. ${backupGuidance}`;
-  $("install-retry").hidden = !unavailable;
-  $("install-continue").textContent = unavailable ? "Continue without backup" : "Continue installation";
+  const guidance = installBackupGuidance({
+    discovery, mode: currentModeValue(), firmwareVersion: currentDeviceIdentity?.firmware_version || "",
+    negotiationTimedOut: discovery.legacyTimeout === true,
+  });
+  $("install-title").textContent = guidance.title;
+  $("install-message").textContent = guidance.message;
+  $("install-retry").hidden = !guidance.retryVisible;
+  $("install-continue").textContent = guidance.continueLabel;
   $("install-dialog-status").textContent = "";
   return new Promise((resolve) => {
     installResolver = resolve;
@@ -1223,11 +1234,14 @@ $("install-dialog").addEventListener("close", () => { $("install-retry").hidden 
 
 async function getInstallChoice() {
   while (true) {
+    managementNegotiationTimedOut = false;
     const result = await discoverManagement(async () => {
-      status("Checking your device…", { record: false });
+      status("Connecting to your device…", { record: false });
       await ensureManagement();
+      status("Checking backup support…", { record: false });
       return currentCapabilities;
     });
+    if (result.state === "unavailable" && managementNegotiationTimedOut) result.legacyTimeout = true;
     if (result.cancelled) return { action: "cancel" };
     if (result.state === "compatible" && result.backupAvailable) {
       const choice = await openBackupDialog("install");
@@ -1306,24 +1320,68 @@ function setProgress(value) {
   $("progress-value").textContent = `${percent}%`;
 }
 
-async function verifyRequestedRcp(target, { submitRequest = false } = {}) {
+async function monitorInstalledRadio(target, { requested = false, submitRequest = false, transactionId: knownTransactionId = null, baseline: knownBaseline = null } = {}) {
+  let transactionId = knownTransactionId;
+  let baseline = knownBaseline;
+  let requestAcknowledged = false;
   try {
-    status(submitRequest ? "Connecting to send the MG24 update request…" : "Checking the MG24 update…", { record: false });
-    await ensureManagement();
     if (submitRequest) {
-      if (!hasCapability("rcp_update")) throw new Error("The installed firmware cannot accept the MG24 update request.");
+      status("Connecting to request the MG24 radio update…", { record: false });
+      await ensureManagement();
+      if (!hasCapability("rcp_update")) throw Object.assign(new Error("The installed firmware cannot accept the radio update request."), { code: "UNSUPPORTED_OPERATION" });
+      const before = await rpc("rcp.get_status", {}, 5000);
+      baseline = rcpTransactionFingerprint(before);
+      if (/^[0-9a-f]{64}$/i.test(before?.target_id || "")) transactionId = before.target_id.toLowerCase();
       const result = await rpc("rcp.request_update", {}, 5000);
-      if (result?.restart_after_close !== true) throw new Error("The update request was not confirmed by the device.");
+      const confirmedTransactionId = result?.transaction_id;
+      if (result?.restart_after_close !== true || !/^[0-9a-f]{64}$/i.test(confirmedTransactionId || "")) {
+        throw Object.assign(new Error("The update request was not confirmed by the device."), { code: "UPDATE_REQUEST_UNCONFIRMED" });
+      }
+      if (transactionId && transactionId !== confirmedTransactionId.toLowerCase() ||
+          target?.transactionId && target.transactionId.toLowerCase() !== confirmedTransactionId.toLowerCase()) {
+        throw Object.assign(new Error("The device recorded a different embedded radio image."), { code: "UPDATE_ID_MISMATCH" });
+      }
+      transactionId = confirmedTransactionId.toLowerCase();
+      requestAcknowledged = true;
       await reconnectExistingRestart({ reason: "RCP_UPDATE_REQUESTED", panel: "post-install-message" });
     }
-    const observed = await rpc("rcp.get_status");
-    if (!rcpUpdateVerified(observed, target.version, target.baud)) {
-      throw new Error("The MG24 version has not been confirmed yet.");
-    }
-    return { verified: true, observed };
+    const outcome = await monitorRcpReadiness({
+      requested, target, transactionId: transactionId || target?.transactionId || null,
+      baseline: requestAcknowledged ? null : baseline,
+      readStatus: async () => {
+        await ensureManagement();
+        const observed = await rpc("rcp.get_status", {}, 5000);
+        radioProgrammingActive = observed?.programming_active === true;
+        refresh();
+        return observed;
+      },
+      onState: (state) => {
+        if (state.kind === "active") status("The MG24 radio is being updated or verified. Keep power and USB connected…", { record: false });
+        else if (state.kind === "waiting") status("Checking MG24 radio readiness…", { record: false });
+        const observed = state.status;
+        if (observed) {
+          const phase = safeDiagnosticToken(observed.transaction_phase || "none");
+          const request = safeDiagnosticToken(observed.transaction_request || "none");
+          const attempts = Number.isInteger(observed.transaction_attempts) ? observed.transaction_attempts : "unknown";
+          const lastError = Number.isInteger(observed.transaction_last_error) ? observed.transaction_last_error : "unknown";
+          const transaction = typeof observed.transaction_id === "string" && /^[0-9a-f]{64}$/i.test(observed.transaction_id)
+            ? observed.transaction_id.slice(0, 12) : "unavailable";
+          const identity = observed.available === true
+            ? `${safeDiagnosticToken(observed.version)}@${Number.isSafeInteger(observed.baud) ? observed.baud : "unknown"}` : "unavailable";
+          log(`Radio manager status: phase=${phase} request=${request} attempts=${attempts} last_error=${lastError} transaction=${transaction} cached_identity=${identity} programming_active=${observed.programming_active === true}`);
+        }
+      },
+      onError: (code) => {
+        status("Waiting to reconnect and check MG24 radio status. Keep power and USB connected…", { record: false });
+        log(`Radio status check deferred (${safeDiagnosticToken(code)}).`);
+      },
+    });
+    if (outcome.kind === "ready") return { state: "ready", verified: true, observed: outcome.status, transactionId, baseline, requestAcknowledged };
+    if (outcome.kind === "exhausted") return { state: "exhausted", verified: false, observed: outcome.status, transactionId, baseline, requestAcknowledged };
+    return { state: "unconfirmed", verified: false, transactionId, baseline, requestAcknowledged };
   } catch (error) {
-    log(`MG24 update outcome not confirmed (${error?.code || error?.name || "connection or status error"}).`);
-    return { verified: false, error };
+    log(`Radio outcome not confirmed (${safeDiagnosticToken(error?.code || error?.name || "connection_error")}).`);
+    return { state: "unconfirmed", verified: false, error, transactionId, baseline, requestAcknowledged };
   }
 }
 
@@ -1340,19 +1398,24 @@ async function prepareSettingsAfterInstall({ verified, rcpRequested, backupCreat
   const outcome = postInstallState({
     imageVerified: true,
     resetConfirmed: verified,
-    rcpRequested,
+    rcpRequested: true,
     rcpVerified: Boolean(lastFirmware?.rcpVerified),
+    radioState: lastFirmware?.radioState,
   });
-  $("post-reconnect").hidden = connected && outcome !== "rcp-unconfirmed" && outcome !== "restart-unconfirmed";
+  $("post-reconnect").hidden = connected && outcome !== "rcp-unconfirmed" && outcome !== "rcp-exhausted" && outcome !== "restart-unconfirmed";
 
   if (!verified) {
     $("post-install-title").textContent = "Installation needs checking";
     $("post-install-message").textContent = "The firmware was written, but the restart was not confirmed. Keep the Dongle-M powered and use Connect in Settings to check it.";
     status("Firmware write was verified, but restart is not confirmed.");
-  } else if (rcpRequested && !lastFirmware?.rcpVerified) {
-    $("post-install-title").textContent = "MG24 update not yet confirmed";
-    $("post-install-message").textContent = "The ESP32 firmware is installed, but the requested MG24 update has not been verified. Keep the Dongle-M powered and reconnect to check its radio before treating the update as complete.";
-    status("ESP32 firmware installed. The requested MG24 update is not yet confirmed.");
+  } else if (lastFirmware?.radioState === "exhausted") {
+    $("post-install-title").textContent = "Radio recovery needs attention";
+    $("post-install-message").textContent = "The firmware's bounded MG24 recovery attempts were exhausted. The radio was not confirmed ready. Keep the Dongle-M powered; Settings remains available for safe fault-hold management.";
+    status("Firmware installed. MG24 recovery attempts were exhausted.");
+  } else if (!lastFirmware?.rcpVerified) {
+    $("post-install-title").textContent = "Radio status not confirmed";
+    $("post-install-message").textContent = "The ESP32 firmware is installed, but MG24 readiness remains unconfirmed. Keep power and USB connected. Check radio status again to read the cached result; no update request will be repeated.";
+    status("Firmware installed. MG24 readiness remains unconfirmed.");
   } else {
     $("post-install-title").textContent = "Installation complete";
     $("post-install-message").textContent = backupCreated
@@ -1363,8 +1426,8 @@ async function prepareSettingsAfterInstall({ verified, rcpRequested, backupCreat
   if (!connected) {
     $("post-reconnect").hidden = false;
   }
-  $("post-reconnect").textContent = outcome === "rcp-unconfirmed"
-    ? connected ? "Check MG24 update" : "Reconnect to check MG24 update"
+  $("post-reconnect").textContent = outcome === "rcp-unconfirmed" || outcome === "rcp-exhausted"
+    ? connected ? "Check radio status" : "Reconnect to check radio status"
     : "Connect to your Dongle-M";
 }
 
@@ -1373,7 +1436,7 @@ async function flash() {
   refresh();
   setProgress(0);
   $("cancel-operation").classList.remove("hidden");
-  status("Connecting to your Dongle-M…", { record: false });
+  status("Connecting to your device…", { record: false });
   let loaderTransport = null;
   let firmware = null;
   let chosen = null;
@@ -1402,7 +1465,7 @@ async function flash() {
     loaderTransport = transport;
     const terminal = { clean() {}, writeLine(text) { log(text); }, write(text) { if (String(text).trim()) log(text); } };
     const loader = new ESPLoader({ transport, baudrate: 115200, terminal, debugLogging: false });
-    status("Connecting to your Dongle-M…", { record: false });
+    status("Connecting to your device…", { record: false });
     const chip = await loader.main();
     const chipMatch = String(chip).match(/\bESP32(?:[-_]?([SCHP]\d+))?\b/i);
     if (!chipMatch || chipMatch[1]) throw new Error("This is not a supported Dongle-M ESP32. No firmware was written.");
@@ -1444,14 +1507,19 @@ async function flash() {
       const legacyPackage = Boolean(firmware?.manifest?.rcp);
       const rcpRequested = Boolean(chosen?.forceRcp);
       const rcpTarget = legacyPackage
-        ? { version: firmware.manifest.rcp.firmware_version, baud: firmware.manifest.rcp.expected_uart_baud }
-        : { version: "2.4.4", baud: 115200 };
-      lastFirmware = { mode: chosen?.mode, rcpRequested, rcpTarget, rcpVerified: false, backupCreated };
-      if (rcpRequested && resetConfirmed) {
-        const outcome = await verifyRequestedRcp(rcpTarget, { submitRequest: !legacyPackage });
+        ? { version: firmware.manifest.rcp.firmware_version, baud: firmware.manifest.rcp.expected_uart_baud,
+            transactionId: firmware.manifest.rcp.storage_image_sha256 }
+        : { version: "2.4.4", baud: 115200, transactionId: null };
+      lastFirmware = { mode: chosen?.mode, rcpRequested, rcpTarget, rcpVerified: false, radioState: "unconfirmed", backupCreated };
+      if (resetConfirmed) {
+        const outcome = await monitorInstalledRadio(rcpTarget, { requested: rcpRequested, submitRequest: rcpRequested });
+        lastFirmware.radioState = outcome.state;
         lastFirmware.rcpVerified = outcome.verified;
+        lastFirmware.transactionId = outcome.transactionId;
+        lastFirmware.transactionBaseline = outcome.baseline;
+        lastFirmware.requestAcknowledged = outcome.requestAcknowledged;
       }
-      await prepareSettingsAfterInstall({ verified: resetConfirmed, rcpRequested, backupCreated, resetConfirmed, connectionAttempted: rcpRequested });
+      await prepareSettingsAfterInstall({ verified: resetConfirmed, rcpRequested, backupCreated, resetConfirmed, connectionAttempted: false });
     } else if (resetConfirmed) {
       status("Installation finished.");
     }
@@ -1473,18 +1541,31 @@ $("post-reconnect").addEventListener("click", async () => {
     status("Connecting to your Dongle-M…", { record: false });
     const connected = await connectForSettings({ duringInstall: true });
     if (!connected) return;
-    $("post-reconnect").hidden = true;
-    if (lastFirmware?.rcpRequested && !lastFirmware.rcpVerified) {
-      const result = await verifyRequestedRcp(lastFirmware.rcpTarget);
+    if (lastFirmware && lastFirmware.radioState !== "ready") {
+      const result = await monitorInstalledRadio(lastFirmware.rcpTarget, {
+        requested: lastFirmware.rcpRequested, submitRequest: false,
+        transactionId: lastFirmware.transactionId,
+        baseline: lastFirmware.requestAcknowledged ? null : lastFirmware.transactionBaseline,
+      });
+      lastFirmware.radioState = result.state;
+      lastFirmware.transactionId = result.transactionId || lastFirmware.transactionId;
+      lastFirmware.transactionBaseline = result.baseline || lastFirmware.transactionBaseline;
+      lastFirmware.requestAcknowledged = result.requestAcknowledged || lastFirmware.requestAcknowledged;
       if (result.verified) {
         lastFirmware.rcpVerified = true;
         $("post-install-title").textContent = "Installation complete";
-        $("post-install-message").textContent = "The MG24 update is verified. You can now configure your Dongle-M.";
-        status("Installation complete. The MG24 update was verified.");
+        $("post-install-message").textContent = lastFirmware.rcpRequested
+          ? "The requested MG24 update is verified. You can now configure your Dongle-M."
+          : "The MG24 radio is ready. You can now configure your Dongle-M.";
+        status("Installation complete. The MG24 radio is ready.");
+      } else if (result.state === "exhausted") {
+        $("post-install-title").textContent = "Radio recovery needs attention";
+        $("post-install-message").textContent = "The firmware's bounded MG24 recovery attempts were exhausted. Keep the Dongle-M powered; Settings remains available for safe fault-hold management.";
       } else {
-        $("post-install-message").textContent = "The MG24 update is still not confirmed. No update request was repeated. Check the device status before trying anything else.";
-        status("The MG24 update outcome remains unconfirmed.");
+        $("post-install-message").textContent = "MG24 readiness is still unconfirmed. No update request was repeated. Check radio status again later.";
+        status("The radio outcome remains unconfirmed.");
       }
+      $("post-reconnect").hidden = lastFirmware.radioState === "ready";
     }
   } finally {
     ui.endOperation("settings");

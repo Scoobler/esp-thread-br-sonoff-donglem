@@ -9,6 +9,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Explain legacy USB backup detection timeouts without misidentifying firmware,
+  wait for correlated MG24 update completion before reporting installation
+  complete, and block disruptive management writes/restarts while radio
+  programming or verification is active. Rename the Wi-Fi action to “Save and
+  restart” and bring successful restore feedback into view.
+
 - Add explicit Save and restart actions for Device and Wi-Fi settings. Restart
   only when a successful result requires it, then reconnect to the same
   Dongle-M, refresh the settings and verify their readback. Restore now applies

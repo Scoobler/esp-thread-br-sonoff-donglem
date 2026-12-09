@@ -66,6 +66,7 @@ static esp_err_t probe(void *context, dongle_m_rcp_observation_t *observation)
 static esp_err_t install(void *context)
 {
     fake_t *fake = context;
+    assert(dongle_m_rcp_manager_is_active());
     fake->installs++;
     return fake->install_error;
 }
@@ -138,6 +139,7 @@ static void test_auto_recovery_and_no_repeat_after_completion(void)
     init_ops(&fake, &manager);
     assert(dongle_m_rcp_manager_start(&manager, &observation) == ESP_OK);
     assert(fake.installs == 1 && fake.record.attempts == 1);
+    assert(!dongle_m_rcp_manager_is_active());
     assert(dongle_m_rcp_manager_start(&manager, &observation) == ESP_OK);
     assert(fake.installs == 1);
 }
@@ -150,6 +152,7 @@ static void test_attempt_is_persisted_before_install(void)
     init_ops(&fake, &manager);
     assert(dongle_m_rcp_manager_start(&manager, &observation) == ESP_ERR_TIMEOUT);
     assert(fake.installs == 1 && fake.record.attempts == 1);
+    assert(!dongle_m_rcp_manager_is_active());
     assert(fake.record.phase == DONGLE_M_RCP_TRANSACTION_VERIFY_PENDING);
 }
 

@@ -20,6 +20,7 @@
 #include "sdkconfig.h"
 
 #include "dongle_m_rcp_manager.h"
+#include "dongle_m_embedded_rcp.h"
 #include "dongle_m_settings.h"
 #include "dongle_usb_codec.h"
 #if CONFIG_ESP_BR_SETTINGS
@@ -423,6 +424,15 @@ static esp_err_t handle_request(const cJSON *root, const char *session_id, uint3
     const cJSON *operation = cJSON_GetObjectItemCaseSensitive(root, "operation");
     const cJSON *payload = cJSON_GetObjectItemCaseSensitive(root, "payload");
     if (!cJSON_IsString(operation)) return send_error(id, session_id, "INVALID_ARGUMENT", false);
+    if (dongle_m_settings_rcp_update_active() &&
+        (strcmp(operation->valuestring, "device.restart_after_close") == 0 ||
+         strcmp(operation->valuestring, "rcp.request_update") == 0 ||
+         strcmp(operation->valuestring, "settings.set") == 0 ||
+         strcmp(operation->valuestring, "wifi.set") == 0 ||
+         strcmp(operation->valuestring, "dataset.set") == 0 ||
+         strcmp(operation->valuestring, "restore.commit") == 0)) {
+        return send_error(id, session_id, "RCP_UPDATE_ACTIVE", false);
+    }
     if (transfer_expired()) return send_error(id, session_id, "TRANSFER_EXPIRED", false);
     cJSON *result = cJSON_CreateObject();
     if (!result) return ESP_ERR_NO_MEM;
@@ -448,6 +458,8 @@ static esp_err_t handle_request(const cJSON *root, const char *session_id, uint3
     else if (strcmp(operation->valuestring, "settings.get") == 0) ok = dongle_m_settings_add_usb_readonly(result);
     else if (strcmp(operation->valuestring, "rcp.request_update") == 0) {
         ok = dongle_m_settings_request_rcp_update() == ESP_OK;
+        const dongle_m_embedded_rcp_t *bundle = dongle_m_embedded_rcp_get();
+        if (ok && bundle && bundle->sha256) ok = cJSON_AddStringToObject(result, "transaction_id", bundle->sha256) != NULL;
         if (ok) ok = cJSON_AddBoolToObject(result, "restart_after_close", true) != NULL;
         if (ok) s_restart_after_session = true;
     }

@@ -3,6 +3,14 @@
 #include "dongle_m_rcp_manager.h"
 
 #include <string.h>
+#include <stdatomic.h>
+
+static atomic_bool s_programming_active;
+
+bool dongle_m_rcp_manager_is_active(void)
+{
+    return atomic_load_explicit(&s_programming_active, memory_order_acquire);
+}
 
 #if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
 static esp_err_t checkpoint(const dongle_m_rcp_manager_ops_t *ops,
@@ -138,25 +146,35 @@ esp_err_t dongle_m_rcp_manager_start(const dongle_m_rcp_manager_ops_t *ops,
     error = checkpoint(ops, &transaction, DONGLE_M_RCP_TRANSACTION_ATTEMPTED);
     if (error != ESP_OK) return error;
 #endif
+    atomic_store_explicit(&s_programming_active, true, memory_order_release);
     error = ops->install(ops->context);
     if (error != ESP_OK) {
         (void)persist(ops, &transaction, DONGLE_M_RCP_TRANSACTION_VERIFY_PENDING, error);
+        atomic_store_explicit(&s_programming_active, false, memory_order_release);
         return error;
     }
     error = persist(ops, &transaction, DONGLE_M_RCP_TRANSACTION_TRANSFER_COMPLETE, ESP_OK);
-    if (error != ESP_OK) return error;
+    if (error != ESP_OK) {
+        atomic_store_explicit(&s_programming_active, false, memory_order_release);
+        return error;
+    }
 #if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
     error = checkpoint(ops, &transaction, DONGLE_M_RCP_TRANSACTION_TRANSFER_COMPLETE);
-    if (error != ESP_OK) return error;
+    if (error != ESP_OK) {
+        atomic_store_explicit(&s_programming_active, false, memory_order_release);
+        return error;
+    }
 #endif
     memset(observation, 0, sizeof(*observation));
     error = ops->probe(ops->context, observation);
     observation->operational = error == ESP_OK;
     if (error != ESP_OK) {
         (void)persist(ops, &transaction, DONGLE_M_RCP_TRANSACTION_VERIFY_PENDING, error);
+        atomic_store_explicit(&s_programming_active, false, memory_order_release);
         return error;
     }
     record_observation(&transaction, observation);
     error = persist(ops, &transaction, DONGLE_M_RCP_TRANSACTION_COMPLETE, ESP_OK);
+    atomic_store_explicit(&s_programming_active, false, memory_order_release);
     return error;
 }

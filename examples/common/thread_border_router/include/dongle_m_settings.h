@@ -32,6 +32,7 @@ void dongle_m_settings_cache_rcp(const dongle_m_rcp_observation_t *observation);
 void dongle_m_settings_note_rcp_fault_hold(void);
 bool dongle_m_settings_in_rcp_fault_hold(void);
 bool dongle_m_settings_add_rcp_status(cJSON *result);
+bool dongle_m_settings_rcp_update_active(void);
 
 /* Persist the existing controlled-startup explicit RCP update request. */
 esp_err_t dongle_m_settings_request_rcp_update(void);

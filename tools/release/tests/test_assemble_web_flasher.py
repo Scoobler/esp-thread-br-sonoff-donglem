@@ -54,6 +54,7 @@ class WebFlasherAssemblyTests(unittest.TestCase):
         self.assertTrue((self.output / "shared/dongle-usb-connection.mjs").is_file())
         self.assertTrue((self.output / "flasher/backup-workflow.mjs").is_file())
         self.assertTrue((self.output / "flasher/flasher-ui-state.mjs").is_file())
+        self.assertTrue((self.output / "flasher/rcp-readiness.mjs").is_file())
         self.assertTrue((self.output / "br/backup_crypto.js").is_file())
         self.assertTrue((self.output / "crypto/noble-ciphers/LICENSE").is_file())
         self.assertFalse((self.output / "flasher/tests").exists())
