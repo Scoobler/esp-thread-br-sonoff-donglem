@@ -53,45 +53,75 @@ function passwordBytes(password) {
 }
 
 export async function encryptCredentials(credentials, password) {
-  const plaintext = new TextEncoder().encode(JSON.stringify(credentials));
-  if (plaintext.length > 1024 * 1024) throw new Error('Sensitive backup is too large');
-  const salt = secureRandom(SALT_BYTES);
-  const nonce = secureRandom(NONCE_BYTES);
-  const key = await pbkdf2Async(sha256, passwordBytes(password), salt, {
-    c: ITERATIONS, dkLen: KEY_BYTES, asyncTick: 10
-  });
-  const sealed = gcm(key, nonce, AAD).encrypt(plaintext);
-  const ciphertext = sealed.slice(0, sealed.length - TAG_BYTES);
-  const tag = sealed.slice(sealed.length - TAG_BYTES);
-  key.fill(0);
-  return {
-    algorithm: 'AES-256-GCM', kdf: 'PBKDF2-HMAC-SHA256', iterations: ITERATIONS,
-    salt: bytesToBase64(salt), nonce: bytesToBase64(nonce),
-    ciphertext: bytesToBase64(ciphertext), tag: bytesToBase64(tag)
-  };
+  let plaintext;
+  let passwordBuffer;
+  let key;
+  let sealed;
+  let ciphertext;
+  let tag;
+  try {
+    plaintext = new TextEncoder().encode(JSON.stringify(credentials));
+    if (plaintext.length > 1024 * 1024) throw new Error('Sensitive backup is too large');
+    const salt = secureRandom(SALT_BYTES);
+    const nonce = secureRandom(NONCE_BYTES);
+    passwordBuffer = passwordBytes(password);
+    key = await pbkdf2Async(sha256, passwordBuffer, salt, {
+      c: ITERATIONS, dkLen: KEY_BYTES, asyncTick: 10
+    });
+    sealed = gcm(key, nonce, AAD).encrypt(plaintext);
+    ciphertext = sealed.slice(0, sealed.length - TAG_BYTES);
+    tag = sealed.slice(sealed.length - TAG_BYTES);
+    return {
+      algorithm: 'AES-256-GCM', kdf: 'PBKDF2-HMAC-SHA256', iterations: ITERATIONS,
+      salt: bytesToBase64(salt), nonce: bytesToBase64(nonce),
+      ciphertext: bytesToBase64(ciphertext), tag: bytesToBase64(tag)
+    };
+  } finally {
+    plaintext?.fill(0);
+    passwordBuffer?.fill(0);
+    key?.fill(0);
+    sealed?.fill(0);
+    ciphertext?.fill(0);
+    tag?.fill(0);
+  }
 }
 
 export async function decryptCredentials(envelope, password) {
   if (!envelope || envelope.algorithm !== 'AES-256-GCM' || envelope.kdf !== 'PBKDF2-HMAC-SHA256' ||
       envelope.iterations !== ITERATIONS) throw new Error('Unsupported encrypted backup parameters');
-  const salt = base64ToBytes(envelope.salt);
-  const nonce = base64ToBytes(envelope.nonce);
-  const ciphertext = base64ToBytes(envelope.ciphertext);
-  const tag = base64ToBytes(envelope.tag);
-  if (salt.length !== SALT_BYTES || nonce.length !== NONCE_BYTES || tag.length !== TAG_BYTES ||
-      ciphertext.length > 1024 * 1024) throw new Error('Invalid encrypted backup sizes');
-  const key = await pbkdf2Async(sha256, passwordBytes(password), salt, {
-    c: ITERATIONS, dkLen: KEY_BYTES, asyncTick: 10
-  });
-  const sealed = new Uint8Array(ciphertext.length + tag.length);
-  sealed.set(ciphertext); sealed.set(tag, ciphertext.length);
+  let salt;
+  let nonce;
+  let ciphertext;
+  let tag;
+  let passwordBuffer;
+  let key;
+  let sealed;
   let plaintext;
   try {
+    salt = base64ToBytes(envelope.salt);
+    nonce = base64ToBytes(envelope.nonce);
+    ciphertext = base64ToBytes(envelope.ciphertext);
+    tag = base64ToBytes(envelope.tag);
+    if (salt.length !== SALT_BYTES || nonce.length !== NONCE_BYTES || tag.length !== TAG_BYTES ||
+        ciphertext.length > 1024 * 1024) throw new Error('Invalid encrypted backup sizes');
+    passwordBuffer = passwordBytes(password);
+    key = await pbkdf2Async(sha256, passwordBuffer, salt, {
+      c: ITERATIONS, dkLen: KEY_BYTES, asyncTick: 10
+    });
+    sealed = new Uint8Array(ciphertext.length + tag.length);
+    sealed.set(ciphertext); sealed.set(tag, ciphertext.length);
     plaintext = gcm(key, nonce, AAD).decrypt(sealed);
+    return JSON.parse(new TextDecoder().decode(plaintext));
   } finally {
-    key.fill(0); sealed.fill(0);
+    passwordBuffer?.fill(0);
+    key?.fill(0);
+    sealed?.fill(0);
+    plaintext?.fill(0);
+    ciphertext?.fill(0);
+    tag?.fill(0);
+    salt?.fill(0);
+    nonce?.fill(0);
   }
-  return JSON.parse(new TextDecoder().decode(plaintext));
 }
 
 window.DongleBackupCrypto = {

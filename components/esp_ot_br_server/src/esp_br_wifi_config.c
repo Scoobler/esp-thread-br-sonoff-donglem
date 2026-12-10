@@ -19,7 +19,9 @@
 #include "freertos/task.h"
 
 #include "cJSON.h"
+#include "sdkconfig.h"
 #include "esp_br_web.h"
+#include "esp_br_http_security.h"
 #include "esp_br_wifi_config.h"
 #include "esp_check.h"
 #include "esp_err.h"
@@ -35,6 +37,10 @@
 #include "lwip/ip_addr.h"
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+extern bool dongle_m_rcp_manager_mutation_begin(void) __attribute__((weak));
+extern void dongle_m_rcp_manager_mutation_end(void) __attribute__((weak));
+#endif
 
 #define WIFI_CONFIG_TAG "wifi_config"
 #define WIFI_SCAN_DONE_BIT BIT0
@@ -418,7 +424,7 @@ static esp_err_t wifi_config_scan_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-static esp_err_t wifi_config_submit_handler(httpd_req_t *req)
+static esp_err_t wifi_config_submit_handler_impl(httpd_req_t *req)
 {
     char *buf = NULL;
     size_t buf_len = req->content_len;
@@ -486,7 +492,7 @@ static esp_err_t wifi_config_submit_handler(httpd_req_t *req)
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONFIGURED_BIT);
     }
 
-    ESP_LOGI(WIFI_CONFIG_TAG, "WiFi configuration received: SSID=%s", s_configured_ssid);
+    ESP_LOGI(WIFI_CONFIG_TAG, "WiFi configuration received");
 
     cJSON_Delete(json);
 
@@ -494,6 +500,42 @@ static esp_err_t wifi_config_submit_handler(httpd_req_t *req)
     httpd_resp_send(req, "{\"success\":true}", HTTPD_RESP_USE_STRLEN);
 
     return ESP_OK;
+}
+
+
+static esp_err_t wifi_config_submit_handler(httpd_req_t *req)
+{
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    char origin[192] = "", host[192] = "", fetch[32] = "", content_type[96] = "";
+    size_t origin_len = httpd_req_get_hdr_value_len(req, "Origin");
+    size_t host_len = httpd_req_get_hdr_value_len(req, "Host");
+    size_t fetch_len = httpd_req_get_hdr_value_len(req, "Sec-Fetch-Site");
+    size_t type_len = httpd_req_get_hdr_value_len(req, "Content-Type");
+    if (origin_len >= sizeof(origin) || host_len == 0 || host_len >= sizeof(host) ||
+        fetch_len >= sizeof(fetch) || type_len == 0 || type_len >= sizeof(content_type) ||
+        (origin_len && httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK) ||
+        httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK ||
+        (fetch_len && httpd_req_get_hdr_value_str(req, "Sec-Fetch-Site", fetch, sizeof(fetch)) != ESP_OK) ||
+        httpd_req_get_hdr_value_str(req, "Content-Type", content_type, sizeof(content_type)) != ESP_OK ||
+        !esp_br_settings_http_origin_allowed(origin_len ? origin : NULL, host, fetch_len ? fetch : NULL)) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Cross-origin mutation refused");
+        return ESP_FAIL;
+    }
+    if (!esp_br_settings_http_json_content_type(content_type)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Content-Type must be application/json");
+        return ESP_FAIL;
+    }
+    if (dongle_m_rcp_manager_mutation_begin && !dongle_m_rcp_manager_mutation_begin()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_send(req, "RCP update is active", HTTPD_RESP_USE_STRLEN);
+        return ESP_FAIL;
+    }
+    esp_err_t result = wifi_config_submit_handler_impl(req);
+    if (dongle_m_rcp_manager_mutation_end) dongle_m_rcp_manager_mutation_end();
+    return result;
+#else
+    return wifi_config_submit_handler_impl(req);
+#endif
 }
 
 static esp_err_t wifi_config_icon_handler(httpd_req_t *req)

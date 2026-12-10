@@ -53,6 +53,8 @@ uint32_t esp_random(void) { return 0; }
 bool dongle_m_settings_add_rcp_status(cJSON *o) { (void)o; return true; }
 bool dongle_m_settings_in_rcp_fault_hold(void) { return false; }
 bool dongle_m_settings_rcp_update_active(void) { return rcp_active; }
+bool dongle_m_rcp_manager_mutation_begin(void) { return !rcp_active; }
+void dongle_m_rcp_manager_mutation_end(void) {}
 bool dongle_m_settings_add_usb_readonly(cJSON *o) { (void)o; return true; }
 const dongle_m_embedded_rcp_t *dongle_m_embedded_rcp_get(void) { return NULL; }
 const char *dongle_m_network_state_name(void) { return "provisioning"; }

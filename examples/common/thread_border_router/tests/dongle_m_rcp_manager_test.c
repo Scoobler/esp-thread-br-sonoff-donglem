@@ -13,6 +13,8 @@ typedef struct {
     esp_err_t install_error;
     bool have_record;
     bool become_operational_after_install;
+    const char *installed_version;
+    uint32_t installed_baud;
 #if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
     esp_err_t checkpoint_error;
     unsigned int checkpoints;
@@ -37,6 +39,10 @@ static esp_err_t save(void *context, const dongle_m_rcp_transaction_t *record)
     fake_t *fake = context;
     fake->saves++;
     if (fake->save_error != ESP_OK) return fake->save_error;
+    if (record->phase == DONGLE_M_RCP_TRANSACTION_ATTEMPTED) {
+        assert(dongle_m_rcp_manager_is_active());
+        assert(!dongle_m_rcp_manager_mutation_begin());
+    }
     fake->record = *record;
     fake->have_record = true;
     return ESP_OK;
@@ -57,8 +63,8 @@ static esp_err_t probe(void *context, dongle_m_rcp_observation_t *observation)
     esp_err_t error = fake->probe_error;
     if (fake->become_operational_after_install && fake->installs != 0) error = ESP_OK;
     if (error == ESP_OK) {
-        observation->baud = fake->installs ? 115200 : 460800;
-        strcpy(observation->version, fake->installs ? "SL-OPENTHREAD/2.4.4.0" : "SL-OPENTHREAD/2.4.5.0");
+        observation->baud = (fake->installs || fake->installed_version) ? (fake->installed_baud ? fake->installed_baud : 115200) : 460800;
+        strcpy(observation->version, (fake->installs || fake->installed_version) ? (fake->installed_version ? fake->installed_version : "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Sep 23 2026 16:29:49") : "SL-OPENTHREAD/2.4.5.0; EFR32; Sep 23 2026 16:29:49");
     }
     return error;
 }
@@ -67,6 +73,7 @@ static esp_err_t install(void *context)
 {
     fake_t *fake = context;
     assert(dongle_m_rcp_manager_is_active());
+    assert(!dongle_m_rcp_manager_mutation_begin());
     fake->installs++;
     return fake->install_error;
 }
@@ -89,7 +96,8 @@ static esp_err_t checkpoint(void *context, const dongle_m_rcp_transaction_t *rec
 static void init_ops(fake_t *fake, dongle_m_rcp_manager_ops_t *manager)
 {
     *manager = (dongle_m_rcp_manager_ops_t){.context = fake, .load = load, .save = save, .validate_bundle = validate,
-                                            .probe = probe, .install = install};
+                                            .probe = probe, .expected_version = "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4",
+                                            .expected_baud = 115200, .install = install};
 #if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
     manager->checkpoint = checkpoint;
 #endif
@@ -169,6 +177,49 @@ static void test_exhaustion_survives_reboots(void)
     assert(fake.record.phase == DONGLE_M_RCP_TRANSACTION_EXHAUSTED);
 }
 
+
+static void test_wrong_post_install_identity_and_baud_remain_retryable(void)
+{
+    const char *versions[] = {
+        "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4-extra; EFR32; Sep 23 2026 16:29:49",
+        "XSL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Sep 23 2026 16:29:49",
+        "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4"
+    };
+    for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); ++i) {
+        fake_t fake = {.load_error = ESP_OK, .probe_error = ESP_ERR_NOT_FOUND,
+                       .become_operational_after_install = true, .installed_version = versions[i]};
+        dongle_m_rcp_manager_ops_t manager; dongle_m_rcp_observation_t observation;
+        init_ops(&fake, &manager);
+        assert(dongle_m_rcp_manager_start(&manager, &observation) == ESP_ERR_INVALID_RESPONSE);
+        assert(fake.record.attempts == 1 && fake.record.phase == DONGLE_M_RCP_TRANSACTION_VERIFY_PENDING);
+        assert(!dongle_m_rcp_manager_is_active());
+        if (i == 0) {
+            assert(dongle_m_rcp_manager_start(&manager, &observation) == ESP_ERR_INVALID_RESPONSE);
+            assert(fake.record.attempts == 2 && fake.record.phase == DONGLE_M_RCP_TRANSACTION_VERIFY_PENDING);
+        }
+    }
+    fake_t wrong_baud = {.load_error = ESP_OK, .probe_error = ESP_ERR_NOT_FOUND,
+                         .become_operational_after_install = true, .installed_baud = 460800};
+    dongle_m_rcp_manager_ops_t manager; dongle_m_rcp_observation_t observation;
+    init_ops(&wrong_baud, &manager);
+    assert(dongle_m_rcp_manager_start(&manager, &observation) == ESP_ERR_INVALID_RESPONSE);
+    assert(wrong_baud.record.attempts == 1 && wrong_baud.record.phase == DONGLE_M_RCP_TRANSACTION_VERIFY_PENDING);
+}
+
+
+static void test_mutation_ownership_blocks_manager_transition(void)
+{
+    fake_t fake = {.load_error = ESP_OK, .probe_error = ESP_ERR_NOT_FOUND, .become_operational_after_install = true};
+    dongle_m_rcp_manager_ops_t manager; dongle_m_rcp_observation_t observation;
+    init_ops(&fake, &manager);
+    assert(dongle_m_rcp_manager_mutation_begin());
+    assert(dongle_m_rcp_manager_start(&manager, &observation) == ESP_ERR_INVALID_STATE);
+    assert(fake.installs == 0 && fake.saves == 0);
+    dongle_m_rcp_manager_mutation_end();
+    assert(dongle_m_rcp_manager_start(&manager, &observation) == ESP_OK);
+    assert(fake.installs == 1);
+}
+
 static void test_integrity_nvs_and_legacy_fail_closed(void)
 {
     dongle_m_rcp_observation_t observation;
@@ -189,7 +240,8 @@ static void test_integrity_nvs_and_legacy_fail_closed(void)
 
 static void test_interrupted_completion_reconciles_by_probe(void)
 {
-    fake_t fake = {.load_error = ESP_OK, .probe_error = ESP_OK, .have_record = true};
+    fake_t fake = {.load_error = ESP_OK, .probe_error = ESP_OK, .have_record = true,
+                   .installed_version = "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Sep 23 2026 16:29:49"};
     fake.record.schema = DONGLE_M_RCP_MANAGER_SCHEMA;
     fake.record.phase = DONGLE_M_RCP_TRANSACTION_TRANSFER_COMPLETE;
     fake.record.attempts = 1;
@@ -198,7 +250,7 @@ static void test_interrupted_completion_reconciles_by_probe(void)
     dongle_m_rcp_manager_ops_t manager;
     init_ops(&fake, &manager);
     assert(dongle_m_rcp_manager_start(&manager, &observation) == ESP_OK);
-    assert(fake.installs == 0); /* An interrupted transfer is never repeated merely because it was recorded. */
+    assert(fake.installs == 0 && fake.record.phase == DONGLE_M_RCP_TRANSACTION_COMPLETE); /* Verified interrupted install is reconciled without retransmission. */
 }
 
 #if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
@@ -237,6 +289,8 @@ int main(void)
     test_request_needs_no_install_callback();
     test_auto_recovery_and_no_repeat_after_completion();
     test_attempt_is_persisted_before_install();
+    test_wrong_post_install_identity_and_baud_remain_retryable();
+    test_mutation_ownership_blocks_manager_transition();
     test_exhaustion_survives_reboots();
     test_integrity_nvs_and_legacy_fail_closed();
     test_interrupted_completion_reconciles_by_probe();

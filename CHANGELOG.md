@@ -8,6 +8,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 - Shortened Web Flasher RCP monitoring to five minutes while keeping timeout outcomes unconfirmed and settings gated; corrected cached RCP version diagnostics containing `/`.
+- Verify the embedded RCP identifier and runtime baud before a transaction can complete, and protect persisted retry history from concurrent management writes and restarts.
+- Reject browser-originated cross-origin mutations on Dongle-M management APIs, validate JSON media types, and clear avoidable browser backup crypto byte buffers after use.
 
 ### Changed
 

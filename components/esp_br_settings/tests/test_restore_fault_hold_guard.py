@@ -13,7 +13,7 @@ class RestoreFaultHoldGuardTest(unittest.TestCase):
     def setUpClass(cls):
         source = SOURCE.read_text(encoding="utf-8")
         cls.function = source.split("static esp_err_t restore_execute(", 1)[1].split(
-            "static esp_err_t restore_post_handler(", 1
+            "static esp_err_t restore_post_handler_impl(", 1
         )[0]
 
     def test_selected_dataset_probes_instance_and_lock_before_mutation(self):

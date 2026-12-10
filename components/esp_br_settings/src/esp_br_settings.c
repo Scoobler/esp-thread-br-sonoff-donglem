@@ -9,6 +9,7 @@
 
 #include "esp_br_settings.h"
 #include "esp_br_settings_dataset.h"
+#include "esp_br_http_security.h"
 
 #include <inttypes.h>
 #include <errno.h>
@@ -18,6 +19,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
 
 #include "sdkconfig.h"
 
@@ -65,6 +67,52 @@
 #define BACKUP_FORMAT "dongle-m-backup"
 #define BACKUP_VERSION 1
 #define JSON_CONTENT_TYPE "application/json"
+
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+extern bool dongle_m_rcp_manager_mutation_begin(void) __attribute__((weak));
+extern void dongle_m_rcp_manager_mutation_end(void) __attribute__((weak));
+#endif
+
+static bool management_mutation_begin(void)
+{
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    return dongle_m_rcp_manager_mutation_begin == NULL || dongle_m_rcp_manager_mutation_begin();
+#else
+    return true;
+#endif
+}
+
+static void management_mutation_end(void)
+{
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (dongle_m_rcp_manager_mutation_end != NULL) dongle_m_rcp_manager_mutation_end();
+#endif
+}
+
+
+static bool request_origin_is_local(httpd_req_t *req)
+{
+    size_t len = httpd_req_get_hdr_value_len(req, "Origin");
+    size_t fetch_len = httpd_req_get_hdr_value_len(req, "Sec-Fetch-Site");
+    char origin[192], host[192], fetch[32] = "";
+    if (len >= sizeof(origin) || (len != 0 &&
+        httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK)) return false;
+    if (httpd_req_get_hdr_value_len(req, "Host") == 0 ||
+        httpd_req_get_hdr_value_len(req, "Host") >= sizeof(host) ||
+        httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) return false;
+    if (fetch_len >= sizeof(fetch) || (fetch_len != 0 &&
+        httpd_req_get_hdr_value_str(req, "Sec-Fetch-Site", fetch, sizeof(fetch)) != ESP_OK)) return false;
+    return esp_br_settings_http_origin_allowed(len ? origin : NULL, host, fetch_len ? fetch : NULL);
+}
+
+static bool request_has_json_content_type(httpd_req_t *req)
+{
+    size_t len = httpd_req_get_hdr_value_len(req, "Content-Type");
+    if (len == 0 || len >= 96) return false;
+    char value[96];
+    return httpd_req_get_hdr_value_str(req, "Content-Type", value, sizeof(value)) == ESP_OK &&
+           esp_br_settings_http_json_content_type(value);
+}
 
 /*-----------------------------------------------------------------------------------------------
  Setting definitions
@@ -1291,7 +1339,7 @@ static esp_err_t wifi_get_handler(httpd_req_t *req)
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Wi-Fi: Success"));
 }
 
-static esp_err_t wifi_post_handler(httpd_req_t *req)
+static esp_err_t wifi_post_handler_impl(httpd_req_t *req)
 {
     cJSON *request = read_json_body(req);
     if (!request) {
@@ -1655,7 +1703,7 @@ static esp_err_t dataset_get_handler(httpd_req_t *req)
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Dataset: Success"));
 }
 
-static esp_err_t dataset_post_handler(httpd_req_t *req)
+static esp_err_t dataset_post_handler_impl(httpd_req_t *req)
 {
     cJSON *request = read_json_body(req);
     if (!request) {
@@ -1774,7 +1822,7 @@ static esp_err_t settings_get_handler(httpd_req_t *req)
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Settings: Success"));
 }
 
-static esp_err_t settings_post_handler(httpd_req_t *req)
+static esp_err_t settings_post_handler_impl(httpd_req_t *req)
 {
     cJSON *request = read_json_body(req);
     if (!request) return ESP_OK;
@@ -1801,7 +1849,7 @@ static esp_err_t settings_post_handler(httpd_req_t *req)
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Settings: Saved"));
 }
 
-static esp_err_t settings_reset_handler(httpd_req_t *req)
+static esp_err_t settings_reset_handler_impl(httpd_req_t *req)
 {
     cJSON *request = read_json_body(req);
     if (!request) {
@@ -1963,7 +2011,7 @@ static esp_err_t netif_get_handler(httpd_req_t *req)
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Network interfaces: Success"));
 }
 
-static esp_err_t counters_reset_handler(httpd_req_t *req)
+static esp_err_t counters_reset_handler_impl(httpd_req_t *req)
 {
     otInstance *ins = esp_openthread_get_instance();
     if (!ins) {
@@ -2518,7 +2566,7 @@ static esp_err_t restore_execute(httpd_req_t *req, const cJSON *provided, cJSON 
                          ok ? "Restore: Success" : "Restore: partial failure");
 }
 
-static esp_err_t restore_post_handler(httpd_req_t *req)
+static esp_err_t restore_post_handler_impl(httpd_req_t *req)
 {
     return restore_execute(req, NULL, NULL, NULL);
 }
@@ -2637,19 +2685,45 @@ static esp_err_t web_asset_handler(httpd_req_t *req)
     return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found");
 }
 
+
+static esp_err_t mutation_rejected(httpd_req_t *req, const char *status, const char *message)
+{
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_send(req, message, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t state_change_handler(httpd_req_t *req)
+{
+    bool json = strcmp(req->uri, "/br/status/counters/reset") != 0;
+    if (!request_origin_is_local(req)) return mutation_rejected(req, "403 Forbidden", "Cross-origin mutation refused");
+    if (json && !request_has_json_content_type(req)) return mutation_rejected(req, "400 Bad Request", "Content-Type must be application/json");
+    if (!management_mutation_begin()) return mutation_rejected(req, "409 Conflict", "RCP update is active");
+    esp_err_t result;
+    if (strcmp(req->uri, "/br/settings") == 0) result = settings_post_handler_impl(req);
+    else if (strcmp(req->uri, "/br/settings/reset") == 0) result = settings_reset_handler_impl(req);
+    else if (strcmp(req->uri, "/br/wifi") == 0) result = wifi_post_handler_impl(req);
+    else if (strcmp(req->uri, "/br/dataset") == 0) result = dataset_post_handler_impl(req);
+    else if (strcmp(req->uri, "/br/status/counters/reset") == 0) result = counters_reset_handler_impl(req);
+    else if (strcmp(req->uri, "/br/restore") == 0) result = restore_post_handler_impl(req);
+    else result = httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found");
+    management_mutation_end();
+    return result;
+}
+
 static const httpd_uri_t s_uri_handlers[] = {
     {.uri = "/br/settings", .method = HTTP_GET, .handler = settings_get_handler},
-    {.uri = "/br/settings", .method = HTTP_POST, .handler = settings_post_handler},
-    {.uri = "/br/settings/reset", .method = HTTP_POST, .handler = settings_reset_handler},
+    {.uri = "/br/settings", .method = HTTP_POST, .handler = state_change_handler},
+    {.uri = "/br/settings/reset", .method = HTTP_POST, .handler = state_change_handler},
     {.uri = "/br/wifi", .method = HTTP_GET, .handler = wifi_get_handler},
-    {.uri = "/br/wifi", .method = HTTP_POST, .handler = wifi_post_handler},
+    {.uri = "/br/wifi", .method = HTTP_POST, .handler = state_change_handler},
     {.uri = "/br/dataset", .method = HTTP_GET, .handler = dataset_get_handler},
-    {.uri = "/br/dataset", .method = HTTP_POST, .handler = dataset_post_handler},
+    {.uri = "/br/dataset", .method = HTTP_POST, .handler = state_change_handler},
     {.uri = "/br/status", .method = HTTP_GET, .handler = status_get_handler},
     {.uri = "/br/netif", .method = HTTP_GET, .handler = netif_get_handler},
-    {.uri = "/br/status/counters/reset", .method = HTTP_POST, .handler = counters_reset_handler},
+    {.uri = "/br/status/counters/reset", .method = HTTP_POST, .handler = state_change_handler},
     {.uri = "/br/backup", .method = HTTP_GET, .handler = backup_get_handler},
-    {.uri = "/br/restore", .method = HTTP_POST, .handler = restore_post_handler},
+    {.uri = "/br/restore", .method = HTTP_POST, .handler = state_change_handler},
     {.uri = "/settings.html", .method = HTTP_GET, .handler = settings_page_handler},
     {.uri = "/radio.html", .method = HTTP_GET, .handler = radio_page_handler},
     {.uri = "/br/web-extension.js", .method = HTTP_GET, .handler = web_asset_handler},

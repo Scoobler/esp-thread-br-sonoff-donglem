@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyRcpReadiness, formatCachedRcpIdentity, monitorRcpReadiness, rcpTransactionFingerprint, RCP_MONITOR_TIMEOUT_MS } from "../rcp-readiness.mjs";
+import { classifyRcpReadiness, formatCachedRcpIdentity, monitorRcpReadiness, rcpTransactionFingerprint, spinelIdentityMatches, RCP_MONITOR_TIMEOUT_MS } from "../rcp-readiness.mjs";
 
 const id = "a".repeat(64);
 const healthy = { available: true, identity_source: "cached", probe: "not_run", version: "SL-OPENTHREAD/2.4.4.0", baud: 115200 };
@@ -31,17 +31,25 @@ test("automatic recovery remains active after reconnect and completes when the c
 });
 
 test("explicit update waits for its own transaction and verified target identity", () => {
-  const target = { version: "2.4.4", baud: 115200 };
-  const older = { ...healthy, transaction_available: true, transaction_id: id, transaction_request: "explicit",
-    transaction_phase: "complete", transaction_observed_version: healthy.version, transaction_observed_baud: healthy.baud };
+  const target = { version: "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4", baud: 115200 };
+  const completeIdentity = "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Sep 23 2026 16:29:49";
+  const older = { ...healthy, version: completeIdentity, transaction_available: true, transaction_id: id, transaction_request: "explicit",
+    transaction_phase: "complete", transaction_observed_version: completeIdentity, transaction_observed_baud: healthy.baud };
   assert.equal(classifyRcpReadiness(older, { requested: true, target, transactionId: "b".repeat(64) }).kind, "waiting");
   assert.equal(classifyRcpReadiness({ ...older, transaction_phase: "attempted", programming_active: true },
     { requested: true, target, transactionId: id }).kind, "active");
   assert.equal(classifyRcpReadiness(older, { requested: true, target, transactionId: id }).kind, "ready");
   assert.equal(classifyRcpReadiness(older, { requested: true, target, transactionId: id,
     baseline: rcpTransactionFingerprint(older) }).kind, "waiting");
-  assert.equal(classifyRcpReadiness({ ...older, version: "SL-OPENTHREAD/2.4.5.0", baud: 460800 },
+  assert.equal(classifyRcpReadiness({ ...older, version: "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4-extra; EFR32; Sep 23 2026 16:29:49" },
     { requested: true, target, transactionId: id }).kind, "waiting");
+  assert.equal(classifyRcpReadiness({ ...older, version: "XSL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Sep 23 2026 16:29:49" },
+    { requested: true, target, transactionId: id }).kind, "waiting");
+  assert.equal(classifyRcpReadiness({ ...older, version: "SL-OPENTHREAD/2.4.5.0; EFR32; Sep 23 2026 16:29:49", baud: 460800 },
+    { requested: true, target, transactionId: id }).kind, "waiting");
+  assert.equal(spinelIdentityMatches("SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Sep 23 2026 16:29:49", target.version), true);
+  assert.equal(spinelIdentityMatches("SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Sep 23 2026 16:29:49; extra", target.version), false);
+  assert.equal(spinelIdentityMatches("SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4", target.version), false);
 });
 
 test("bounded monitoring tolerates unavailable status, reports exhaustion, and expires as unconfirmed", async () => {

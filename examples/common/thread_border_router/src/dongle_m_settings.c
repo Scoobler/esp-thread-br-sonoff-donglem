@@ -536,7 +536,7 @@ static int cmd_dataset(int argc, char **argv)
 #endif
 }
 
-static int cmd_dongle(int argc, char **argv)
+static int cmd_dongle_impl(int argc, char **argv)
 {
     if (argc == 1 || (argc == 2 && strcmp(argv[1], "show") == 0)) {
         print_settings();
@@ -577,6 +577,43 @@ static int cmd_dongle(int argc, char **argv)
     return 1;
 }
 
+
+static bool dongle_command_read_only(int argc, char **argv)
+{
+    if (argc == 1 || (argc == 2 && strcmp(argv[1], "show") == 0)) return true;
+    if (argc == 2 && (strcmp(argv[1], "rcp-status") == 0 || strcmp(argv[1], "get") == 0)) return true;
+    if (argc == 3 && strcmp(argv[1], "get") == 0) return true;
+    if (argc == 3 && strcmp(argv[1], "wifi") == 0 && strcmp(argv[2], "show") == 0) return true;
+    if (argc == 3 && strcmp(argv[1], "dataset") == 0 &&
+        (strcmp(argv[2], "show") == 0 || strcmp(argv[2], "show-sensitive") == 0)) return true;
+    return false;
+}
+
+static int cmd_dongle(int argc, char **argv)
+{
+    if (dongle_command_read_only(argc, argv)) return cmd_dongle_impl(argc, argv);
+    if (!dongle_m_rcp_manager_mutation_begin()) {
+        printf("Radio programming or verification is active; mutation was refused.\n");
+        return 1;
+    }
+    int result = cmd_dongle_impl(argc, argv);
+    dongle_m_rcp_manager_mutation_end();
+    return result;
+}
+
+static int cmd_guarded_restart(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (!dongle_m_rcp_manager_mutation_begin()) {
+        printf("Radio programming or verification is active; restart was refused.\n");
+        return 1;
+    }
+    dongle_m_rcp_manager_mutation_end();
+    esp_restart();
+    return 0;
+}
+
 void dongle_m_settings_init(void)
 {
     s_netmode = stored_netmode();
@@ -603,6 +640,11 @@ void dongle_m_settings_init(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Failed to register the dongle console command: %s", esp_err_to_name(err));
     }
+    const esp_console_cmd_t restart_command = {
+        .command = "restart", .help = "Restart the ESP32", .func = &cmd_guarded_restart,
+    };
+    err = esp_console_cmd_register(&restart_command);
+    if (err != ESP_OK) ESP_LOGW(TAG, "Failed to register the guarded restart command: %s", esp_err_to_name(err));
 #if CONFIG_ESP_BR_SETTINGS
     err = esp_br_settings_register_device_handlers(dongle_m_settings_backup, dongle_m_settings_restore);
     if (err != ESP_OK) {

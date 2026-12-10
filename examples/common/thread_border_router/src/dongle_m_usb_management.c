@@ -415,7 +415,7 @@ static bool request_id_valid(const cJSON *item, uint32_t previous, uint32_t *id)
     return *id > previous;
 }
 
-static esp_err_t handle_request(const cJSON *root, const char *session_id, uint32_t *last_request_id)
+static esp_err_t handle_request_impl(const cJSON *root, const char *session_id, uint32_t *last_request_id)
 {
     const cJSON *request_id = cJSON_GetObjectItemCaseSensitive(root, "request_id");
     uint32_t id;
@@ -628,6 +628,28 @@ static esp_err_t handle_request(const cJSON *root, const char *session_id, uint3
     esp_err_t response_error = send_response(id, session_id, result, NULL);
     if (completed_backup_read) clear_transfer();
     return response_error;
+}
+
+static bool request_mutates_state(const cJSON *root)
+{
+    const cJSON *operation = cJSON_GetObjectItemCaseSensitive(root, "operation");
+    if (!cJSON_IsString(operation)) return false;
+    static const char *const mutations[] = {
+        "device.restart_after_close", "rcp.request_update", "settings.set", "wifi.set",
+        "dataset.set", "restore.commit"
+    };
+    for (size_t i = 0; i < sizeof(mutations) / sizeof(mutations[0]); ++i)
+        if (strcmp(operation->valuestring, mutations[i]) == 0) return true;
+    return false;
+}
+
+static esp_err_t handle_request(const cJSON *root, const char *session_id, uint32_t *last_request_id)
+{
+    if (!request_mutates_state(root)) return handle_request_impl(root, session_id, last_request_id);
+    if (!dongle_m_rcp_manager_mutation_begin()) return send_error(0, session_id, "RCP_UPDATE_ACTIVE", false);
+    esp_err_t result = handle_request_impl(root, session_id, last_request_id);
+    dongle_m_rcp_manager_mutation_end();
+    return result;
 }
 
 static esp_err_t run_release(const uint8_t *pending, size_t pending_length)

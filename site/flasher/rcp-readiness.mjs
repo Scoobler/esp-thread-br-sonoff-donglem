@@ -1,6 +1,13 @@
 const ACTIVE_PHASES = new Set(["attempted", "transfer-complete", "verification-pending"]);
 const ID = /^[0-9a-f]{64}$/i;
 
+export function spinelIdentityMatches(raw, expectedIdentifier) {
+  if (typeof raw !== "string" || typeof expectedIdentifier !== "string" || expectedIdentifier.length === 0) return false;
+  const match = /^([A-Za-z0-9_./+-]+)[ \t]*;[ \t]*([^;\r\n]+?)[ \t]*;[ \t]*([^;\r\n]+?)[ \t]*$/.exec(raw);
+  if (!match || match[1] !== expectedIdentifier || match[2].trim().length === 0 || match[3].trim().length === 0) return false;
+  return /^[\x20-\x7e]+$/.test(match[2]) && /^[\x20-\x7e]+$/.test(match[3]);
+}
+
 export function rcpTransactionFingerprint(status) {
   if (!status || typeof status !== "object") return "unavailable";
   return [status.transaction_available === true ? "yes" : "no", status.transaction_id || "", status.transaction_request || "",
@@ -37,7 +44,7 @@ export function classifyRcpReadiness(status, { requested = false, target = null,
     if (!transactionId || id !== transactionId.toLowerCase() || request !== "explicit") return { kind: "waiting", status };
     if (phase !== "complete") return { kind: "waiting", status };
     const identityMatches = status.available === true && status.identity_source === "cached" && status.probe === "not_run" &&
-      typeof status.version === "string" && status.version.includes(target?.version || "") && status.baud === target?.baud &&
+      typeof status.version === "string" && spinelIdentityMatches(status.version, target?.version) && status.baud === target?.baud &&
       status.transaction_observed_version === status.version && status.transaction_observed_baud === status.baud;
     return identityMatches ? { kind: "ready", status } : { kind: "waiting", status };
   }

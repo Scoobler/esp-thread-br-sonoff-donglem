@@ -58,6 +58,9 @@ typedef struct {
     esp_err_t (*save)(void *context, const dongle_m_rcp_transaction_t *transaction);
     esp_err_t (*validate_bundle)(void *context, char sha256[65]);
     esp_err_t (*probe)(void *context, dongle_m_rcp_observation_t *observation);
+    /* Exact post-install target declared by the currently validated bundle. */
+    const char *expected_version;
+    uint32_t expected_baud;
     /* Performs only the validated bootloader/XMODEM operation.  The manager
      * persists TRANSFER_COMPLETE and owns post-install Spinel verification. */
     esp_err_t (*install)(void *context);
@@ -79,6 +82,11 @@ esp_err_t dongle_m_rcp_manager_start(const dongle_m_rcp_manager_ops_t *ops,
 
 /* True only while the current boot is programming or verifying the radio. */
 bool dongle_m_rcp_manager_is_active(void);
+
+/* Shared exclusion for radio ownership and state-changing management paths.
+ * Mutation holders must release on every exit path. */
+bool dongle_m_rcp_manager_mutation_begin(void);
+void dongle_m_rcp_manager_mutation_end(void);
 
 #ifdef __cplusplus
 }
