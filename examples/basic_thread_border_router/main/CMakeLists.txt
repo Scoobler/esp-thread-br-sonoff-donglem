@@ -22,7 +22,7 @@ if(CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M)
     message(STATUS "${dongle_m_rcp_verify_output}")
 endif()
 
-idf_component_register(SRCS "esp_ot_br.c" "dongle_m_embedded_rcp.c"
+idf_component_register(SRCS "esp_ot_br.c" "dongle_m_embedded_rcp.c" "dongle_m_rcp_startup.c"
                        INCLUDE_DIRS "."
                        EMBED_TXTFILES ${project_dir}/server_certs/ca_cert.pem
                        )

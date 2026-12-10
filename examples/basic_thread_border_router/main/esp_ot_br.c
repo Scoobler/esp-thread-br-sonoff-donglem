@@ -32,11 +32,7 @@
 #include "border_router_launch.h"
 #include "dongle_m_embedded_rcp.h"
 #include "dongle_m_led.h"
-#include "dongle_m_rcp_manager.h"
-#include "dongle_m_rcp_manager_nvs.h"
-#include "dongle_m_rcp_fault_injection.h"
-#include "dongle_m_rcp_update.h"
-#include "dongle_m_rcp_probe.h"
+#include "dongle_m_rcp_startup.h"
 #include "dongle_m_usb_management.h"
 #include "dongle_m_console.h"
 #include "esp_br_board.h"
@@ -81,31 +77,6 @@ static void hold_rcp_fault(void)
 }
 
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
-static const dongle_m_rcp_manager_nvs_t s_rcp_transaction_storage = {
-    .namespace_name = "dongle_m_rcp", .record_key = "transaction_v2", .legacy_schema_key = "schema",
-};
-
-static esp_err_t validate_embedded_rcp(void *context, char sha256[65])
-{
-    (void)context;
-    const dongle_m_embedded_rcp_t *bundle = dongle_m_embedded_rcp_get();
-    if (bundle == NULL || bundle->sha256 == NULL) return ESP_ERR_NOT_FOUND;
-    esp_err_t error = dongle_m_embedded_rcp_validate();
-    if (error == ESP_OK) memcpy(sha256, bundle->sha256, sizeof(sha256[0]) * 65);
-    return error;
-}
-
-static esp_err_t probe_embedded_rcp(void *context, dongle_m_rcp_observation_t *observation)
-{
-    (void)context;
-    return dongle_m_rcp_probe_version(&observation->baud, observation->version, sizeof(observation->version));
-}
-
-static esp_err_t install_embedded_rcp(void *context)
-{
-    (void)context;
-    return dongle_m_rcp_update_from_embedded();
-}
 #endif
 
 void app_main(void)
@@ -183,19 +154,7 @@ void app_main(void)
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     uint32_t detected_baud_rate;
     dongle_m_rcp_observation_t rcp_observation;
-    const dongle_m_rcp_manager_ops_t rcp_manager = {
-        .context = (void *)&s_rcp_transaction_storage,
-        .load = dongle_m_rcp_manager_nvs_load,
-        .save = dongle_m_rcp_manager_nvs_save,
-        .validate_bundle = validate_embedded_rcp,
-        .probe = probe_embedded_rcp,
-        .install = install_embedded_rcp,
-    };
-    dongle_m_rcp_manager_ops_t active_rcp_manager = rcp_manager;
-#if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
-    dongle_m_rcp_fault_injection_wrap(&active_rcp_manager);
-#endif
-    esp_err_t probe_error = dongle_m_rcp_manager_start(&active_rcp_manager, &rcp_observation);
+    esp_err_t probe_error = dongle_m_rcp_startup_run(&rcp_observation);
     if (probe_error != ESP_OK || !rcp_observation.operational) {
         dongle_m_led_start_rcp_fault();
         ESP_LOGE(TAG, "OpenThread will not start until a compatible MG24 RCP is connected");
