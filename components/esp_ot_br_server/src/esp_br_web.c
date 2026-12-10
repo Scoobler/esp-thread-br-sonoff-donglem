@@ -233,11 +233,13 @@ static esp_err_t thread_rest_send(httpd_req_t *req, esp_br_thread_rest_response_
     }
     httpd_resp_set_status(req, status);
     httpd_resp_set_type(req, response->content_type ? response->content_type : "application/json");
+#if !CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Headers",
                        "Origin, Accept, X-Requested-With, Content-Type, Access-Control-Request-Method, "
                        "Access-Control-Request-Headers, If-None-Match");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Methods", "DELETE, GET, OPTIONS, POST, PUT");
+#endif
     if (close) {
         httpd_resp_set_hdr(req, "Connection", "close");
     }
