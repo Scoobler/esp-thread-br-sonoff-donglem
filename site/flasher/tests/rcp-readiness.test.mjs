@@ -131,6 +131,23 @@ test("production USB status completes explicit update and enables normal termina
   assert.equal(ui.canUseSettings(), true);
 });
 
+test("explicit completion follows parameterized firmware-reported targets", async (t) => {
+  for (const target of [
+    { identifier: "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4", baud: 115200, id: embeddedId },
+    { identifier: "SL-OPENTHREAD/9.8.7.6_CustomBuild", baud: 460800, id: "c".repeat(64) },
+  ]) await t.test(target.identifier, async () => {
+    const raw = `${target.identifier}; EFR32; Future build metadata`;
+    const status = usbStatus({ version: raw, baud: target.baud, target_version: target.identifier,
+      target_baud: target.baud, target_id: target.id, transaction_id: target.id,
+      transaction_observed_version: raw, transaction_observed_baud: target.baud });
+    const outcome = await monitorRcpReadiness({ readStatus: async () => status, requested: true,
+      target: { version: "future-package-label", baud: target.baud }, transactionId: target.id,
+      timeoutMs: 1000, intervalMs: 1 });
+    assert.equal(outcome.kind, "ready");
+    assert.equal(outcome.status.version, raw);
+  });
+});
+
 test("compatible retained RCP identity is diagnostic without an update transaction", async () => {
   const retained = usbStatus({ available: true, version: "SL-OPENTHREAD/2.4.5.0; EFR32; Jul 11 2026 10:00:00",
     baud: 460800, programming_active: false, transaction_phase: "complete", transaction_request: "automatic",
