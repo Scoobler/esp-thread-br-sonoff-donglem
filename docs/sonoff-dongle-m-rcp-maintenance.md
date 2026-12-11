@@ -90,6 +90,15 @@ insufficient.
 
 ## Required architecture improvement
 
+Permanent requirement: embedded RCP firmware metadata has one authoritative
+source. Production consumers derive version, identity, baud and integrity
+information from that source or appropriately generated representations.
+Replacing an approved embedded RCP must not require discovering and manually
+updating duplicated version-specific constants across unrelated production
+code. Preserve independent integrity and provenance validation. The browser
+must derive the installed target from device status and must not assume it
+matches the newest release, historical releases or custom compatible firmware.
+
 Before a future replacement is treated as maintainable, engineering should
 approve a production refactor that defines embedded RCP metadata once and
 generates or consumes it in startup, the manager, status serialization,
