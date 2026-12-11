@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classifyRcpReadiness, formatCachedRcpIdentity, monitorRcpReadiness, rcpTransactionFingerprint, spinelIdentityMatches, RCP_MONITOR_TIMEOUT_MS } from "../rcp-readiness.mjs";
+import { FlasherUiState, postInstallState } from "../flasher-ui-state.mjs";
 
 const id = "a".repeat(64);
 const healthy = { available: true, identity_source: "cached", probe: "not_run", version: "SL-OPENTHREAD/2.4.4.0", baud: 115200 };
@@ -34,6 +35,7 @@ test("explicit update waits for its own transaction and verified target identity
   const target = { version: "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4", baud: 115200 };
   const completeIdentity = "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Sep 23 2026 16:29:49";
   const older = { ...healthy, version: completeIdentity, transaction_available: true, transaction_id: id, transaction_request: "explicit",
+    target_version: target.version, target_baud: target.baud, target_id: id,
     transaction_phase: "complete", transaction_observed_version: completeIdentity, transaction_observed_baud: healthy.baud };
   assert.equal(classifyRcpReadiness(older, { requested: true, target, transactionId: "b".repeat(64) }).kind, "waiting");
   assert.equal(classifyRcpReadiness({ ...older, transaction_phase: "attempted", programming_active: true },
@@ -79,4 +81,105 @@ test("status checks never request or replay an update", async () => {
     return healthy;
   }, requested: false, timeoutMs: 1, intervalMs: 1 });
   assert.equal(result.kind, "ready");
+});
+
+const productionIdentity = "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4; EFR32; Sep 23 2026 16:29:49";
+const embeddedIdentifier = "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4";
+const embeddedId = "d134ae0b0d3082598cb89434212ec40043c37ab338e8ac5fefa48cfe672a2a5f";
+
+// Field names and types mirror dongle_m_settings_add_rcp_status(). Round-trip
+// through JSON as the USB RPC decoder does before the browser sees the object.
+function usbStatus(overrides = {}) {
+  return JSON.parse(JSON.stringify({
+    available: true,
+    identity_source: "cached",
+    probe: "not_run",
+    version: productionIdentity,
+    baud: 115200,
+    target_version: embeddedIdentifier,
+    target_baud: 115200,
+    target_id: embeddedId,
+    programming_active: false,
+    transaction_available: true,
+    transaction_phase: "complete",
+    transaction_request: "explicit",
+    transaction_id: embeddedId,
+    transaction_attempts: 1,
+    transaction_last_error: 0,
+    transaction_observed_baud: 115200,
+    transaction_observed_version: productionIdentity,
+    ...overrides,
+  }));
+}
+
+test("production USB status completes explicit update and enables normal terminal settings", async () => {
+  const status = usbStatus();
+  const result = await monitorRcpReadiness({ readStatus: async () => status, requested: true,
+    target: { version: "2.4.4", baud: 115200 }, transactionId: embeddedId,
+    timeoutMs: 5, intervalMs: 1 });
+  assert.equal(formatCachedRcpIdentity(status), `${embeddedIdentifier}@115200`);
+  assert.equal(JSON.stringify(status).includes("Sep 23 2026"), true);
+  assert.equal(formatCachedRcpIdentity(status).includes("EFR32"), false);
+  assert.equal(result.kind, "ready");
+  assert.equal(postInstallState({ imageVerified: true, resetConfirmed: true, rcpRequested: true,
+    rcpVerified: true, radioState: "ready" }), "complete");
+  const ui = new FlasherUiState();
+  ui.setConnection({ transport: {} });
+  assert.equal(ui.beginOperation("install"), true);
+  assert.equal(ui.canUseSettings(), false);
+  assert.equal(ui.endOperation("install"), true);
+  assert.equal(ui.canUseSettings(), true);
+});
+
+test("compatible retained RCP identity is diagnostic without an update transaction", async () => {
+  const retained = usbStatus({ available: true, version: "SL-OPENTHREAD/2.4.5.0; EFR32; Jul 11 2026 10:00:00",
+    baud: 460800, programming_active: false, transaction_phase: "complete", transaction_request: "automatic",
+    transaction_observed_version: "SL-OPENTHREAD/2.4.5.0; EFR32; Jul 11 2026 10:00:00", transaction_observed_baud: 460800 });
+  assert.equal(formatCachedRcpIdentity(retained), "SL-OPENTHREAD/2.4.5.0@460800");
+  const result = await monitorRcpReadiness({ readStatus: async () => retained, timeoutMs: 5, intervalMs: 1 });
+  assert.equal(result.kind, "ready");
+});
+
+test("automatic recovery completes through the production monitor with the verified identity", async () => {
+  const states = [];
+  const sequence = [
+    usbStatus({ available: false, identity_source: "unavailable", programming_active: true,
+      transaction_phase: "attempted", transaction_request: "automatic", transaction_observed_version: "", transaction_observed_baud: 0 }),
+    usbStatus({ transaction_request: "automatic" }),
+  ];
+  const result = await monitorRcpReadiness({ readStatus: async () => sequence.shift(), timeoutMs: 1000, intervalMs: 1,
+    onState: (state) => states.push(state.kind) });
+  assert.equal(result.kind, "ready");
+  assert.deepEqual(states, ["active", "ready"]);
+});
+
+test("strict target, baud, identity shape and transaction correlation reject misleading completion", async () => {
+  const options = { requested: true, target: { version: "2.4.4", baud: 115200 }, transactionId: embeddedId };
+  for (const status of [
+    usbStatus({ version: "SL-OPENTHREAD/2.4.5.0; EFR32; Jul 11 2026 10:00:00",
+      transaction_observed_version: "SL-OPENTHREAD/2.4.5.0; EFR32; Jul 11 2026 10:00:00" }),
+    usbStatus({ baud: 460800, transaction_observed_baud: 460800 }),
+    usbStatus({ version: `X${productionIdentity}`, transaction_observed_version: `X${productionIdentity}` }),
+    usbStatus({ target_id: "b".repeat(64) }),
+    usbStatus({ transaction_id: "b".repeat(64) }),
+    usbStatus({ transaction_observed_version: embeddedIdentifier }),
+  ]) assert.equal(classifyRcpReadiness(status, options).kind, "waiting");
+  assert.equal(classifyRcpReadiness(usbStatus({ transaction_phase: "complete", transaction_request: "explicit" }),
+    { ...options, transactionId: "b".repeat(64) }).kind, "waiting");
+});
+
+test("monitor timeout is unconfirmed and status-only recheck never replays update", async () => {
+  let now = 0;
+  let updateRequests = 0;
+  const result = await monitorRcpReadiness({ readStatus: async () => {
+    assert.equal(updateRequests, 0);
+    return usbStatus({ transaction_phase: "attempted", programming_active: true });
+  }, requested: true, target: { version: "2.4.4", baud: 115200 }, transactionId: embeddedId,
+  timeoutMs: 7, intervalMs: 3, now: () => now, sleep: async (ms) => { now += ms; } });
+  assert.equal(result.kind, "unconfirmed");
+  assert.equal(now, 7);
+  assert.equal(postInstallState({ imageVerified: true, resetConfirmed: true, rcpRequested: true,
+    rcpVerified: false, radioState: "unconfirmed" }), "rcp-unconfirmed");
+  assert.equal(updateRequests, 0);
+  assert.equal(RCP_MONITOR_TIMEOUT_MS, 300000);
 });

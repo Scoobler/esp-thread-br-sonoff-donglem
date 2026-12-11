@@ -23,10 +23,13 @@ export const RCP_MONITOR_TIMEOUT_MS = 300 * 1000;
 
 export function formatCachedRcpIdentity(status) {
   if (status?.available !== true) return "unavailable";
-  const version = typeof status.version === "string" && /^[A-Za-z0-9_./+-]{1,64}$/.test(status.version)
-    ? status.version : "unknown";
+  // Spinel NCP_VERSION is "identifier; platform; build". Keep the user-facing
+  // diagnostic to the identifier and baud; platform/build metadata is not
+  // needed to diagnose readiness and may contain unrelated build details.
+  const version = typeof status.version === "string" ? status.version.split(";", 1)[0].trim() : "";
+  const safeVersion = /^[A-Za-z0-9_./+-]{1,64}$/.test(version) ? version : "unknown";
   const baud = Number.isSafeInteger(status.baud) ? status.baud : "unknown";
-  return `${version}@${baud}`;
+  return `${safeVersion}@${baud}`;
 }
 
 export function classifyRcpReadiness(status, { requested = false, target = null, transactionId = null, baseline = null } = {}) {
@@ -43,8 +46,20 @@ export function classifyRcpReadiness(status, { requested = false, target = null,
     if (baseline && rcpTransactionFingerprint(status) === baseline) return { kind: "waiting", status };
     if (!transactionId || id !== transactionId.toLowerCase() || request !== "explicit") return { kind: "waiting", status };
     if (phase !== "complete") return { kind: "waiting", status };
+    // The package's firmware_version is a human-readable version (for example,
+    // "2.4.4"). The USB status also carries the exact identifier compiled
+    // into this device's embedded bundle. Verify against that value and tie it
+    // to the same bundle hash returned for the correlated transaction.
+    const expectedIdentifier = status.target_version;
+    const targetBaud = status.target_baud;
+    const targetId = typeof status.target_id === "string" && ID.test(status.target_id)
+      ? status.target_id.toLowerCase() : null;
+    const packageIdentifier = typeof target?.version === "string" && target.version.includes("/") &&
+      /^[A-Za-z0-9_./+-]{1,64}$/.test(target.version) ? target.version : null;
     const identityMatches = status.available === true && status.identity_source === "cached" && status.probe === "not_run" &&
-      typeof status.version === "string" && spinelIdentityMatches(status.version, target?.version) && status.baud === target?.baud &&
+      typeof expectedIdentifier === "string" && (packageIdentifier === null || packageIdentifier === expectedIdentifier) &&
+      targetId === id && Number.isSafeInteger(targetBaud) && targetBaud === target?.baud &&
+      typeof status.version === "string" && spinelIdentityMatches(status.version, expectedIdentifier) && status.baud === targetBaud &&
       status.transaction_observed_version === status.version && status.transaction_observed_baud === status.baud;
     return identityMatches ? { kind: "ready", status } : { kind: "waiting", status };
   }
