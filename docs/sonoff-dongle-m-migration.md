@@ -545,6 +545,9 @@ also needs invalid-flash-ID rejection before destructive erase operations.
 
 ## Future RCP work and Stage 5 disposition
 
+For current embedded RCP metadata, provenance gates, and replacement
+maintenance, see [Sonoff Dongle-M embedded RCP maintenance](sonoff-dongle-m-rcp-maintenance.md).
+
 Stage 5 abnormal-recovery qualification is complete for the recorded FI scope.
 The package uses the stock Sonoff-compatible bundled GBL as read-only
 application data; it is not a standalone MG24 flash segment.
