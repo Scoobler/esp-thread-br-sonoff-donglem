@@ -1,9 +1,7 @@
 # Sonoff Dongle-M embedded RCP maintenance
 
 This is the board-specific developer procedure for the embedded EFR32MG24
-Thread RCP used by the Sonoff Dongle-M. It does not authorize firmware
-redistribution. Keep the GBL private until its source provenance, redistribution
-permission, and attribution are recorded and approved.
+Thread RCP used by the Sonoff Dongle-M. The owner has accepted SONOFF’s written permission to embed the identified GBL in v3.0.0. Keep the standalone build input private. See the [provenance record](ci/sonoff-mg24-2.4.4.json) and [CI operating procedure](ci/dongle-m-releases.md).
 
 ## Current metadata layout
 
@@ -25,7 +23,7 @@ baud, and hash. The current values are checked or repeated elsewhere:
 | Bootloader baud (`115200`) | Descriptor has a field, but the bootloader transport currently uses its own constant in `dongle_m_rcp_bootloader.c` | Update both until consumers derive from the descriptor; confirm bootloader protocol compatibility |
 | GBL length (`120264`), SHA-256 and bundle ID | Length/SHA in `dongle_m_embedded_rcp.c`; CMake and CI independently pin length/SHA; manager transaction ID is the GBL SHA-256 | Replace the GBL and update all independent build checks. Keep runtime digest verification independent |
 | GBL header | Independent format checks in `dongle_m_embedded_rcp.c`, release verifier, and updater/recovery code | Change only if the actual GBL format changes; this is an integrity/type check, not version metadata |
-| Provenance and redistribution | Build workflow requires private approval inputs; permanent source reference and attribution are not yet recorded in public source | Confirm immutable origin, exact source hash, permissions, attribution, and any conditions before distribution |
+| Provenance and redistribution | Build workflow requires private approval inputs; the content-addressed source reference and notice are under `docs/ci/` | Confirm immutable origin, exact source hash, permissions, attribution, and any conditions before distribution |
 
 The production Web Flasher's corrected readiness path reads the exact target
 identifier, target baud, and target hash from the installed firmware's USB
@@ -126,10 +124,10 @@ python3 tools/release/create_upgrade_image.py \
 Replace each angle-bracket value with the reviewed candidate values. Do not
 reuse an effective SDK configuration. The current build workflow is
 `.github/workflows/build_dongle_m.yml`; it validates `MG24_REDISTRIBUTION_APPROVED`,
-`MG24_FIRMWARE_PATH`, `MG24_FIRMWARE_SHA256`, `MG24_FIRMWARE_VERSION`, and the
+`MG24_FIRMWARE_SHA256`, `MG24_FIRMWARE_VERSION`, and the
 release source-reference and attribution inputs `MG24_SOURCE_REFERENCE` and
 `MG24_ATTRIBUTION`. Changing the image requires deliberate updates to that
-workflow's fixed version/hash/size checks and copy filename; these checks remain
+release tooling's fixed version/hash/size checks and retained filename; these checks remain
 separate from the runtime SHA-256 check.
 
 If the retained DMPKG compatibility packages are also regenerated, use

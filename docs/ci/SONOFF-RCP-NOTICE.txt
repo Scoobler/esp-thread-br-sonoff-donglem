@@ -1,0 +1,1 @@
+Includes SONOFF EFR32MG24 OpenThread RCP firmware v2.4.4 (Spinel identifier SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4), redistributed with permission from SONOFF. The firmware remains subject to its respective copyright ownership and is separate from this project's open-source license.

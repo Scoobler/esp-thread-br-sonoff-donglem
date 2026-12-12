@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,7 +24,8 @@ class ProductionGuardTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sdkconfig.json"
             for contents, valid in [
-                ('{"ESP_BR_DONGLE_M_RCP_FAULT_INJECTION": false}', True),
+                (json.dumps(dict.fromkeys(validator.PRODUCTION_DISABLED, False)), True),
+                ('{"ESP_BR_DONGLE_M_RCP_FAULT_INJECTION": false}', False),
                 ('{"ESP_BR_DONGLE_M_RCP_FAULT_INJECTION": true}', False),
                 ('{"ESP_BR_DONGLE_M_RCP_FAULT_INJECTION": 0}', False),
                 ('{"ESP_BR_DONGLE_M_RCP_FAULT_INJECTION": "false"}', False),

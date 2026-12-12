@@ -1,399 +1,240 @@
 name: Build Sonoff Dongle-M OTBR
 
 on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, codex/donglem-network-led, 'release-candidate/**']
+    tags: ['v*']
   workflow_dispatch:
     inputs:
-      pages_release_tag:
-        description: 'Optional published tag (e.g. v2.3.0) to redeploy its existing firmware to GitHub Pages'
-        required: false
+      operation:
+        description: Read-only source validation or protected candidate build
+        type: choice
+        options: [validate, candidate]
+        default: validate
+        required: true
+      version:
+        description: Stable project version for a new candidate
         type: string
-  push:
-    branches:
-      - main
-      - codex/donglem-network-led
-    tags:
-      - 'v*'
-  pull_request:
-    branches:
-      - main
+        required: false
+
+      pages_release_tag:
+        description: Redeploy the existing latest public release to Pages
+        type: string
+        required: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: dongle-m-${{ (github.ref_type == 'tag' || inputs.pages_release_tag != '') && 'production' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   web_syntax:
-    name: Validate web JavaScript and host regressions
+    name: Validate source and release tools
     runs-on: ubuntu-latest
+    outputs:
+      route: ${{ steps.route.outputs.route }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v5
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Select one source for a release tag
+        id: route
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          python3 tools/release/qualified_release.py tag-route "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+      - name: Validate approved GitHub Actions workflows
+        run: |
+          diff -u <(printf '%s\n' .github/workflows/{build_dongle_m,check_upstream}.yml) \
+            <(git ls-files .github/workflows/)
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Check JavaScript module syntax
+      - name: Run browser and backup regressions
         run: |
           node --check site/flasher/flasher.js
-          node --check site/flasher/dmpkg.mjs
-          node --test site/flasher/tests/*.test.mjs
-      - name: Validate browser backup JavaScript
-        shell: bash
+          node --test site/{flasher,shared}/tests/*.test.mjs
+          python3 tools/release/package_js_tests.py --output "$RUNNER_TEMP/browser"
+          node --test "$RUNNER_TEMP/browser/backup_crypto.test.mjs"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run settings, Dongle-M and release regressions
         run: |
-          set -euo pipefail
-          python3 tools/release/package_js_tests.py \
-            --output /tmp/dongle-m-backup-js-tests
-          node --test /tmp/dongle-m-backup-js-tests/backup_crypto.test.mjs
-      - name: Run backup-contract regressions
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -m unittest discover \
-            -s components/esp_br_settings/tests -p 'test_*.py' -v
-      - name: Run release-packaging regressions
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -m unittest discover -s tools/release/tests -p 'test_*.py' -v
+          python -m pip install 'pytest>=8,<10'
+          python -m pytest -q tools/release/tests components/esp_br_settings/tests \
+            examples/common/thread_border_router/tests
 
   build:
-    name: Build Dongle-M firmware
-    if: github.event_name != 'workflow_dispatch' || inputs.pages_release_tag == ''
+    name: Build a downloadable firmware candidate
     needs: web_syntax
+    if: >-
+      needs.web_syntax.outputs.route == 'build' ||
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'candidate' &&
+       inputs.pages_release_tag == '' &&
+       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release-candidate/')))
+    outputs:
+      artifact: ${{ steps.artifact.outputs.name }}
+    environment: firmware-candidate
     runs-on: ubuntu-latest
-
     container:
       image: espressif/idf:v5.5.6
-
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version || github.ref_name }}
+      BUILD_DIR: examples/basic_thread_border_router/build-sonoff-dongle-m
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           submodules: recursive
-          fetch-depth: 0
-
-      - name: Configure Git safe directory
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The ESP-IDF container runs as a different user from checkout.
-          # Permit Git metadata reads only for this checked-out workspace.
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
-
-      - name: Validate approved GitHub Actions workflows
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          unapproved=()
-          while IFS= read -r workflow; do
-            case "${workflow}" in
-              .github/workflows/build_dongle_m.yml|.github/workflows/check_upstream.yml)
-                ;;
-              *)
-                unapproved+=("${workflow}")
-                ;;
-            esac
-          done < <(git ls-files -- .github/workflows/)
-
-          if (( ${#unapproved[@]} > 0 )); then
-            for workflow in "${unapproved[@]}"; do
-              echo "::error::Unapproved GitHub Actions workflow: ${workflow}"
-            done
-            echo "Approved workflow files: build_dongle_m.yml, check_upstream.yml"
-            exit 1
-          fi
-
-          echo "Approved GitHub Actions workflow allowlist validated."
-
-      - name: Configure Git and determine project version
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            PROJECT_VER="${GITHUB_REF_NAME}"
-          else
-            PROJECT_VER="$(git -C "${GITHUB_WORKSPACE}" describe --tags --always --dirty)"
-          fi
-
-          echo "PROJECT_VER=${PROJECT_VER}" >> "${GITHUB_ENV}"
-          echo "Building with PROJECT_VER=${PROJECT_VER}"
-
-      - name: Provision and verify the approved embedded MG24 image
-        shell: bash
-        env:
-          MG24_REDISTRIBUTION_APPROVED: ${{ vars.MG24_REDISTRIBUTION_APPROVED }}
-          MG24_FIRMWARE_PATH: ${{ vars.MG24_FIRMWARE_PATH }}
-          MG24_FIRMWARE_SHA256: ${{ vars.MG24_FIRMWARE_SHA256 }}
-          MG24_FIRMWARE_VERSION: ${{ vars.MG24_FIRMWARE_VERSION }}
-        run: |
-          set -euo pipefail
-          [[ "${MG24_REDISTRIBUTION_APPROVED:-}" == "true" ]] || { echo "::error::MG24 redistribution approval is not enabled"; exit 1; }
-          [[ "${MG24_FIRMWARE_VERSION:-}" == "2.4.4" ]] || { echo "::error::The bundled MG24 image must be OpenThread 2.4.4"; exit 1; }
-          [[ "${MG24_FIRMWARE_SHA256:-}" == "d134ae0b0d3082598cb89434212ec40043c37ab338e8ac5fefa48cfe672a2a5f" ]] || { echo "::error::The configured MG24 image hash is not the approved immutable image"; exit 1; }
-          [[ -f "${MG24_FIRMWARE_PATH:-}" ]] || { echo "::error::Configured MG24 source image is unavailable"; exit 1; }
-          printf '%s  %s\n' "${MG24_FIRMWARE_SHA256}" "${MG24_FIRMWARE_PATH}" | sha256sum --check --strict
-          mkdir -p .local/firmware
-          cp "${MG24_FIRMWARE_PATH}" .local/firmware/donglem_mg24_openthread_stable_2.4.4_115200.gbl
-          python3 tools/release/verify_dongle_m_rcp_firmware.py \
-            --firmware .local/firmware/donglem_mg24_openthread_stable_2.4.4_115200.gbl \
-            --expected-size 120264 \
-            --expected-sha256 d134ae0b0d3082598cb89434212ec40043c37ab338e8ac5fefa48cfe672a2a5f
-
-      - name: Build Dongle-M firmware
-        shell: bash
-        run: |
-          source /opt/esp/idf/export.sh
-          cd examples/basic_thread_border_router
-          idf.py -B build-sonoff-dongle-m \
-            -D SDKCONFIG=sdkconfig.sonoff_dongle_m \
-            -D SDKCONFIG_DEFAULTS=sdkconfig.defaults.sonoff_dongle_m \
-            -D PROJECT_VER="${PROJECT_VER}" \
-            build
-
-      - name: Reject development diagnostics in production sdkconfig
-        shell: bash
-        run: |
-          set -euo pipefail
-          source_sdkconfig="examples/basic_thread_border_router/sdkconfig.sonoff_dongle_m"
-          generated_sdkconfig="examples/basic_thread_border_router/build-sonoff-dongle-m/config/sdkconfig.json"
-          python3 tools/release/validate_no_fault_injection.py "${generated_sdkconfig}"
-          for option in \
-            CONFIG_ESP_BR_DONGLE_M_BOOTLOADER_DIAGNOSTIC \
-            CONFIG_ESP_BR_DONGLE_M_RCP_UPDATE_DIAGNOSTIC; do
-            if grep -qx "${option}=y" "${source_sdkconfig}"; then
-              echo "::error::Development diagnostic enabled in production sdkconfig: ${option}"
-              exit 1
-            fi
-            json_option="${option#CONFIG_}"
-            if grep -Eq "\"${json_option}\": true" "${generated_sdkconfig}"; then
-              echo "::error::Development diagnostic enabled in generated production sdkconfig: ${option}"
-              exit 1
-            fi
-          done
-          echo "Production source and generated sdkconfig diagnostics are disabled."
-
-      - name: Create merged flash image
-        shell: bash
-        run: |
-          source /opt/esp/idf/export.sh
-
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            FIRMWARE_NAME="sonoff-dongle-m-otbr-${GITHUB_REF_NAME}.bin"
-          else
-            FIRMWARE_NAME="sonoff-dongle-m-otbr-ci.bin"
-          fi
-
-          python3 tools/release/merge_dongle_m_image.py \
-            examples/basic_thread_border_router/build-sonoff-dongle-m \
-            --output "artifacts/${FIRMWARE_NAME}"
-
-      - name: Create persistent-settings-preserving USB upgrade image
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            UPGRADE_NAME="sonoff-dongle-m-otbr-${GITHUB_REF_NAME}-upgrade.bin"
-          else
-            UPGRADE_NAME="sonoff-dongle-m-otbr-ci-upgrade.bin"
-          fi
-          python3 tools/release/create_upgrade_image.py \
-            examples/basic_thread_border_router/build-sonoff-dongle-m \
-            --output "artifacts/${UPGRADE_NAME}"
-
-      - name: Validate the required MG24 source and attribution record
-        if: github.ref_type == 'tag'
-        shell: bash
+          persist-credentials: false
+      - name: Check version and embedded redistribution approval
         env:
           MG24_REDISTRIBUTION_APPROVED: ${{ vars.MG24_REDISTRIBUTION_APPROVED }}
           MG24_SOURCE_REFERENCE: ${{ vars.MG24_SOURCE_REFERENCE }}
           MG24_ATTRIBUTION: ${{ vars.MG24_ATTRIBUTION }}
+          MG24_FIRMWARE_SHA256: ${{ vars.MG24_FIRMWARE_SHA256 }}
+          MG24_FIRMWARE_VERSION: ${{ vars.MG24_FIRMWARE_VERSION }}
         run: |
-          set -euo pipefail
-          [[ "${MG24_REDISTRIBUTION_APPROVED:-}" == "true" ]] || { echo "::error::MG24 redistribution approval is not enabled"; exit 1; }
-          [[ -n "${MG24_SOURCE_REFERENCE:-}" ]] || { echo "::error::Provide the permanent MG24 firmware source reference before distribution"; exit 1; }
-          [[ -n "${MG24_ATTRIBUTION:-}" ]] || { echo "::error::Provide the approved MG24 attribution text before distribution"; exit 1; }
-
-      - name: Validate packaged image version metadata
-        shell: bash
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test ! -e "tools/release/qualified/$VERSION.json"
+          python3 tools/release/qualified_release.py distribution-gate
+      - name: Restore approved private build input
+        env:
+          MG24_GBL_PART_1: ${{ secrets.MG24_GBL_PART_1 }}
+          MG24_GBL_PART_2: ${{ secrets.MG24_GBL_PART_2 }}
+          MG24_GBL_PART_3: ${{ secrets.MG24_GBL_PART_3 }}
+          MG24_GBL_PART_4: ${{ secrets.MG24_GBL_PART_4 }}
+        run: python3 tools/release/provision_mg24.py restore
+      - name: Build from clean Dongle-M defaults
         run: |
-          set -euo pipefail
           source /opt/esp/idf/export.sh
-
-          expected="${PROJECT_VER}"
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            fresh="artifacts/sonoff-dongle-m-otbr-${GITHUB_REF_NAME}.bin"
-            upgrade="artifacts/sonoff-dongle-m-otbr-${GITHUB_REF_NAME}-upgrade.bin"
-          else
-            fresh="artifacts/sonoff-dongle-m-otbr-ci.bin"
-            upgrade="artifacts/sonoff-dongle-m-otbr-ci-upgrade.bin"
-          fi
-          extracted_app="$(mktemp)"
-          trap 'rm -f "${extracted_app}"' EXIT
-
-          # The merged Fresh image contains the OTA application at its
-          # ESP-IDF-generated flash address; Upgrade begins at that address.
-          dd if="${fresh}" of="${extracted_app}" bs=1 skip=$((0x20000)) status=none
-
-          for image in "${extracted_app}" "${upgrade}"; do
-            actual="$(python3 -m esptool --chip esp32 image_info --version 2 "${image}" | sed -n 's/^App version: //p')"
-            if [[ "${actual}" != "${expected}" ]]; then
-              echo "::error::Embedded application version for ${image} is '${actual:-missing}', expected '${expected}'"
-              exit 1
-            fi
-            echo "Verified embedded application version ${actual} in ${image}"
-          done
-
-      - name: Show firmware checksums
-        shell: bash
+          python3 tools/release/build_dongle_m.py --build-dir "$BUILD_DIR" --project-ver "$VERSION"
+      - name: Reject development diagnostics in production sdkconfig
         run: |
-          ls -lh artifacts/*.bin artifacts/*.sha256
-          cat artifacts/*.sha256
-
-      - name: Upload firmware artifacts
-        uses: actions/upload-artifact@v4
+          generated_sdkconfig="examples/basic_thread_border_router/build-sonoff-dongle-m/config/sdkconfig.json"
+          python3 tools/release/validate_no_fault_injection.py "${generated_sdkconfig}"
+      - name: Create merged flash image
+        run: |
+          source /opt/esp/idf/export.sh
+          python3 tools/release/merge_dongle_m_image.py "$BUILD_DIR" \
+            --output "candidate/sonoff-dongle-m-otbr-$VERSION.bin"
+      - name: Create persistent-settings-preserving USB upgrade image
+        run: |
+          python3 tools/release/create_upgrade_image.py "$BUILD_DIR" \
+            --output "candidate/sonoff-dongle-m-otbr-$VERSION-upgrade.bin"
+      - name: Show firmware checksums and verify the matched candidate
+        run: |
+          (cd candidate && sha256sum --check --strict ./*.sha256)
+          python3 tools/release/assemble_web_flasher.py --output candidate/site --release-dir candidate --version "$VERSION"
+          cp docs/ci/SONOFF-RCP-NOTICE.txt candidate/
+          cp docs/ci/SONOFF-RCP-NOTICE.txt candidate/site/
+          python3 tools/release/qualified_release.py pack "$VERSION" candidate promotion --source "$(git rev-parse HEAD)"
+          source /opt/esp/idf/export.sh
+          python3 -m esptool --chip esp32 image_info --version 2 "candidate/sonoff-dongle-m-otbr-$VERSION-upgrade.bin" > "$RUNNER_TEMP/image-info"
+          grep -Fx "App version: $VERSION" "$RUNNER_TEMP/image-info"
+          cat promotion/candidate.json >> "$GITHUB_STEP_SUMMARY"
+      - id: artifact
+        run: echo "name=dongle-m-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
         with:
-          name: sonoff-dongle-m-firmware
-          path: |
-            artifacts/*.bin
-            artifacts/*.sha256
+          name: ${{ steps.artifact.outputs.name }}
+          path: promotion/
+          retention-days: 30
           if-no-files-found: error
-          retention-days: 14
 
   release:
-    name: Publish tagged firmware release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    name: Publish the verified tag release
+    needs: [web_syntax, build]
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.web_syntax.result == 'success' &&
+      ((needs.web_syntax.outputs.route == 'prebuilt' && needs.build.result == 'skipped') ||
+       (needs.web_syntax.outputs.route == 'build' && needs.build.result == 'success'))
     runs-on: ubuntu-latest
+    environment: firmware-publication
     permissions:
       contents: write
-
+    env:
+      VERSION: ${{ github.ref_name }}
+      ROUTE: ${{ needs.web_syntax.outputs.route }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
-          fetch-depth: 1
-
-      - name: Download firmware artifacts
-        uses: actions/download-artifact@v4
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: needs.web_syntax.outputs.route == 'build'
         with:
-          name: sonoff-dongle-m-firmware
-          path: artifacts
-
-      - name: Validate release notes
-        id: release_notes
-        shell: bash
-        run: |
-          RELEASE_NOTES="docs/releases/${GITHUB_REF_NAME}.md"
-
-          if [[ ! -f "${RELEASE_NOTES}" ]]; then
-            echo "::error::Missing release notes: ${RELEASE_NOTES}"
-            echo
-            echo "Tagged releases require a version-specific GitHub Release body."
-            echo "Create ${RELEASE_NOTES} before pushing the release tag."
-            exit 1
-          fi
-
-          if [[ ! -s "${RELEASE_NOTES}" ]]; then
-            echo "::error::Release notes file is empty: ${RELEASE_NOTES}"
-            exit 1
-          fi
-
-          echo "path=${RELEASE_NOTES}" >> "${GITHUB_OUTPUT}"
-
-          echo "Using release notes:"
-          echo "  ${RELEASE_NOTES}"
-          echo
-          cat "${RELEASE_NOTES}"
-
-      - name: Create GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
-        with:
-          body_path: ${{ steps.release_notes.outputs.path }}
-          files: |
-            artifacts/*.bin
-            artifacts/*.sha256
-          fail_on_unmatched_files: true
+          name: ${{ needs.build.outputs.artifact }}
+          path: promotion
+      - name: Verify and publish without replacing assets
+        env:
+          MG24_REDISTRIBUTION_APPROVED: ${{ vars.MG24_REDISTRIBUTION_APPROVED }}
+          MG24_FIRMWARE_VERSION: ${{ vars.MG24_FIRMWARE_VERSION }}
+          MG24_FIRMWARE_SHA256: ${{ vars.MG24_FIRMWARE_SHA256 }}
+          MG24_SOURCE_REFERENCE: ${{ vars.MG24_SOURCE_REFERENCE }}
+          MG24_ATTRIBUTION: ${{ vars.MG24_ATTRIBUTION }}
+          QUALIFIED_PUBLICATION_APPROVAL: ${{ vars.QUALIFIED_PUBLICATION_APPROVAL }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release/publish_tag.py "$VERSION" "$ROUTE"
 
   pages_prepare:
-    name: Prepare published firmware website
-    # 'always' allows manual deployment even though build/release are skipped.
+    name: Prepare the verified published Web Flasher
+    needs: [web_syntax, release]
     if: >-
-      always() &&
-      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success') ||
-       (github.event_name == 'workflow_dispatch' && inputs.pages_release_tag != ''))
-    needs: [build, release]
+      !cancelled() && needs.web_syntax.result == 'success' &&
+      (needs.release.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+        inputs.operation == 'validate' && inputs.pages_release_tag != ''))
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      VERSION: ${{ inputs.pages_release_tag || github.ref_name }}
     steps:
-      - name: Check out flasher site
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
-          # A manual redeployment must use the corrected website source from
-          # main while reusing the immutable firmware assets of the release.
-          ref: ${{ github.ref_name }}
-
-      - name: Download firmware from this tagged build
-        if: github.event_name == 'push'
-        uses: actions/download-artifact@v4
-        with:
-          name: sonoff-dongle-m-firmware
-          path: artifacts
-
-      - name: Download firmware from an existing published release
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check current embedded redistribution approval
+        if: ${{ !startsWith(env.VERSION, 'v1.') && !startsWith(env.VERSION, 'v2.') }}
+        env:
+          MG24_REDISTRIBUTION_APPROVED: ${{ vars.MG24_REDISTRIBUTION_APPROVED }}
+          MG24_FIRMWARE_VERSION: ${{ vars.MG24_FIRMWARE_VERSION }}
+          MG24_FIRMWARE_SHA256: ${{ vars.MG24_FIRMWARE_SHA256 }}
+          MG24_SOURCE_REFERENCE: ${{ vars.MG24_SOURCE_REFERENCE }}
+          MG24_ATTRIBUTION: ${{ vars.MG24_ATTRIBUTION }}
+        run: python3 tools/release/qualified_release.py distribution-gate
+      - name: Check public release and select its matched site
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.pages_release_tag }}
         run: |
-          set -euo pipefail
-          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Expected a published semantic-version tag such as v2.3.0"
-            exit 1
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh release view --json tagName --jq .tagName)" = "$VERSION"
+          gh release download "$VERSION" --dir published
+          if [[ "$VERSION" == v[12].* ]]; then
+            python3 tools/release/assemble_web_flasher.py --version "$VERSION" --release-dir published --output pages
+          else
+            git checkout --detach "refs/tags/$VERSION"
+            python3 tools/release/qualified_release.py verify-published "$VERSION" published pages
           fi
-          mkdir -p artifacts
-          gh release download "${RELEASE_TAG}" \
-            --pattern "sonoff-dongle-m-otbr-${RELEASE_TAG}*.bin*" \
-            --pattern "sonoff-dongle-m-otbr-${RELEASE_TAG}*.dmpkg*" \
-            --dir artifacts
-
-
-      - name: Validate flasher JavaScript syntax
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --check site/flasher/flasher.js
-          node --check site/flasher/dmpkg.mjs
-          node --test site/flasher/tests/*.test.mjs
-
-      - name: Assemble GitHub Pages release site
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.pages_release_tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          python3 tools/release/assemble_web_flasher.py \
-            --output dist \
-            --release-dir artifacts \
-            --version "${RELEASE_TAG}"
-
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload GitHub Pages website
-        uses: actions/upload-pages-artifact@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
         with:
-          path: dist
+          path: pages
 
   pages:
-    name: Publish browser flasher to GitHub Pages
+    name: Deploy the verified Web Flasher
     needs: pages_prepare
-    # Explicit status check is required when upstream build/release jobs were
-    # intentionally skipped for a manual pages_release_tag redeployment.
-    if: ${{ always() && needs.pages_prepare.result == 'success' }}
+    if: ${{ !cancelled() && needs.pages_prepare.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -402,8 +243,5 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      # A separate job avoids the artifact discovery race when upload and
-      # deploy run back-to-back in the same job (actions/deploy-pages#451).
-      - name: Publish GitHub Pages
-        id: deployment
+      - id: deployment
         uses: actions/deploy-pages@v4
