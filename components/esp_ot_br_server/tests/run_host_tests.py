@@ -53,8 +53,11 @@ def main():
     header = (ROOT / 'private_include/esp_br_web_api.h').read_text()
     state = api[api.index('static const char s_ot_state'):api.index('/*------', api.index('static const char s_ot_state'))]
     epskc = api[api.index('static const char *epskc_state_to_string'):api.index('/**', api.index('static const char *epskc_state_to_string'))]
-    api = state + epskc + api[api.index('#define THREAD_REST_COLLECTION_LIMIT'):]
-    web = web[web.index('#define THREAD_REST_MAX_BODY'):web.index('/*-----------------------------------------------------\nNote: Http Server WEB-GUI API')]
+    status = api[api.index('static esp_err_t get_openthread_ipv6_properties'):api.index('static esp_err_t get_openthread_network_properties')]
+    api = state + epskc + status + api[api.index('#define THREAD_REST_COLLECTION_LIMIT'):]
+    stream_start = web.index('static esp_err_t stream_diagnostic_set')
+    stream = web[stream_start:web.index('static esp_err_t esp_otbr_network_diagnostics_get_handler', stream_start)]
+    web = web[web.index('#define THREAD_REST_MAX_BODY'):web.index('/*-----------------------------------------------------\nNote: Http Server WEB-GUI API')] + '\n' + stream
     base = base[base.index('cJSON *Timestamp2Json'):base.index('                       Set Thread dataset')]
     base = base[:base.rfind('/*------')]
     header = header[header.index('/** Internal Thread REST contract'):header.index('/*---------------------------------------------------------------------\n            ESP Thread Border Router Wer Server REST API')]
@@ -90,7 +93,7 @@ def main():
                 body = 'return 0;'
             mocks += f'{result} {name}({signature}) {{ {body} }}\n'
         (directory / 'openthread_mock.c').write_text(mocks)
-        (directory / 'rest_api.inc').write_text(header + '\n' + base + '\n' + api)
+        (directory / 'rest_api.inc').write_text('#define API_TAG "host-test"\n' + header + '\n' + base + '\n' + api)
         (directory / 'rest_web.inc').write_text(web)
         cjson = cjson_dir()
         flags = ['-std=gnu11', '-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',

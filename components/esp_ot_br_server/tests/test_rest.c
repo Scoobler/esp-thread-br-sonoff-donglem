@@ -5,6 +5,54 @@
 #include "rest_api.inc"
 #include "rest_web.inc"
 
+static unsigned s_diagnostic_lists_freed;
+static bool s_diagnostic_json_allocation_fails;
+
+void destroy_thread_diagnosticTlv_list(thread_diagnosticTlv_list_t *list)
+{
+    while (list) {
+        thread_diagnosticTlv_list_t *next = list->next;
+        free(list->diagTlv);
+        free(list);
+        s_diagnostic_lists_freed++;
+        list = next;
+    }
+}
+
+void destroy_thread_diagnosticTlv_set(thread_diagnosticTlv_set_t *set)
+{
+    while (set) {
+        thread_diagnosticTlv_set_t *next = set->next;
+        destroy_thread_diagnosticTlv_list(set->diagTlv_next);
+        free(set);
+        set = next;
+    }
+}
+
+cJSON *diagnosticTlv_node_convert2_json(const thread_diagnosticTlv_set_t *node)
+{
+    if (s_diagnostic_json_allocation_fails) return NULL;
+    cJSON *item = cJSON_CreateObject();
+    if (item) cJSON_AddStringToObject(item, "Rloc16", node->rloc16);
+    return item;
+}
+
+static thread_diagnosticTlv_set_t *make_diagnostic_set(unsigned routers)
+{
+    thread_diagnosticTlv_set_t *set = calloc(1, sizeof(*set));
+    thread_diagnosticTlv_set_t *tail = set;
+    for (unsigned i = 0; i < routers; i++) {
+        thread_diagnosticTlv_set_t *node = calloc(1, sizeof(*node));
+        thread_diagnosticTlv_list_t *list = calloc(1, sizeof(*list));
+        list->diagTlv = malloc(1);
+        snprintf(node->rloc16, sizeof(node->rloc16), "%04x", i);
+        node->diagTlv_next = list;
+        tail->next = node;
+        tail = node;
+    }
+    return set;
+}
+
 #undef assert
 #define assert(expression)                                               \
     do {                                                                 \
@@ -216,6 +264,53 @@ static void test_dataset(void)
     release(&req, json);
     mock_role = OT_DEVICE_ROLE_DISABLED;
 }
+
+static void test_mesh_local_prefix_status(void)
+{
+    thread_ipv6_status_t ipv6 = {0};
+    char prefix[OT_IP6_PREFIX_STRING_SIZE] = {0};
+    assert(get_openthread_ipv6_properties(esp_openthread_get_instance(), &ipv6) == ESP_OK);
+    assert(ipv6.mesh_local_prefix.mLength == 64);
+    assert(!memcmp(ipv6.mesh_local_prefix.mPrefix.mFields.m8,
+                   (const uint8_t[]){0xfd, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde}, 8));
+    assert(!memcmp(ipv6.mesh_local_prefix.mPrefix.mFields.m8 + 8, (const uint8_t[8]){0}, 8));
+    otIp6PrefixToString((const otIp6Prefix *)&ipv6.mesh_local_prefix, prefix, sizeof(prefix));
+    assert(!strcmp(prefix, "fd12:3456:789a:bcde::/64"));
+}
+
+static void test_diagnostic_stream_cleanup(void)
+{
+    s_diagnostic_lists_freed = 0;
+    s_diagnostic_json_allocation_fails = false;
+    mock_diagnostic_send_failure_after = -1;
+    mock_diagnostic_send_calls = 0;
+    for (unsigned repeat = 0; repeat < 30; repeat++) {
+        thread_diagnosticTlv_set_t *set = make_diagnostic_set(3);
+        httpd_req_t req = {0};
+        assert(stream_diagnostic_set(&req, set) == ESP_OK);
+        assert(s_diagnostic_lists_freed == (repeat + 1) * 3);
+        destroy_thread_diagnosticTlv_set(set);
+    }
+
+    thread_diagnosticTlv_set_t *set = make_diagnostic_set(3);
+    httpd_req_t req = {0};
+    mock_diagnostic_send_calls = 0;
+    mock_diagnostic_send_failure_after = 1; /* Fail while sending the second router. */
+    assert(stream_diagnostic_set(&req, set) == ESP_FAIL);
+    assert(s_diagnostic_lists_freed == 92); /* Two converted routers were released. */
+    destroy_thread_diagnosticTlv_set(set);
+    assert(s_diagnostic_lists_freed == 93);
+
+    set = make_diagnostic_set(2);
+    s_diagnostic_json_allocation_fails = true;
+    mock_diagnostic_send_calls = 0;
+    mock_diagnostic_send_failure_after = -1;
+    assert(stream_diagnostic_set(&req, set) == ESP_ERR_NO_MEM);
+    destroy_thread_diagnosticTlv_set(set);
+    assert(s_diagnostic_lists_freed == 95);
+    s_diagnostic_json_allocation_fails = false;
+}
+
 static void test_actions(void)
 {
     httpd_req_t req = request(HTTP_GET, "/api/actions", NULL, NULL, NULL);
@@ -292,6 +387,8 @@ int main(void)
     run_case("route_matrix", test_route_matrix);
     run_case("routing", test_routing);
     run_case("dataset", test_dataset);
+    run_case("mesh-local prefix status", test_mesh_local_prefix_status);
+    run_case("diagnostic stream cleanup", test_diagnostic_stream_cleanup);
     run_case("actions", test_actions);
     run_case("commissioner_and_energy", test_commissioner_and_energy);
     rest_collection_delete(&s_rest_actions, NULL, esp_openthread_get_instance());
