@@ -134,3 +134,19 @@ separate from the runtime SHA-256 check.
 
 If the retained DMPKG compatibility packages are also regenerated, use
 `tools/release/create_firmware_packages.py <build-dir> --mg24-image <gbl> --mg24-version <version> --mg24-baud <runtime-baud> --variants full upgrade` and run its package verification. Those package arguments are currently another metadata input, not the authoritative embedded bundle definition. Do not use DMPKG packaging as a replacement for the standard Full/Upgrade image tools above.
+
+## Accepted v3.0.0 engineering exception
+
+For the qualified v3.0.0 implementation, the project owner accepted the
+existing embedded-RCP metadata architecture and its completed maintainability
+audit. The single-source metadata refactor is deferred until a future embedded
+RCP replacement. This exception applies to the exact qualified v3.0.0 target;
+it does not remove the permanent requirement above. A future replacement still
+requires one authoritative metadata source, independent integrity and
+provenance validation, and the full review and qualification described here.
+
+The project owner also accepted the existing transaction-management
+architecture: the bundle hash remains the transaction identity, with no new
+operation nonce or protocol redesign required for v3.0.0. The physical
+qualification campaign is accepted as complete on its recorded evidence; no
+additional destructive testing is required for that implementation.
