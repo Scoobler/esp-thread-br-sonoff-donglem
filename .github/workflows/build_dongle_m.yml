@@ -74,6 +74,7 @@ jobs:
       - name: Run settings, Dongle-M and release regressions
         run: |
           python -m pip install 'pytest>=8,<10'
+          export IDF_PATH="$GITHUB_WORKSPACE/idf-host"
           python -m pytest -q tools/release/tests components/esp_br_settings/tests \
             examples/common/thread_border_router/tests
           export CJSON_PATH="$GITHUB_WORKSPACE/idf-host/components/json/cJSON"

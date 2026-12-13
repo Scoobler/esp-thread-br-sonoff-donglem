@@ -36,7 +36,9 @@ void vTaskDelay(unsigned n) { ticks += n; }
 UBaseType_t uxTaskGetStackHighWaterMark(void *p) { (void)p; return 4096; }
 int xTaskCreate(void (*fn)(void *), const char *name, unsigned stack, void *arg, unsigned priority, void *handle) {
     (void)name; (void)priority; (void)handle; assert(stack == USB_TASK_STACK_BYTES);
-    if (fail_task) return 0; fn(arg); return pdPASS;
+    if (fail_task) return 0;
+    fn(arg);
+    return pdPASS;
 }
 void vTaskDelete(void *p) { (void)p; }
 SemaphoreHandle_t xSemaphoreCreateBinary(void) { done = 0; return fail_semaphore ? NULL : &done; }
