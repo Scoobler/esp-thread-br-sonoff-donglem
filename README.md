@@ -309,6 +309,24 @@ Do not clear the recovery history indiscriminately or use development fault-inje
 
 </details>
 
+<details>
+<summary><strong>Installing an alternative MG24 RCP firmware</strong></summary>
+
+To deliberately install a different compatible OpenThread RCP version instead of the bundled image:
+
+1. Back up your Dongle-M settings and Active Thread dataset. The following procedure requires a Fresh installation and will erase the ESP32 configuration.
+2. Restore the original SONOFF ESP32 firmware using the [official SONOFF Dongle Flasher](https://dongle.sonoff.tech/sonoff-dongle-flasher/).
+3. Open the stock SONOFF Web UI and follow SONOFF's instructions to select Thread RCP Mode and install the desired compatible EFR32MG24 OpenThread RCP firmware (115,200 or 460,800 baud).
+4. Return to the [Dongle-M Web Flasher](https://scoobler.github.io/esp-thread-br-sonoff-donglem/) and choose **Fresh installation**.
+5. Leave **Also update the MG24 radio firmware** unchecked, then install the full firmware image.
+6. After startup, verify the detected RCP version and baud rate using the onboard Web UI or `dongle rcp-status` in the USB console. Restore your saved settings and Thread dataset as needed.
+
+A compatible RCP that responds correctly will be retained. Leaving the checkbox unchecked prevents an explicit update request, but does not disable automatic recovery: if the newly installed RCP is not detected as compatible, the firmware will attempt to recover using the bundled image.
+
+Matching the baud rate alone does not guarantee compatibility with every RCP version. Alternative firmware versions outside the tested combinations may require additional validation.
+
+</details>
+
 ## Alternative installation methods
 
 <details>
