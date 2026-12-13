@@ -1,150 +1,130 @@
-# Sonoff Dongle-M embedded RCP maintenance
+# Building the Dongle-M firmware from source
 
-This is the board-specific developer procedure for the embedded EFR32MG24
-Thread RCP used by the Sonoff Dongle-M. The owner has accepted SONOFF’s written permission to embed the identified GBL in v3.0.0. Keep the standalone build input private. See the [provenance record](ci/sonoff-mg24-2.4.4.json) and [CI operating procedure](ci/dongle-m-releases.md).
+This guide covers building the ESP32 OpenThread Border Router firmware and packaging the two standard installation images. The ESP32 application includes a SONOFF MG24 radio image for automatic recovery.
 
-## Current metadata layout
+If you just want to install or upgrade your Dongle-M, use the [Web Flasher](https://scoobler.github.io/esp-thread-br-sonoff-donglem/) or download the [published firmware](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases/latest). No separate radio download is needed.
 
-The current tree does not have one authoritative metadata definition. The
-compiled bundle descriptor is
-`examples/basic_thread_border_router/main/dongle_m_embedded_rcp.c`; the binary
-itself is supplied privately as
-`.local/firmware/donglem_mg24_openthread_stable_2.4.4_115200.gbl`. Its compiled
-descriptor contains the byte length, SHA-256, exact Spinel identifier, runtime
-baud, and bootloader baud. Production startup consumes its identifier, runtime
-baud, and hash. The current values are checked or repeated elsewhere:
+## 1. Set up ESP-IDF
 
-| Value | Current source and consumers | Replacement maintenance |
-| --- | --- | --- |
-| Hardware target | Dongle-M board profile in `sdkconfig.defaults.sonoff_dongle_m`; EFR32MG24 named in bundle path and board documentation | Keep the Sonoff Dongle-M/EFR32MG24 target explicit; a different radio or transport needs code and hardware review |
-| Human version (`2.4.4`) | Not in the compiled bundle descriptor. Repeated in `dongle_m_rcp_update.c`, `dongle_m_rcp_recovery.c`, CI and package metadata arguments | Update each checked value and generated package metadata; do not use this label as exact identity |
-| Exact Spinel identifier | `dongle_m_embedded_rcp.c`; consumed by `dongle_m_rcp_startup.c`, manager verification and USB status | Update the descriptor and verify actual post-install `NCP_VERSION` on hardware |
-| Runtime baud (`115200`) | Bundle descriptor; board sdkconfig/Kconfig default; recovery/update checks and packaging defaults | Update descriptor and all enforced runtime settings; retain 460800 as a supported detected compatibility rate where appropriate |
-| Bootloader baud (`115200`) | Descriptor has a field, but the bootloader transport currently uses its own constant in `dongle_m_rcp_bootloader.c` | Update both until consumers derive from the descriptor; confirm bootloader protocol compatibility |
-| GBL length (`120264`), SHA-256 and bundle ID | Length/SHA in `dongle_m_embedded_rcp.c`; CMake and CI independently pin length/SHA; manager transaction ID is the GBL SHA-256 | Replace the GBL and update all independent build checks. Keep runtime digest verification independent |
-| GBL header | Independent format checks in `dongle_m_embedded_rcp.c`, release verifier, and updater/recovery code | Change only if the actual GBL format changes; this is an integrity/type check, not version metadata |
-| Provenance and redistribution | Build workflow requires private approval inputs; the content-addressed source reference and notice are under `docs/ci/` | Confirm immutable origin, exact source hash, permissions, attribution, and any conditions before distribution |
+Install Git, Python 3 and [ESP-IDF v5.5.6](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32/get-started/), including the ESP32 toolchain. Activate the ESP-IDF environment before running the commands below.
 
-The production Web Flasher's corrected readiness path reads the exact target
-identifier, target baud, and target hash from the installed firmware's USB
-status, then verifies cached and transaction-observed Spinel identity. It must
-not assume that the newest release's embedded RCP matches historical releases
-or custom compatible firmware. `site/flasher/flasher-ui-state.mjs` retains an
-older hard-coded 2.4.4/115200 helper used only by its tests today; do not wire
-that helper into production readiness. The browser's 115200 ESP32 serial
-programming speed is a separate transport setting.
+From a Linux or macOS shell:
 
-Several `dongle_m_rcp_update.c` and `dongle_m_rcp_recovery.c` constants and
-DMPKG packaging fields belong to the older staged-image compatibility path.
-They are intentional independent constraints while that path remains in the
-tree; they are not proof that the embedded bundle metadata is single-source.
-Fixed values in regression fixtures are also deliberate test expectations.
-Package hashes, embedded runtime hashing, and source validation are independent
-integrity checks and must remain independent after any refactor.
-
-## Current replacement procedure
-
-Until the metadata refactor is approved and implemented, a replacement requires
-coordinated edits. Replacing only the GBL and changing one C definition is
-insufficient.
-
-1. Obtain an immutable, documented GBL source and confirm the exact target
-   hardware, human release version, full Spinel identifier, runtime baud,
-   bootloader baud, redistribution permission, required attribution, and any
-   licence conditions. Record the evidence privately. Do not add the binary to
-   Git.
-2. Place the approved file at
-   `.local/firmware/donglem_mg24_openthread_stable_<version>_<runtime-baud>.gbl`.
-   Compute its byte length and SHA-256. Verify its Gecko bootloader header and
-   compare the results to the provenance record.
-3. Update the source path in
-   `examples/basic_thread_border_router/main/CMakeLists.txt` and the compiled
-   bundle fields in `examples/basic_thread_border_router/main/dongle_m_embedded_rcp.c`.
-   Update the independent expected length/hash arguments in that CMake file and
-   `.github/workflows/build_dongle_m.yml`; update CI version/hash checks and
-   source filename if applicable.
-4. Review and update all applicable consumers: `dongle_m_rcp_bootloader.c`,
-   `dongle_m_rcp_update.c`, `dongle_m_rcp_recovery.c`,
-   `sdkconfig.defaults.sonoff_dongle_m`, `Kconfig.projbuild`,
-   `tools/release/create_firmware_packages.py`, release package invocation and
-   manifest checks. Do not change general 460800 detection, ESP32 USB baud,
-   or unrelated historic compatibility values merely because they resemble
-   an RCP baud.
-5. Update only test fixtures that represent the embedded target. Keep negative
-   and compatibility fixtures intact. Add validation proving CMake, firmware
-   metadata, generated manifests and browser status agree, while the linked
-   bytes still pass independent length/header/SHA checks.
-6. Build from a fresh directory with the documented Dongle-M build wrapper,
-   validate effective TREL and production diagnostics, and generate Full and
-   Upgrade images with the existing release tools. Confirm the GBL remains an
-   application-embedded payload and is not a standalone MG24 flash segment.
-   Verify offsets, hashes, manifest entries and matched browser packaging.
-7. Run focused host and browser regression suites, then perform targeted
-   physical qualification for first-baud detection, exact identity at the
-   declared runtime rate, compatible-RCP retention, automatic recovery and
-   explicit update if those paths are affected. A transport or boot protocol
-   change requires a separate implementation review and physical plan; metadata
-   edits alone cannot establish support.
-
-## Required architecture improvement
-
-Permanent requirement: embedded RCP firmware metadata has one authoritative
-source. Production consumers derive version, identity, baud and integrity
-information from that source or appropriately generated representations.
-Replacing an approved embedded RCP must not require discovering and manually
-updating duplicated version-specific constants across unrelated production
-code. Preserve independent integrity and provenance validation. The browser
-must derive the installed target from device status and must not assume it
-matches the newest release, historical releases or custom compatible firmware.
-
-Before a future replacement is treated as maintainable, engineering should
-approve a production refactor that defines embedded RCP metadata once and
-generates or consumes it in startup, the manager, status serialization,
-bootloader setup, package tooling, release validation, CI, and browser package
-generation. Keep independent artifact hash checks and provenance/permission
-gates. This audit identified the need; it did not implement production changes.
-
-The exact command forms are:
-
-```sh
-python3 tools/release/verify_dongle_m_rcp_firmware.py \
-  --firmware .local/firmware/donglem_mg24_openthread_stable_<version>_<baud>.gbl \
-  --expected-size <bytes> --expected-sha256 <sha256>
-python3 tools/release/build_dongle_m.py \
-  --build-dir examples/basic_thread_border_router/build-sonoff-dongle-m-<candidate> \
-  --project-ver <project-version>
-python3 tools/release/merge_dongle_m_image.py \
-  --output artifacts/<candidate>/sonoff-dongle-m-full.bin \
-  examples/basic_thread_border_router/build-sonoff-dongle-m-<candidate>
-python3 tools/release/create_upgrade_image.py \
-  --output artifacts/<candidate>/sonoff-dongle-m-upgrade.bin \
-  examples/basic_thread_border_router/build-sonoff-dongle-m-<candidate>
+```bash
+git clone --recurse-submodules https://github.com/Scoobler/esp-thread-br-sonoff-donglem.git
+cd esp-thread-br-sonoff-donglem
+idf.py --version
 ```
 
-Replace each angle-bracket value with the reviewed candidate values. Do not
-reuse an effective SDK configuration. The current build workflow is
-`.github/workflows/build_dongle_m.yml`; it validates `MG24_REDISTRIBUTION_APPROVED`,
-`MG24_FIRMWARE_SHA256`, `MG24_FIRMWARE_VERSION`, and the
-release source-reference and attribution inputs `MG24_SOURCE_REFERENCE` and
-`MG24_ATTRIBUTION`. Changing the image requires deliberate updates to that
-release tooling's fixed version/hash/size checks and retained filename; these checks remain
-separate from the runtime SHA-256 check.
+To build a particular release, check out its tag and update the submodules to match.
 
-If the retained DMPKG compatibility packages are also regenerated, use
-`tools/release/create_firmware_packages.py <build-dir> --mg24-image <gbl> --mg24-version <version> --mg24-baud <runtime-baud> --variants full upgrade` and run its package verification. Those package arguments are currently another metadata input, not the authoritative embedded bundle definition. Do not use DMPKG packaging as a replacement for the standard Full/Upgrade image tools above.
+## 2. Obtain the MG24 firmware
 
-## Accepted v3.0.0 engineering exception
+The build needs the exact SONOFF EFR32MG24 OpenThread RCP GBL used by this project. The standalone file is not included in the Git repository. SONOFF has kindly granted permission for its inclusion in our distributed ESP32 firmware images.
 
-For the qualified v3.0.0 implementation, the project owner accepted the
-existing embedded-RCP metadata architecture and its completed maintainability
-audit. The single-source metadata refactor is deferred until a future embedded
-RCP replacement. This exception applies to the exact qualified v3.0.0 target;
-it does not remove the permanent requirement above. A future replacement still
-requires one authoritative metadata source, independent integrity and
-provenance validation, and the full review and qualification described here.
+SONOFF provides radio firmware through its [Dongle Flasher](https://dongle.sonoff.tech/sonoff-dongle-flasher/). Obtain the matching GBL from SONOFF and check it against the following details. If you cannot obtain the exact file, contact SONOFF or open a GitHub issue before attempting a source build; there is no verified direct download link for this particular binary in this guide.
 
-The project owner also accepted the existing transaction-management
-architecture: the bundle hash remains the transaction identity, with no new
-operation nonce or protocol redesign required for v3.0.0. The physical
-qualification campaign is accepted as complete on its recorded evidence; no
-additional destructive testing is required for that implementation.
+| Property | Required value |
+| --- | --- |
+| Device | Dongle-M, EFR32MG24 |
+| RCP version | 2.4.4 |
+| Runtime and bootloader baud | 115200 |
+| Spinel identity | `SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4` |
+| File size | 120264 bytes |
+| SHA-256 | `d134ae0b0d3082598cb89434212ec40043c37ab338e8ac5fefa48cfe672a2a5f` |
+
+The version number alone is not sufficient: different builds with the same version label may have different contents.
+
+Create the firmware directory and copy the downloaded GBL to the filename expected by the build:
+
+```bash
+mkdir -p .local/firmware
+cp /path/to/downloaded.gbl .local/firmware/donglem_mg24_openthread_stable_2.4.4_115200.gbl
+```
+
+Replace `/path/to/downloaded.gbl` with the actual path to your file.
+
+Verify it before building:
+
+```bash
+python3 tools/release/verify_dongle_m_rcp_firmware.py \
+  --firmware .local/firmware/donglem_mg24_openthread_stable_2.4.4_115200.gbl \
+  --expected-size 120264 \
+  --expected-sha256 d134ae0b0d3082598cb89434212ec40043c37ab338e8ac5fefa48cfe672a2a5f
+```
+
+The build also performs this check automatically. A missing or different GBL will stop the build. Do not bypass the check.
+
+See the [radio firmware record](ci/sonoff-mg24-2.4.4.json) and [SONOFF copyright notice](ci/SONOFF-RCP-NOTICE.txt) for details.
+
+## 3. Build the firmware
+
+Run the board-specific build wrapper from the repository root, with ESP-IDF active:
+
+```bash
+build_dir=examples/basic_thread_border_router/build-sonoff-dongle-m
+
+python3 tools/release/build_dongle_m.py --build-dir "$build_dir"
+```
+
+The wrapper selects the ESP32 target, uses the Dongle-M board defaults, and checks the resulting SDK configuration. Use a new build directory for each clean build; the wrapper will not reuse an existing effective SDK configuration.
+
+You can set a custom build version with the optional `--project-ver` argument.
+
+## 4. Create the installation images
+
+```bash
+python3 tools/release/merge_dongle_m_image.py "$build_dir" \
+  --output artifacts/sonoff-dongle-m-full.bin
+
+python3 tools/release/create_upgrade_image.py "$build_dir" \
+  --output artifacts/sonoff-dongle-m-upgrade.bin
+```
+
+Both tools generate a matching SHA-256 checksum file.
+
+| Image | Flash offset | Use |
+| --- | --- | --- |
+| `sonoff-dongle-m-full.bin` | `0x0` | Fresh installation, after a full-chip erase |
+| `sonoff-dongle-m-upgrade.bin` | `0x20000` | Settings-preserving update of a compatible existing installation |
+
+See the [README's alternative installation methods](../README.md#alternative-installation-methods) for manual flashing instructions. Back up your settings and Thread dataset first.
+
+For flashing individual ESP-IDF components, use the generated `flash_args` or `flasher_args.json` in the build directory.
+
+## 5. Test your build
+
+Check startup, RCP detection, Thread attachment, Ethernet and Wi-Fi, the onboard Web UI and USB management. If you intend to use the Upgrade image, verify that the existing settings and Thread dataset survive the upgrade.
+
+A local build is not automatically equivalent to a published, hardware-tested release. Test your changes on suitable hardware before using them in a working Thread network.
+
+## Maintainer notes: changing the embedded radio image
+
+<details>
+<summary><strong>RCP integration and release maintenance</strong></summary>
+
+Changing the bundled radio firmware is different from installing an alternative compatible RCP on an individual Dongle-M. The latter does not require rebuilding the ESP32 firmware; see the [README](../README.md#mg24-radio-firmware).
+
+The embedded radio metadata currently appears in several parts of the code and build tooling. Before replacing the bundled image, consolidate its metadata into a single source used by the relevant production consumers, while preserving independent integrity checks. This improvement is deferred for the existing v3.0.0 bundle.
+
+The following areas need review when changing the embedded image:
+
+| Area | Files or settings |
+| --- | --- |
+| Embedded bytes, identity, baud and digest | `examples/basic_thread_border_router/main/dongle_m_embedded_rcp.c` and `CMakeLists.txt` |
+| Radio startup and recovery | `dongle_m_rcp_startup.c`, `dongle_m_rcp_update.c`, `dongle_m_rcp_recovery.c` and `dongle_m_rcp_bootloader.c` |
+| Board defaults | `sdkconfig.defaults.sonoff_dongle_m` and `Kconfig.projbuild` |
+| Build and release verification | `.github/workflows/build_dongle_m.yml`, `tools/release/` and the firmware record under `docs/ci/` |
+| Browser and regression tests | Installed-device USB status, bundle verification and version-specific fixtures |
+
+Record the exact GBL size, SHA-256, Spinel identity, runtime baud and bootloader baud. Confirm distribution permission and attribution before including a replacement in public firmware.
+
+Keep the browser's update verification based on the installed firmware's reported target rather than a hard-coded latest version. The bundle hash identifies the existing update transaction; the current transaction design does not require a protocol redesign merely to replace the embedded image.
+
+Retain automatic detection at both supported runtime baud rates. The ESP32 USB programming speed is separate from the MG24 UART and bootloader speeds.
+
+Use the standard Full and Upgrade image tools, rather than the historical DMPKG package format. Run the host and browser regression tests and check radio retention, automatic recovery and explicit updating on hardware whenever the radio implementation changes.
+
+For the official CI workflow, see the [release guide](ci/dongle-m-releases.md).
+
+</details>
