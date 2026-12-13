@@ -305,8 +305,6 @@ The first command reports radio status. The second explicitly requests installat
 
 Recovery uses persisted attempt tracking and is bounded to three attempts per recovery episode. A failed or interrupted update does not cause an unlimited reboot loop. If recovery is exhausted, inspect status and logs over USB before taking further action. The device may need deliberate recovery or restoration using SONOFF's official tools.
 
-Do not clear the recovery history indiscriminately or use development fault-injection procedures on a normal installation.
-
 </details>
 
 <details>
@@ -466,39 +464,16 @@ Use the generated ESP-IDF flash metadata rather than hard-coding these addresses
 <details>
 <summary><strong>Building from source and packaging firmware</strong></summary>
 
-The validated ESP-IDF version is **v5.5.6**. Install the matching ESP-IDF environment using [Espressif's instructions](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32/get-started/).
+The [source build guide](docs/sonoff-dongle-m-rcp-maintenance.md) walks through setting up ESP-IDF, preparing the radio firmware, building the ESP32 application and generating the Full and Upgrade images.
 
-```bash
-git clone --recurse-submodules https://github.com/Scoobler/esp-thread-br-sonoff-donglem.git
-cd esp-thread-br-sonoff-donglem
-```
-
-**Build input:** the official MG24 GBL is embedded in the application, but the standalone GBL is not committed to this repository. Obtain the exact approved SONOFF input separately and follow the [RCP maintenance guide](docs/sonoff-dongle-m-rcp-maintenance.md) and [provenance record](docs/ci/sonoff-mg24-2.4.4.json). The build checks the expected file length and SHA-256 and fails if the input is absent or different. Do not substitute an arbitrary GBL or bypass the verification.
-
-With the ESP-IDF environment active, use a new build directory:
-
-```bash
-build_dir=examples/basic_thread_border_router/build-sonoff-dongle-m
-
-python3 tools/release/build_dongle_m.py --build-dir "$build_dir"
-
-python3 tools/release/merge_dongle_m_image.py "$build_dir" \
-  --output artifacts/sonoff-dongle-m-full.bin
-
-python3 tools/release/create_upgrade_image.py "$build_dir" \
-  --output artifacts/sonoff-dongle-m-upgrade.bin
-```
-
-The production build wrapper regenerates the effective SDK configuration from board defaults and validates the resulting configuration. The image tools use the generated flash metadata and produce checksum sidecars. The standard images do not require DMPKG packages.
-
-For direct component flashing, use the generated `flash_args` or `flasher_args.json` for that particular build.
+You will need ESP-IDF v5.5.6 and the matching SONOFF MG24 GBL file. The standalone GBL is not included in the repository; the guide provides the required filename, size and checksum. A matching download must be obtained separately. If you simply want to install the firmware, use the published images instead — they already include the RCP.
 
 </details>
 
 <details>
 <summary><strong>CI, release integrity and validation</strong></summary>
 
-GitHub Actions validates the browser, settings, host harnesses and release tooling. Protected candidate builds compile the firmware with the verified private radio input, create both standard binaries and assemble the matching Web Flasher. Candidate artifacts are downloadable without updating the public release.
+GitHub Actions validates the browser, settings, host harnesses and release tooling. Candidate builds verify the MG24 firmware, compile the ESP32 application, create both standard images and assemble the matching Web Flasher. Candidate artifacts are downloadable without updating the public release.
 
 Version tags support automated builds and publication, or promotion of an explicitly qualified, previously built artifact set. The public release and Web Flasher must reference the same firmware hashes. Build timestamps can change binary hashes; a successful rebuild does not automatically establish byte-for-byte equivalence with a physically tested candidate.
 
@@ -514,7 +489,7 @@ See the [CI and release guide](docs/ci/dongle-m-releases.md) and the [Actions hi
 | --- | --- |
 | [Settings and REST API](docs/br-settings.md) | Configuration keys, diagnostics and backup format |
 | [CI and release procedure](docs/ci/dongle-m-releases.md) | Build inputs, validation and publication |
-| [Embedded RCP maintenance](docs/sonoff-dongle-m-rcp-maintenance.md) | Radio firmware integration and verification |
+| [Building from source](docs/sonoff-dongle-m-rcp-maintenance.md) | Build instructions and radio firmware integration |
 | [Changelog](CHANGELOG.md) | Changes across releases |
 | [Release history](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases) | Downloads and version-specific notes |
 
@@ -524,7 +499,7 @@ This project is built on the excellent work of [Espressif](https://www.espressif
 
 Thank you to **SONOFF and the Dongle team** for supplying the official MG24 OpenThread RCP firmware and granting permission for its inclusion and redistribution within the project firmware. The embedded radio firmware remains subject to its respective copyright ownership and is separate from the project's open-source licence. See the [SONOFF RCP notice](docs/ci/SONOFF-RCP-NOTICE.txt). This permission does not imply endorsement or official support.
 
-Special thanks to **Igor Sweet** and **[@mRgAmEwAtCh](https://github.com/mRgAmEwAtCh)** for their contributions to the project. Thanks also to everyone testing firmware on real hardware, reporting issues, sharing diagnostic results, suggesting improvements and helping other users in the community. Those contributions make a real difference to the quality and reliability of the firmware.
+Special thanks to **[Igor Sweet](https://github.com/igor-sweet)** and **[@mRgAmEwAtCh](https://github.com/mRgAmEwAtCh)** for their contributions to the project. Thanks also to everyone testing firmware on real hardware, reporting issues, sharing diagnostic results, suggesting improvements and helping other users in the community. Those contributions make a real difference to the quality and reliability of the firmware.
 
 Issues, constructive feedback and pull requests are welcome. Please see the [contributors](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/graphs/contributors) and [issue tracker](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/issues) for the wider community's work.
 
