@@ -72,9 +72,11 @@ docs/_build
 # Local hardware-test bundles
 /artifacts/
 
-# MG24 firmware redistribution is not yet established. Local test or supplied
-# Gecko Bootloader images must not enter the repository.
+# Standalone MG24 firmware inputs (embedded release images are distributed separately)
 *.gbl
+
+# Local development, engineering records and private build inputs
+/.local/
 
 # Local maintenance prompt
 /LOCAL_*.md

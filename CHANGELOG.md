@@ -7,250 +7,40 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-- Shortened Web Flasher RCP monitoring to five minutes while keeping timeout outcomes unconfirmed and settings gated; format full cached Spinel identities safely and verify requested updates against the firmware-reported embedded identifier, bundle hash and baud.
-- Verify the embedded RCP identifier and runtime baud before a transaction can complete, and protect persisted retry history from concurrent management writes and restarts.
-- Reject browser-originated cross-origin mutations on Dongle-M management APIs, validate JSON media types, and clear avoidable browser backup crypto byte buffers after use.
-- Fix Dongle-M startup rejecting all RCPs before probing by wiring the embedded target identity and baud into production manager initialization; retain compatible radios and preserve exact post-update verification.
+### Added
+
+- USB management in the Web Flasher for device settings, Wi-Fi configuration, the Active Thread dataset, and encrypted backup and selective restore.
+- Automatic recovery of a missing or incompatible MG24 OpenThread RCP using the embedded SONOFF firmware. Compatible radios are retained by default.
+- Optional installation of the bundled MG24 firmware through the Web Flasher or the `dongle update-rcp` console command, with verified post-install identity and baud rate.
+- Radio update and recovery status, including LED indications and USB diagnostics.
+- Downloadable CI candidates and support for publishing the exact hardware-qualified firmware and matching Web Flasher without rebuilding.
 
 ### Changed
 
-- Explain legacy USB backup detection timeouts without misidentifying firmware,
-  wait for correlated MG24 update completion before reporting installation
-  complete, and block disruptive management writes/restarts while radio
-  programming or verification is active. Rename the Wi-Fi action to “Save and
-  restart” and bring successful restore feedback into view.
-
-- Add explicit Save and restart actions for Device and Wi-Fi settings. Restart
-  only when a successful result requires it, then reconnect to the same
-  Dongle-M, refresh the settings and verify their readback. Restore now applies
-  the same restart workflow, verifies selected sections before completion, and
-  keeps raw restart result codes in the technical log.
-
-- Restore selected device, Wi-Fi and Advanced Thread settings while OpenThread
-  is still waiting for a backbone, then restart and reconnect before restoring
-  a Thread dataset. Keep live OpenThread and dataset operations lock-protected;
-  simplify the guided restore to one contextual acknowledgement.
-
-- Make the Web Flasher warning follow Fresh or Upgrade selection, style the
-  Wi-Fi SSID field consistently, and select backup sections from non-sensitive
-  firmware availability. Restore now reports confirmed outcomes and can guide
-  a confirmed two-step restore while a fresh device is being provisioned.
-  Targeted physical qualification is required.
-
-### Added
-
-- Integrate the production Web Flasher with USB device management, settings,
-  Wi-Fi, Thread dataset, encrypted backup and selective restore. Preserve the
-  Fresh and settings-preserving Upgrade images, and expose an explicit
-  post-install request for the embedded MG24 updater. Physical Stage 8
-  qualification is pending.
-
-### Changed
-
-- Simplify the Web Flasher into Flash / Update and Settings tabs, guide Fresh
-  and Upgrade through optional backup, and move backup and restore into
-  accessible dialogs. Sensitive fields are masked by default. Stage 8 usability
-  requalification is required before physical acceptance.
-
-- Add shared USB management services for hostname and backbone settings,
-  Wi-Fi configuration, active Thread datasets, and v1 backup/restore. Backup
-  transfers use bounded integrity-checked chunks and a single explicit restore
-  commit; encrypted sensitive sections remain browser-side. Stage 7 hardware
-  qualification is pending.
-
-- Give the Dongle-M a board-owned UART console reader with bounded command
-  queuing, explicit BUSY replies and a fresh challenge before USB management
-  activation. Preserve coalesced console input after the normal CLOSE release
-  fence and add bounded abnormal-return input quarantine. Physical qualification
-  remains pending.
-
-- Make the private USB-management console return deterministic after a normal
-  CLOSE: firmware retains UART receive ownership through a fresh release token,
-  and the browser waits for its matching console-return marker before resuming
-  raw-console monitoring. Hardware qualification remains pending.
-
-- Recover the browser serial reader from bounded non-fatal stream errors and
-  require a fresh console prompt after data loss. Hardware retesting is pending.
-
-- Synchronize browser USB management with the console prompt after a session,
-  answering fragmented cursor-position queries before reactivation. Physical
-  validation of this browser change is pending.
-
-- Strengthen the private fault-hold NVS preflight to validate structured page
-  and entry state and recognize independently verified unused namespaces.
-
-- Fail the release build if the generated configuration does not explicitly
-  disable private RCP fault injection.
-
-- Initialize normal USB management connections with separately awaited RTS
-  false then DTR false calls, following a physically tested non-resetting
-  sequence. The integrated browser change still requires hardware retesting.
-
-- Recover browser USB management after a session deadline even if heartbeat
-  transmission is suspended; reject stale queued operations and restore raw
-  monitoring before a new session. Physical validation is still required.
-
-- Share one browser serial reader between raw monitoring and USB management,
-  preserving trailing console output across repeated sessions. Simulated
-  regression tests passed; hardware validation remains outstanding.
-
-- Move the USB management session to a dedicated task with bounded
-  session buffers, checked UART writes, and HELLO negotiation before session
-  establishment. This change still requires target and hardware validation.
-
-### Added
-
-- Private Stage 5 candidate: activate the common embedded-RCP manager at
-  startup. It retains working 115200/460800 Spinel RCPs, performs verified
-  bounded bundled recovery after exhausted detection, and honours persisted
-  `dongle update-rcp` requests through a controlled restart. The application
-  embeds the authorised GBL, requires no `rcp_fw`/DMPKG state, reconciles
-  interrupted transfers and holds a console-visible fault after three durable
-  failed attempts. Full (`0x0`) and Upgrade (`0x20000`) images use the same
-  application while preserving protected flash regions. This remains private
-  hardware-validation work and is not a release.
-- Stage 5 pre-flash review: candidate source `54be719eebe2c7edf14080b1448abfeb945e4097`,
-  branch `stage5/embedded-rcp-private`, ESP-IDF v5.5.6, project identity
-  `v3.0.0-stage5-private`. The Full/Upgrade artifacts contain identical
-  application bytes in both OTA slots and use the public six-partition table
-  without `rcp_fw`. Upgrade packaging now rejects the legacy appended `rcp_fw`
-  layout. Strict-warning Zig 0.14.1 ASan/UBSan manager harness and targeted
-  image-package tests passed. No hardware validation has been performed for
-  Stage 5.
-
-- Stage 5 physical qualification passed all 51 applicable functional checks on
-  candidate `54be719eebe2c7edf14080b1448abfeb945e4097`. Direct v2.4.1
-  upgrades retained configuration, Wi-Fi, Thread dataset and existing RCPs at
-  115200 and 460800 baud. Full installations retained compatible RCPs;
-  Ethernet, Wi-Fi, Web UI, Home Assistant/Matter and bidirectional TREL passed.
-  Explicit bundled replacement, same-version reinstall, Full and Upgrade
-  Zigbee-to-Thread conversion, software reboots and cold cycles passed. The
-  explicit replacement transferred the GBL in 17.57 s, verified Spinel in
-  18.33 s and reached Thread-router operation in 23.88 s. Zigbee conversion
-  is a Fresh-installation case because Sonoff Zigbee installation replaces the
-  ESP32 image; settings preservation is not applicable. No failures occurred.
-  This is private engineering evidence and is not a release authorization.
-
-- Remaining abnormal-recovery qualification is proposed as development-only
-  fault injection around the production manager and real NVS adapter: reset
-  after durable attempt commit, simulated bootloader/XMODEM transport errors,
-  post-transfer verification failure, persistent three-attempt exhaustion and
-  explicit recovery. The proposal excludes production builds and deliberately
-  avoids interrupting a real MG24 flash write; simulated outcomes do not count
-  as evidence of a genuine interrupted transfer.
-- Private FI Upgrade candidate `v3.0.0-stage5-fi` was built from source
-  `0b7d255f25656ef1aeb4261607f3cc62e60e8dfa` with ESP-IDF v5.5.6. It uses a
-  separate fault-state NVS namespace, default-denies real MG24 installation,
-  and permits it only after durable transaction-specific `dongle-rcp-fi recover`.
-  Artifact SHA-256:
-  `e1e6171c74e3d063a5765d0be44e66fd43fc1ca714a7f4a36de8fe7ad74976d5`.
-  This private artifact is unflashed and not publishable.
-- Stage 5 abnormal-recovery qualification passed all **66 applicable FI checks**
-  on candidate `85928575`. It covered durable pre-install and simulated
-  post-transfer restarts, simulated transport and verification failures,
-  persistent attempts across cold cycles, three-attempt exhaustion, fault LED,
-  console access and backbone/OpenThread inhibition. Authorised recovery then
-  uploaded the GBL in 16.552 s, released UART at 16.752 s and verified v2.4.4
-  at 115200 baud at 17.312 s; the explicit transaction completed with
-  attempts=1, error=0 and consumed authorisation. Thread leader, bidirectional
-  TREL and zero outbound failures were confirmed. The captured transaction
-  immediately before recovery was verification-pending at attempts=2, not
-  exhausted; the record does not claim a physical exhausted-to-explicit path.
-  Software/cold reboots did not repeat installation. The FI and manager state
-  were cleared, and the normal Stage 5 Upgrade restored settings, RCP, Thread,
-  WebUI and TREL with FI commands absent.
-- Stage 5 closeout remains limited by the absence of a genuine interrupted
-  MG24-write experiment and by no physical clear-while-RCP-unavailable FI
-  interlock test. The existing RCP-status UART-ownership diagnostic follow-up
-  remains retained. Subject to review, accept Stage 5 and locally integrate
-  into `development/dongle-m-v3`; do not publish, tag or begin Stage 6.
-
-- Stage 4 v2.4.1-origin upgrade candidate `v3.0.0-dev-v241-safe` passed all
-  14 agreed Dongle-M hardware checks, including RCP retention at 115200 and
-  460800, live TREL traffic, persistent inactive requests and bounded fault
-  handling. This is unreleased development evidence; automatic embedded RCP
-  recovery remains inactive.
-
-- Add early Dongle-M console and fault-LED initialization with `dongle
-  rcp-status` diagnostics and a persisted `dongle update-rcp` request. The
-  embedded-RCP manager remains inactive: the command does not restart or flash
-  the MG24, and an RCP fault keeps the USB console available while blocking
-  backbone and OpenThread startup. This development work requires controlled
-  activation and hardware qualification before use.
-
-- Add a fail-closed Dongle-M effective-SDK-configuration validator and clean
-  candidate-build wrapper. They preserve released board features, including
-  TREL, settings, console, networking and the board Web-UI gate, from stale
-  generated configuration reuse. This remains development work pending
-  hardware validation.
-
-- Checkpoint 4 rev3: add an always-enabled, Dongle-M-specific MG24 RCP
-  recovery controller. It validates the staged DMPKG1 package and bundled GBL,
-  persists package identity and installation state in a board-scoped NVS
-  namespace, records the attempt before Gecko/XMODEM entry, verifies the exact
-  target Spinel identity at 460800 baud, and stops after three attempts per
-  package/recovery episode. Rev3 recovery and compatible-RCP retention were
-  hardware validated in the recorded acceptance stages; it remains unreleased.
-- Add optional `+RCP` authorization for eligible older stock
-  `SL-OPENTHREAD/2.4.4` firmware. Standard packages recover an unavailable or
-  incompatible RCP but retain a working compatible RCP; `+RCP` packages may
-  upgrade only the known older stock identity and never downgrade newer or
-  unknown custom firmware.
-- Keep the four DMPKG1 package variants, including both `+RCP` packages,
-  populated with the bundled MG24 payload. The payload is staged in `rcp_fw`;
-  it is not added to the merged ESP32 flash-at-0 image.
-- Add an uninvoked, Dongle-M-specific MG24 Gecko Bootloader XMODEM-CRC
-  transfer backend. It streams and verifies staged SPIFFS metadata and GBL
-  SHA-256 before taking UART1, and verifies Spinel at 460800 baud after a
-  transfer. The production controller now invokes this validated backend only
-  after its persistent recovery state is committed.
-- Add an inactive, Sonoff-specific MG24 Gecko Bootloader control interface.
-  It owns UART1 only for an explicit session, sends the documented carriage
-  return, verifies the complete `BL >` menu prompt, then releases UART1 and
-  returns GPIO12 to a pulled-down input. It does not transfer firmware, alter
-  normal Spinel startup, or run automatically.
-- Add DMPKG1 Web Flasher integration: schema and per-segment
-  SHA-256 validation before any erase/write, explicit ESP32 flash offsets, and
-  normal or `+RCP` package selection through one MG24 checkbox. The browser
-  only stages bundled MG24 data in ESP32 `rcp_fw` storage; it never contacts or
-  flashes the MG24.
-- Extend tagged-release packaging to publish the four checksum-pinned DMPKG1
-  variants and their checksums when the required MG24 source metadata is
-  configured. Legacy v2.3.0 raw `.bin` files remain supported by the flasher.
-
-### Validation
-
-- Added browser-package tests with synthetic MG24 storage fixtures, plus
-  DMPKG1 builder validation. Checkpoint 4 rev3 hardware testing passed 28 of
-  34 acceptance checks: automatic Zigbee-to-Thread recovery (13/13), already
-  upgraded RCP handling (3/3), stock 115200 RCP retention (6/6), and normal
-  border-router operation (6/7). Controlled interrupted-installation and
-  persistent-retry fault handling remain deferred and are not release-validated.
-- Checkpoint 3B engineering baseline: a production candidate using MG24
-  OpenThread 2.4.5 at 460800 baud passed 22/22 acceptance tests; the original
-  Sonoff MG24 OpenThread 2.4.4 at 115200 baud passed 16/16 regression tests.
-  An explicitly enabled diagnostic migration from the stock 115200-baud RCP
-  to the embedded 460800-baud RCP passed 16/16 post-migration regression tests
-  and did not repeat after reboot. This is hardware-validation evidence for a
-  local engineering baseline, not a released automatic-update policy.
-- The diagnostic migration remains deliberately forced and development-only;
-  Checkpoint 4's automatic recovery is a separate bounded policy. Native C
-  protocol-harness execution, JavaScript regression execution, new Matter
-  commissioning, controlled failure recovery, and soak/release regression
-  testing remain outstanding.
-- With Zigbee firmware on the MG24, the red RCP-fault indication can leave a
-  running ESP32 temporarily unflashable until a full power cycle and immediate
-  programming-mode entry. This is a release blocker; the root cause is not
-  yet verified. The browser flasher must also reject an invalid flash ID before
-  any erase operation.
+- Redesigned Web Flasher with separate Flash / Update and Settings tabs, backup prompts, guided restoration, and automatic USB reconnection.
+- Device and Wi-Fi settings can be prepared before the network management interface is available.
+- Full and Upgrade images both include the SONOFF MG24 v2.4.4 RCP. The existing ESP32 flash layout and settings-preserving Upgrade method are retained.
+- Updated the Espressif upstream baseline and validated the build with ESP-IDF v5.5.6.
+- Reorganised installation, troubleshooting and developer documentation.
 
 ### Fixed
 
-- Checkpoint 4 rev3 corrects recovery-controller stack corruption found in
-  rev2 by moving metadata and GBL-hash buffers to checked heap allocations,
-  preventing inlining into the startup path, and adding stack/heap diagnostics.
-- Checkpoint 4 rev2 corrects the staged GBL integrity check to hash and count
-  the complete file, including the Gecko header.
+- More reliable USB session negotiation, serial-console handoff and recovery after disconnection.
+- Improved restore sequencing and verification when a restart or Thread initialisation is required.
+- Bounded radio recovery with persistent retry tracking and exact RCP identity verification.
+- Improved browser firmware validation and clearer reporting of incomplete or unconfirmed operations.
+
+### Security
+
+- Added same-origin and media-type checks to management mutations. The onboard HTTP interface remains intended for trusted local networks.
+- Reduced retention of sensitive data in browser and firmware management buffers.
+- Verified embedded radio inputs, installation images and matching release assets using SHA-256.
+
+### Validation
+
+- Final release candidate: 60/60 operator-reported physical acceptance checks passed.
+- GitHub-hosted source validation and firmware packaging passed. A separate physical smoke test of the CI-generated Full and Upgrade images passed 12/12 checks.
+- The qualified release assets are retained separately from the hosted validation build.
 
 ## [2.4.1] - 2026-12-01
 
