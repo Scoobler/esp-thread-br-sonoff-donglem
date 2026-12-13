@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compile the live restore-service functions against a fresh-NVS host backend."""
 from pathlib import Path
-import os
+import argparse
 import re
 import subprocess
 import sys
@@ -9,7 +9,6 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 SRC = ROOT / "components/esp_br_settings/src/esp_br_settings.c"
-IDF = Path(os.environ["IDF_PATH"])
 source = SRC.read_text()
 BOARD_SRC = ROOT / "examples/common/thread_border_router/src/dongle_m_settings.c"
 board_source = BOARD_SRC.read_text()
@@ -266,19 +265,33 @@ esp_err_t test_production_restore_json(const char *json, size_t length, cJSON **
     return esp_br_settings_management_restore_json(json, length, response);
 }
 '''
-if len(sys.argv) == 3 and sys.argv[1] == "--generate-usb-service":
-    usb_functions = [signature for signature in functions
-                     if signature != "esp_err_t esp_br_settings_management_restore_readiness("]
-    usb_functions_text = "\n\n".join(extract(sig) for sig in usb_functions) + "\n\n" + board_text
-    Path(sys.argv[2]).write_text(preamble + "\n#define esp_br_settings_management_restore_json test_actual_restore_json\n" + usb_functions_text + "\n" + usb_adapter)
-    raise SystemExit(0)
-# The service's own wrapper reads bounded JSON and calls the extracted live restore_execute.
-# Its final cJSON response is inspected above; all side effects use the NVS model.
-with tempfile.TemporaryDirectory(prefix="restore-service-host-") as td:
-    td = Path(td)
-    unit = td / "restore_service_host.c"
-    unit.write_text(preamble + "\n" + functions_text + "\n" + harness)
-    binary = td / "restore_service_host"
-    zig = ROOT / ".local/toolchains/zig-aarch64-linux-0.14.1/zig"
-    subprocess.run([str(zig), "cc", "-std=c11", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-variable", "-fsanitize=address,undefined", f"-I{IDF / 'components/json/cJSON'}", str(unit), str(IDF / "components/json/cJSON/cJSON.c"), "-o", str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cjson-dir", type=Path, required=True,
+                        help="directory containing cJSON.c and cJSON.h")
+    parser.add_argument("--cc", default="cc", help="host C compiler")
+    parser.add_argument("--generate-usb-service", type=Path, metavar="PATH",
+                        help="write the extracted service source for the USB harness")
+    args = parser.parse_args()
+    cjson = args.cjson_dir
+    if not (cjson / "cJSON.c").is_file() or not (cjson / "cJSON.h").is_file():
+        parser.error(f"cJSON sources not found in {cjson}")
+
+    if args.generate_usb_service:
+        usb_functions = [signature for signature in functions
+                         if signature != "esp_err_t esp_br_settings_management_restore_readiness("]
+        usb_functions_text = "\n\n".join(extract(sig) for sig in usb_functions) + "\n\n" + board_text
+        args.generate_usb_service.write_text(preamble + "\n#define esp_br_settings_management_restore_json test_actual_restore_json\n" + usb_functions_text + "\n" + usb_adapter)
+        return
+
+    with tempfile.TemporaryDirectory(prefix="restore-service-host-") as td:
+        td = Path(td)
+        unit = td / "restore_service_host.c"
+        unit.write_text(preamble + "\n" + functions_text + "\n" + harness)
+        binary = td / "restore_service_host"
+        subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-unused-variable", "-fsanitize=address,undefined", f"-I{cjson}", str(unit), str(cjson / "cJSON.c"), "-o", str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)
+
+
+if __name__ == "__main__":
+    main()

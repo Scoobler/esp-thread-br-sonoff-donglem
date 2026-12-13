@@ -63,11 +63,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Prepare ESP-IDF headers and cJSON for host regressions
+        uses: actions/checkout@v5
+        with:
+          repository: espressif/esp-idf
+          ref: v5.5.6
+          path: idf-host
+          fetch-depth: 1
+          submodules: recursive
       - name: Run settings, Dongle-M and release regressions
         run: |
           python -m pip install 'pytest>=8,<10'
           python -m pytest -q tools/release/tests components/esp_br_settings/tests \
             examples/common/thread_border_router/tests
+          export CJSON_PATH="$GITHUB_WORKSPACE/idf-host/components/json/cJSON"
+          python components/esp_br_settings/tests/run_restore_service_host_test.py \
+            --cc cc --cjson-dir "$CJSON_PATH"
+          CC=cc CJSON_PATH="$CJSON_PATH" \
+            bash components/esp_br_settings/tests/run_restore_usb_commit_host_test.sh
+          CC=cc CJSON_PATH="$CJSON_PATH" \
+            bash components/esp_br_settings/tests/run_dataset_management_host_test.sh
+          CC=cc bash components/esp_br_settings/tests/run_http_mutation_guard_host_test.sh
+          python components/esp_ot_br_server/tests/run_host_tests.py \
+            --idf-path "$GITHUB_WORKSPACE/idf-host" --cc cc --clang clang++ \
+            --cjson-dir "$CJSON_PATH"
+          CC=cc bash examples/common/thread_border_router/tests/run_rcp_startup_host_test.sh
 
   build:
     name: Build a downloadable firmware candidate
@@ -104,7 +124,11 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          test ! -e "tools/release/qualified/$VERSION.json"
+          if test -e "tools/release/qualified/$VERSION.json"; then
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test "${{ inputs.operation }}" = candidate
+            echo "Existing qualified record found; building an isolated validation candidate only."
+          fi
           python3 tools/release/qualified_release.py distribution-gate
       - name: Restore approved private build input
         env:

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the ESP-native C REST sections with deterministic SDK stubs."""
 import json
+import argparse
 import os
 from pathlib import Path
 import re
@@ -10,10 +11,6 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-IDF = Path(os.environ['IDF_PATH'])
-OT = IDF / 'components/openthread/openthread/include'
-
-
 def run(args, **kwargs):
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
 
@@ -30,8 +27,8 @@ def use_cjson(path):
     return path
 
 
-def cjson_dir():
-    candidates = [IDF / 'components/json/cJSON']
+def cjson_dir(idf):
+    candidates = [idf / 'components/json/cJSON']
     managed = ROOT.parents[1] / 'examples/basic_thread_border_router/managed_components'
     candidates.extend(sorted(managed.glob('*cjson/cJSON')))
     if os.environ.get('CJSON_PATH'):
@@ -47,6 +44,18 @@ def cjson_dir():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--idf-path', type=Path, required=True,
+                        help='ESP-IDF checkout containing OpenThread headers')
+    parser.add_argument('--cjson-dir', type=Path,
+                        help='directory containing cJSON.c and cJSON.h')
+    parser.add_argument('--cc', default='cc', help='host C compiler')
+    parser.add_argument('--clang', default='clang++', help='Clang C++ driver for AST discovery')
+    args = parser.parse_args()
+    idf = args.idf_path
+    ot = idf / 'components/openthread/openthread/include'
+    if not ot.is_dir():
+        parser.error(f'OpenThread headers not found under {ot}')
     api = (ROOT / 'src/esp_br_web_api.c').read_text()
     web = (ROOT / 'src/esp_br_web.c').read_text()
     base = (ROOT / 'src/esp_br_web_base.c').read_text()
@@ -68,7 +77,7 @@ def main():
         declarations.write_text(''.join(f'#include <{h}>\n' for h in sorted(headers)))
         ast_path = directory / 'ast.json'
         with ast_path.open('w') as output:
-            run(['clang++', '-I', OT, '-Xclang', '-ast-dump=json', '-fsyntax-only', declarations], stdout=output)
+            run([args.clang, '-I', ot, '-Xclang', '-ast-dump=json', '-fsyntax-only', declarations], stdout=output)
         table = {}
         functions(json.loads(ast_path.read_text()), table)
         used = set(re.findall(r'\bot[A-Z]\w*\b', api + web + base))
@@ -95,11 +104,13 @@ def main():
         (directory / 'openthread_mock.c').write_text(mocks)
         (directory / 'rest_api.inc').write_text('#define API_TAG "host-test"\n' + header + '\n' + base + '\n' + api)
         (directory / 'rest_web.inc').write_text(web)
-        cjson = cjson_dir()
+        cjson = args.cjson_dir or cjson_dir(idf)
+        if not (cjson / 'cJSON.c').is_file() or not (cjson / 'cJSON.h').is_file():
+            raise SystemExit(f'cJSON sources not found in {cjson}')
         flags = ['-std=gnu11', '-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
-                 '-I', ROOT / 'tests', '-I', directory, '-I', OT, '-I', cjson]
+                 '-I', ROOT / 'tests', '-I', directory, '-I', ot, '-I', cjson]
         binary = directory / 'test_rest'
-        run(['gcc', *flags, ROOT / 'tests/test_rest.c', ROOT / 'tests/host_platform.c',
+        run([args.cc, *flags, ROOT / 'tests/test_rest.c', ROOT / 'tests/host_platform.c',
              directory / 'openthread_mock.c', cjson / 'cJSON.c', '-lm', '-o', binary])
         run([binary])
 
