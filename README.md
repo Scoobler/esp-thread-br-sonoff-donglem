@@ -22,7 +22,7 @@ Ethernet or Wi-Fi · Matter over Thread · USB management · Local backup and re
 
 This independent community firmware runs an OpenThread Border Router directly on the **SONOFF Dongle-M (Dongle Max)**. The onboard ESP32 handles border routing, Ethernet, Wi-Fi and management; the EFR32MG24 provides the IEEE 802.15.4 Thread radio.
 
-There is no need for a separate computer, container or externally hosted OTBR service. The project was created to make the Dongle-M a practical, self-contained infrastructure device for Thread networks, with straightforward configuration, diagnostics and recovery.
+There is no need for a separate computer, container or externally hosted OTBR service. The project was created to make the Dongle-M a practical, self-contained infrastructure device for Thread networks, with straightforward configuration, diagnostics and recovery. Updates from Espressif's upstream OpenThread Border Router firmware are regularly reviewed and integrated.
 
 | Networking | Installation & recovery | Management |
 | --- | --- | --- |
@@ -42,7 +42,6 @@ The third major release makes installation and recovery much easier:
 - **USB Settings:** configure the Dongle-M, Wi-Fi and the Thread dataset directly from the Web Flasher, even before the network management interface is available.
 - **Backup and restore:** encrypted backups can be created and selectively restored over USB or the onboard Web UI, with guided restart and reconnection where needed.
 - **Controlled radio updates:** retain a working compatible MG24 by default, or explicitly install the bundled version when needed.
-- **Upstream improvements:** corrected mesh-local prefix reporting, improved diagnostic memory handling and support for additional upstream dataset configuration options.
 
 For detailed changes, see the [changelog](CHANGELOG.md) and [release history](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/releases). The guide below describes the v3 firmware generation; the Web Flasher and latest-release link always reflect the currently published release.
 
@@ -50,9 +49,9 @@ For detailed changes, see the [changelog](CHANGELOG.md) and [release history](ht
 
 ### 1. Choose an installation method
 
-For most users, the project's [Web Flasher](https://scoobler.github.io/esp-thread-br-sonoff-donglem/) is all that is needed. Use desktop Chrome or Edge, a USB-C data cable and a stable power supply. Close any serial terminal or other application using the Dongle-M's USB port.
+For most users, the project's [Web Flasher](https://scoobler.github.io/esp-thread-br-sonoff-donglem/) is all that is needed. Use desktop Chrome or Edge and connect the Dongle-M to your computer with a USB-C data cable. Close any serial terminal or other application using the Dongle-M's USB port.
 
-| Your Dongle-M is currently running… | Choose |
+| If your Dongle-M is currently running… | Choose |
 | --- | --- |
 | Original SONOFF firmware, Zigbee firmware, or an unknown ESP32 firmware | **Fresh installation** |
 | A compatible existing installation of this project's firmware | **Upgrade** |
@@ -63,8 +62,8 @@ For most users, the project's [Web Flasher](https://scoobler.github.io/esp-threa
 
 ### 2. Install with the Web Flasher
 
-1. Open [Dongle-M Web Flasher](https://scoobler.github.io/esp-thread-br-sonoff-donglem/) and select **Flash / Update**.
-2. Choose **Fresh installation** or **Upgrade** and use the published firmware.
+1. Open [Dongle-M Web Flasher](https://scoobler.github.io/esp-thread-br-sonoff-donglem/).
+2. In **Flash / Update**, choose **Fresh installation** or **Upgrade** and use the published firmware.
 3. Normally leave **Also update the MG24 radio firmware** unchecked. A working compatible radio is retained; missing or incompatible RCP firmware is handled automatically by the installed firmware.
 4. Confirm the operation, select **Connect and install firmware**, and choose the USB serial port.
 5. Follow the backup prompts. For an existing installation, save a secure backup before continuing.
@@ -83,7 +82,7 @@ Open the device's IP address in your browser, then follow the [Home Assistant se
 
 ## First boot and setup
 
-The ESP32 first detects the MG24 radio, then establishes a usable Ethernet or Wi-Fi connection before starting OpenThread and its normal network Web UI.
+The ESP32 first detects the MG24 radio and its operating baud rate (115,200 or 460,800), then establishes a usable Ethernet or Wi-Fi connection before starting OpenThread and its normal network Web UI.
 
 To find the device, check your router's DHCP client list or try [http://esp-ot-br.local](http://esp-ot-br.local/) if mDNS is available on your network. You can also inspect the USB console for the assigned IP address.
 
@@ -284,7 +283,7 @@ Both standard ESP32 images contain the approved SONOFF OpenThread RCP firmware f
 | Explicit radio update requested | Install the embedded image, then verify its exact Spinel identity and baud |
 | Recovery cannot complete | Stop normal OpenThread startup and show the RCP fault indication |
 
-The stock SONOFF OpenThread RCP versions tested with this project include **2.4.4 (115200 baud)** and **2.4.5 (460800 baud)**. The host detects the supported UART rates automatically. The bundled target in this firmware generation is 2.4.4 at 115200 baud; see the [embedded RCP provenance record](docs/ci/sonoff-mg24-2.4.4.json) and release notes for its exact identity.
+The currently bundled SONOFF OpenThread RCP is **v2.4.4 (115,200 baud)**, selected for its stability during project testing. It is installed automatically when no compatible RCP is detected. If **v2.4.5 (460,800 baud)** or another compatible RCP is already installed and responds correctly, it is left unchanged unless an explicit radio update is requested. The host detects both supported UART rates automatically. See the [embedded RCP provenance record](docs/ci/sonoff-mg24-2.4.4.json) and release notes for the exact bundled identity.
 
 Normally leave the optional MG24 update unchecked. Checking it is a deliberate request to install the bundled version, which can replace a newer or custom radio image with an older version. A compatible response is not a guarantee of support for every custom RCP implementation.
 
@@ -379,6 +378,7 @@ Use a serial terminal at **115200 baud, 8N1, no flow control**. Press Enter to o
 
 | Command | Purpose |
 | --- | --- |
+| `dongle help` | List Dongle-M-specific commands and usage |
 | `dongle` | View device settings |
 | `dongle get [key]` | Read non-sensitive settings |
 | `dongle set <key> <value>` | Set a validated override |
@@ -394,7 +394,7 @@ Use a serial terminal at **115200 baud, 8N1, no flow control**. Press Enter to o
 
 Hostnames are single DNS labels, 1–32 lowercase letters, digits or hyphens, with no leading or trailing hyphen. Backbone changes apply after restart; hostname changes can update mDNS immediately, with DHCP changes on the next boot.
 
-The device-management console remains useful without normal network access. OpenThread commands need the Thread stack to be initialised. Type `help` to see the available console commands.
+The device-management console remains useful without normal network access. OpenThread commands need the Thread stack to be initialised. Type `help` to see the available console commands, or `dongle help` for the Dongle-M-specific command usage.
 
 </details>
 
@@ -406,7 +406,7 @@ The Dongle-M's onboard HTTP management interface and REST API are intended for t
 
 Browser-origin and content-type checks reduce cross-origin writes; they are not a replacement for authentication, network access controls or comprehensive DNS-rebinding protection. Backup encryption protects exported credentials, not the management connection itself.
 
-Keep a secure backup before firmware updates, retain the original release files and use a stable power supply during flashing. This is independently maintained community firmware, not an official SONOFF or Espressif product release. Use it at your own discretion.
+Keep a secure backup before firmware updates, retain the original release files and keep the USB connection uninterrupted during flashing. This is independently maintained community firmware, not an official SONOFF or Espressif product release. Use it at your own discretion.
 
 ## Developers
 
