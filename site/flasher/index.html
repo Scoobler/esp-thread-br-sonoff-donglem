@@ -32,7 +32,7 @@
 <main>
   <header>
     <div class="eyebrow">Scoobler · OpenThread Border Router</div>
-    <h1>Sonoff Dongle-M</h1>
+    <h1>Sonoff Dongle-M &amp; Dongle-MP10</h1>
     <p class="sub">Install firmware or manage your settings over USB-C.</p>
   </header>
 
@@ -59,9 +59,18 @@
 
     <section class="panel">
       <h2>2 · Select firmware</h2>
+      <div class="field">
+        <label for="board">Board model</label>
+        <select id="board">
+          <option value="dongle-m" selected>Sonoff Dongle-M (ESP32 + EFR32MG24)</option>
+          <option value="dongle-mp10">Sonoff Dongle-MP10 (ESP32-S3 + CC2674P10)</option>
+        </select>
+      </div>
       <p id="release">Loading firmware details…</p>
-      <label class="section-toggle"><input id="include-rcp" type="checkbox"> Also update the MG24 radio firmware</label>
-      <p class="hint">Normally you can leave this unchecked.</p>
+      <div id="rcp-option-wrap">
+        <label class="section-toggle"><input id="include-rcp" type="checkbox"> Also update the MG24 radio firmware</label>
+        <p class="hint">Normally you can leave this unchecked.</p>
+      </div>
       <div id="developer-details" hidden>
         <label for="developer-file">Choose a local firmware image</label>
         <input id="developer-file" type="file" accept=".bin,application/octet-stream">

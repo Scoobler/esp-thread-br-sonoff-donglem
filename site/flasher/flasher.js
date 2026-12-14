@@ -6,6 +6,7 @@ import {
   createBackup, parseBackupText, unlockBackup,
 } from "./backup-workflow.mjs";
 import { isDmpkg1, parseDmpkg1, parseLegacyRaw, selectPublishedPackage, sha256 } from "./dmpkg.mjs";
+import { esp32s3WatchdogReset, getBoardManifest, getBoardSpec, validateImageForOperation } from "./boards.mjs";
 import { programAfterPreflight } from "./flash-preflight.mjs";
 import { createFlashProgress } from "./flash-progress.mjs";
 import { discoverManagement, installBackupGuidance, readBackupAvailability } from "./installation-flow.mjs";
@@ -64,7 +65,10 @@ const status = (message, { record = true } = {}) => {
 const managementStatus = (message) => { $("management-status").textContent = message; };
 const currentModeValue = () => modeInputs.find((input) => input.checked)?.value || "fresh";
 const currentMode = () => MODE[currentModeValue()];
-const selection = () => ({ mode: currentModeValue(), forceRcp: $("include-rcp").checked });
+const currentBoardId = () => $("board")?.value || "dongle-m";
+const currentBoardSpec = () => getBoardSpec(currentBoardId(), releaseManifest);
+const currentBoardManifest = () => getBoardManifest(releaseManifest, currentBoardId());
+const selection = () => ({ mode: currentModeValue(), forceRcp: currentBoardSpec().supportsEmbeddedRcp && $("include-rcp").checked });
 const isBusy = () => ui.operation !== null;
 const isConnected = () => Boolean(connection?.transport?.state === "NEGOTIATED_SESSION");
 const hasCapability = (name) => currentCapabilities?.[name] === true;
@@ -75,23 +79,39 @@ const rpc = (operation, payload = {}, timeout) => {
 
 function refresh() {
   const mode = currentMode();
+  const board = currentBoardSpec();
+  const boardManifest = currentBoardManifest();
   const busy = isBusy();
   const radioOutcomeUnconfirmed = lastFirmware?.radioState === "unconfirmed";
   const developerFile = developerMode && $("developer-file").files.length > 0;
+  if (!board.supportsEmbeddedRcp) $("include-rcp").checked = false;
+  $("rcp-option-wrap").hidden = !board.supportsEmbeddedRcp;
   $("developer-details").hidden = !developerMode;
+  if (releaseManifest) {
+    const hasBoardRelease = Boolean(boardManifest?.packages || (boardManifest?.full?.file && boardManifest?.upgrade?.file));
+    $("release").textContent = hasBoardRelease
+      ? `Firmware available: ${releaseManifest.version} (${board.label}).`
+      : `Published release ${releaseManifest.version} does not include ${board.label}. Use ?developer=1 to flash a local image.`;
+  }
   $("mode-warning").classList.toggle("warning", mode.destructive);
   $("mode-warning").classList.toggle("info", !mode.destructive);
   $("mode-warning").textContent = mode.destructive
-    ? "Fresh installation erases all ESP32 settings. You may need to set up Wi-Fi and reconnect Thread devices afterwards."
+    ? (board.supportsEmbeddedRcp
+      ? "Fresh installation erases all ESP32 settings. You may need to set up Wi-Fi and reconnect Thread devices afterwards."
+      : `Fresh installation erases all ${board.expectedChip} settings. The onboard ${board.radioName} radio is not flashed; it must already run OpenThread RCP firmware.`)
     : "Upgrade keeps your existing settings, but we still recommend making a backup when updating.";
   $("fresh-warning").classList.toggle("hidden", !mode.destructive);
   $("upgrade-warning").classList.toggle("hidden", mode.destructive);
   $("confirmation-label").lastChild.textContent = mode.destructive
-    ? " I understand Fresh installation erases settings on the ESP32."
+    ? (board.supportsEmbeddedRcp
+      ? " I understand Fresh installation erases settings on the ESP32."
+      : ` I confirm the ${board.radioName} radio already runs OpenThread RCP firmware and understand Fresh installation erases settings on the ${board.expectedChip}.`)
     : " This device already runs Scoobler OpenThread Border Router firmware, and I understand the Upgrade restrictions.";
-  $("flash").disabled = busy || !$("confirm").checked || (developerMode ? !developerFile : !releaseManifest);
+  const releaseReady = Boolean(boardManifest?.packages || (boardManifest?.full?.file && boardManifest?.upgrade?.file));
+  $("flash").disabled = busy || !$("confirm").checked || (developerMode ? !developerFile : !releaseReady);
   $("confirm").disabled = busy;
-  $("include-rcp").disabled = busy;
+  $("board").disabled = busy;
+  $("include-rcp").disabled = busy || !board.supportsEmbeddedRcp;
   for (const input of modeInputs) input.disabled = busy;
   $("developer-file").disabled = busy;
   $("connect-manage").disabled = busy || (ui.operation === "settings") || isConnected();
@@ -104,7 +124,12 @@ function refresh() {
     if (radioProgrammingActive && ["hostname", "netmode", "save-device", "dataset", "save-dataset", "wifi-ssid", "wifi-password", "wifi-clear", "save-wifi", "open-backup", "open-restore", "restore-file"].includes(control.id)) control.disabled = true;
     if (radioOutcomeUnconfirmed && control.id !== "disconnect-manage") control.disabled = true;
   }
-  for (const tab of [$("flash-tab"), $("settings-tab")]) tab.disabled = !ui.canSwitchTabs();
+  $("flash-tab").disabled = !ui.canSwitchTabs();
+  $("settings-tab").disabled = !ui.canSwitchTabs() || !board.supportsUsbManagement;
+  if (!board.supportsUsbManagement && ui.tab === "settings") {
+    ui.selectTab("flash");
+    renderTab();
+  }
   updateBackupDialog();
   updateRestoreDialog();
 }
@@ -1274,26 +1299,31 @@ async function getInstallChoice() {
 }
 
 const formatMiB = (n) => `${(n / 1024 / 1024).toFixed(2)} MiB`;
-async function decodeFirmware(bytes, source) {
+async function decodeFirmware(bytes, source, board) {
   if (isDmpkg1(bytes)) {
+    if (!board.supportsEmbeddedRcp) {
+      throw new Error(`DMPKG1 packages are only supported for Sonoff Dongle-M, not ${board.label}.`);
+    }
     status("Checking the firmware package…", { record: false });
     const firmware = await parseDmpkg1(bytes, selection());
     status("Firmware package checked.", { record: false });
     return firmware;
   }
-  const firmware = parseLegacyRaw(bytes, { mode: currentModeValue(), forceRcp: false });
+  const firmware = parseLegacyRaw(bytes, { mode: currentModeValue(), forceRcp: false }, board);
+  await validateImageForOperation(bytes, currentMode(), board);
   status(`${source} ready for ${currentModeValue() === "fresh" ? "Fresh installation" : "Upgrade"}.`, { record: false });
   return firmware;
 }
 
-async function getFirmware() {
+async function getFirmware(board) {
   if (developerMode) {
     const file = $("developer-file").files[0];
     if (!file) throw new Error("Choose a firmware image.");
-    return decodeFirmware(new Uint8Array(await file.arrayBuffer()), file.name);
+    return decodeFirmware(new Uint8Array(await file.arrayBuffer()), file.name, board);
   }
-  const firmwareSelection = releaseManifest.packages ? selection() : { ...selection(), forceRcp: false };
-  const record = selectPublishedPackage(releaseManifest, firmwareSelection);
+  const boardManifest = currentBoardManifest();
+  const firmwareSelection = boardManifest?.packages ? selection() : { ...selection(), forceRcp: false };
+  const record = selectPublishedPackage(releaseManifest, firmwareSelection, currentBoardId());
   const url = new URL(record.file, window.location.href);
   if (url.origin !== window.location.origin) throw new Error("Firmware must be hosted on this site.");
   status("Downloading firmware…", { record: false });
@@ -1302,7 +1332,7 @@ async function getFirmware() {
   const data = await response.arrayBuffer();
   status("Checking the firmware file…", { record: false });
   if ((await sha256(data)).toLowerCase() !== record.sha256.toLowerCase()) throw new Error("The firmware file did not pass its integrity check. Nothing was written.");
-  return decodeFirmware(new Uint8Array(data), "Firmware");
+  return decodeFirmware(new Uint8Array(data), "Firmware", board);
 }
 
 async function chooseSerialPort() {
@@ -1432,6 +1462,7 @@ async function prepareSettingsAfterInstall({ verified, rcpRequested, backupCreat
 
 async function flash() {
   if (!$("confirm").checked || !ui.beginOperation("install")) return;
+  const board = currentBoardSpec();
   refresh();
   setProgress(0);
   $("cancel-operation").classList.remove("hidden");
@@ -1445,19 +1476,21 @@ async function flash() {
   let port = null;
   try {
     if (!navigator.serial) throw new Error("Use desktop Chrome or Edge over HTTPS to connect by USB.");
-    const gate = await getInstallChoice();
-    if (gate.action !== "continue") {
-      status("Installation cancelled. Nothing was changed.");
-      return;
+    if (board.supportsUsbManagement) {
+      const gate = await getInstallChoice();
+      if (gate.action !== "continue") {
+        status("Installation cancelled. Nothing was changed.");
+        return;
+      }
+      backupCreated = gate.backupCreated;
     }
-    backupCreated = gate.backupCreated;
     chosen = selection();
     status("Preparing the firmware…", { record: false });
-    firmware = await getFirmware();
+    firmware = await getFirmware(board);
     port = await chooseSerialPort();
     preferredPort = port;
     if (connection?.transport) {
-      status("Preparing your Dongle-M for installation…", { record: false });
+      status(`Preparing your ${board.label} for installation…`, { record: false });
       await disconnectManagement("FLASH_HANDOFF");
     }
     const transport = new Transport(port, true);
@@ -1466,8 +1499,9 @@ async function flash() {
     const loader = new ESPLoader({ transport, baudrate: 115200, terminal, debugLogging: false });
     status("Connecting to your device…", { record: false });
     const chip = await loader.main();
-    const chipMatch = String(chip).match(/\bESP32(?:[-_]?([SCHP]\d+))?\b/i);
-    if (!chipMatch || chipMatch[1]) throw new Error("This is not a supported Dongle-M ESP32. No firmware was written.");
+    if (!board.matchesChip(chip)) {
+      throw new Error(`Connected chip (${chip}) does not match selected ${board.label} (${board.expectedChip}). No firmware was written.`);
+    }
     status("Installing firmware…", { record: false });
     const fileArray = firmware.segments.map((segment) => ({ data: segment.data, address: segment.address }));
     const progress = createFlashProgress(fileArray);
@@ -1475,16 +1509,20 @@ async function flash() {
       loader, segments: fileArray, destructive: currentMode().destructive, status: (message) => status(message, { record: false }),
       writeOptions: {
         fileArray, eraseAll: false, compress: true,
-        flashMode: currentMode().destructive ? "dio" : "keep",
-        flashFreq: currentMode().destructive ? "40m" : "keep",
-        flashSize: currentMode().destructive ? "16MB" : "keep",
+        flashMode: "keep",
+        flashFreq: "keep",
+        flashSize: "keep",
         reportProgress(index, written, total) { setProgress(progress.report(index, written, total)); },
       },
     });
     setProgress(progress.verified());
     imageVerified = true;
-    status("Firmware installed and checked. Restarting your Dongle-M…", { record: false });
-    await loader.after("custom_reset", false, "D0|R0|W100|R1|W150|R0|W400");
+    status(`Firmware installed and checked. Restarting your ${board.label}…`, { record: false });
+    if (board.useWatchdogReset) {
+      await esp32s3WatchdogReset(loader);
+    } else {
+      await loader.after("custom_reset", false, board.resetSequence);
+    }
     resetConfirmed = true;
   } catch (error) {
     const message = error?.name === "FlashPreflightError"
@@ -1502,7 +1540,7 @@ async function flash() {
       catch (error) { log(`USB close issue (${error?.name || "error"}).`); }
     }
     $("cancel-operation").classList.add("hidden");
-    if (imageVerified) {
+    if (imageVerified && board.supportsUsbManagement) {
       const legacyPackage = Boolean(firmware?.manifest?.rcp);
       const rcpRequested = Boolean(chosen?.forceRcp);
       const rcpTarget = legacyPackage
@@ -1519,6 +1557,8 @@ async function flash() {
         lastFirmware.requestAcknowledged = outcome.requestAcknowledged;
       }
       await prepareSettingsAfterInstall({ verified: resetConfirmed, rcpRequested, backupCreated, resetConfirmed, connectionAttempted: false });
+    } else if (imageVerified) {
+      status(`${board.label} firmware installed and verified. If it does not restart automatically, unplug and reconnect USB-C.`);
     } else if (resetConfirmed) {
       status("Installation finished.");
     }
@@ -1584,7 +1624,9 @@ async function loadManifest() {
     const response = await fetch("./firmware.json", { cache: "no-store" });
     if (!response.ok) throw new Error("Firmware is not available right now.");
     const manifest = await response.json();
-    if (!manifest.version || (!manifest.packages && (!manifest.full?.file || !manifest.upgrade?.file))) throw new Error("Firmware details could not be checked.");
+    if (!manifest.version || (!manifest.boards && !manifest.packages && (!manifest.full?.file || !manifest.upgrade?.file))) {
+      throw new Error("Firmware details could not be checked.");
+    }
     releaseManifest = manifest;
     $("release").textContent = `Firmware available: ${manifest.version}.`;
     status("Ready.", { record: false });
@@ -1604,6 +1646,11 @@ function updateBackupControlsForInitialState() {
     panel.hidden = name !== ui.tab;
   }
 }
+
+$("board").addEventListener("change", () => {
+  $("confirm").checked = false;
+  refresh();
+});
 
 updateBackupControlsForInitialState();
 refresh();

@@ -86,22 +86,28 @@ export async function parseDmpkg1(data, selection) {
   return { manifest, variant, destructive: policy.destructive, segments };
 }
 
-export function parseLegacyRaw(data, selection) {
+export function parseLegacyRaw(data, selection, board = null) {
   const bytes = new Uint8Array(data);
   if (selection.forceRcp) throw new Error("A +RCP DMPKG1 package is required when MG24 firmware is selected");
   if (bytes.length === 0) throw new Error("Selected firmware file is empty");
+  const bootOffset = board?.bootloaderOffset ?? 0x1000;
+  const expectedChip = board?.expectedChip ?? "ESP32";
   if (selection.mode === "fresh") {
-    if (bytes.length <= 0x1000 || bytes[0x1000] !== 0xe9) throw new Error("Fresh install merged image must contain an ESP32 bootloader at 0x1000");
+    if (bytes.length <= bootOffset || bytes[bootOffset] !== 0xe9) {
+      throw new Error(`Fresh install merged image must contain an ${expectedChip} bootloader at 0x${bootOffset.toString(16)}`);
+    }
     return { destructive: true, segments: [{ role: "legacy-full", address: 0, data: bytes }] };
   }
-  if (bytes[0] !== 0xe9) throw new Error("Upgrade image should start with an ESP32 application header (0xE9)");
+  if (bytes[0] !== 0xe9) throw new Error(`Upgrade image should start with an ${expectedChip} application header (0xE9)`);
   return { destructive: false, segments: [{ role: "legacy-upgrade", address: 0x20000, data: bytes }] };
 }
 
-export function selectPublishedPackage(manifest, selection) {
+export function selectPublishedPackage(manifest, selection, boardId = "dongle-m") {
   if (!object(manifest)) throw new Error("Invalid published firmware manifest");
   const variant = expectedVariant(selection.mode, selection.forceRcp);
-  const record = object(manifest.packages) ? manifest.packages[variant] : (!selection.forceRcp ? manifest[selection.mode === "fresh" ? "full" : "upgrade"] : null);
+  const scope = object(manifest.boards) ? manifest.boards[boardId] : (boardId === "dongle-m" ? manifest : null);
+  if (!object(scope)) throw new Error(`No published ${variant} package is available for ${boardId}`);
+  const record = object(scope.packages) ? scope.packages[variant] : (!selection.forceRcp ? scope[selection.mode === "fresh" ? "full" : "upgrade"] : null);
   if (!object(record) || !text(record.file) || !hash(record.sha256)) throw new Error(`No published ${variant} package is available`);
   return record;
 }
