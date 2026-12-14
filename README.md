@@ -152,6 +152,18 @@ Open the [Web Flasher](https://scoobler.github.io/esp-thread-br-sonoff-donglem/)
 
 Device and Wi-Fi changes can be saved and restarted when required. The browser reconnects to the device and checks the resulting settings. A compatible USB management service is required; older firmware may not provide these features.
 
+<details>
+<summary><strong>View USB Settings screenshots</strong></summary>
+
+<p align="center">
+  <a href="docs/images/web-flasher-settings-device.webp"><img src="docs/images/web-flasher-settings-device.webp" width="48%" alt="USB Settings: connection, hostname, backbone selection and Active Thread dataset"></a>
+  <a href="docs/images/web-flasher-settings-backup.webp"><img src="docs/images/web-flasher-settings-backup.webp" width="48%" alt="USB Settings: Wi-Fi configuration, Backup and Restore, and installation progress"></a>
+</p>
+
+*Click either screenshot to view it at full size.*
+
+</details>
+
 ### Onboard Web UI
 
 When OpenThread and its infrastructure connection are ready, visit the Dongle-M's IP address using a browser.
