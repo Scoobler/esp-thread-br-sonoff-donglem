@@ -32,7 +32,7 @@ There is no need for a separate computer, container or externally hosted OTBR se
 | Multiple Border Routers | Encrypted, selective backups | Home Assistant integration |
 
 > [!IMPORTANT]
-> **Hardware:** this firmware is for the SONOFF Dongle-M with an ESP32 host and EFR32MG24 radio. It is not a firmware image for the Dongle-P, Dongle-E, Dongle-MP10 or other models. It provides Thread border routing, not a Zigbee coordinator or Matter controller.
+> **Hardware:** this repository builds dedicated firmware images for the **SONOFF Dongle-M** (ESP32 + EFR32MG24) and **SONOFF Dongle-MP10** (ESP32-S3 + CC2674P10; see [Dongle-MP10 architecture & build notes](docs/sonoff-dongle-mp10-migration.md)). Do not flash a Dongle-M image onto a Dongle-MP10 or vice versa. It is not a firmware image for the Dongle-P, Dongle-E or other models. It provides Thread border routing, not a Zigbee coordinator or Matter controller.
 
 ### What's new in v3
 
