@@ -234,9 +234,32 @@ class ControlsTest(unittest.TestCase):
                 self.assertEqual(release.publication_gate("v3.0.0", {"QUALIFIED_PUBLICATION_APPROVAL": approval}), REV)
 
     def test_source_guard_rejects_firmware_and_browser_changes(self):
-        for name in ("components/unreviewed.c", "site/flasher/flasher.js", "CMakeLists.txt"):
-            with patch.object(release, "git", side_effect=["", "", name]), self.assertRaises(ValueError):
-                release.check_source(dict(firmware_source=REV, candidate_source=REV), REV)
+        record = dict(firmware_source=REV, candidate_source=REV)
+        for name in ("components/unreviewed.c", "components/esp_br_settings/src/esp_br_settings.c",
+                     "site/flasher/flasher.js", "examples/basic_thread_border_router/sdkconfig.defaults",
+                     "examples/basic_thread_border_router/partitions.csv"):
+            with self.subTest(path=name), patch.object(release, "git", side_effect=["", "", name]), \
+                    self.assertRaises(ValueError):
+                release.check_source(record, REV)
+
+    def test_source_guard_accepts_documentation_ci_and_test_infrastructure(self):
+        record = dict(firmware_source=REV, candidate_source=REV)
+        paths = (
+            "README.md", "docs/releases/v3.0.0.md", ".github/workflows/build_dongle_m.yml",
+            "pytest.ini", *sorted(release.RELEASE_PREPARATION_FILES),
+        )
+        for name in paths:
+            with self.subTest(path=name), patch.object(release, "git", side_effect=["", "", name]):
+                release.check_source(record, REV)
+
+    def test_source_guard_allows_multiple_and_deletion_diffs_without_widening(self):
+        record = dict(firmware_source=REV, candidate_source=REV)
+        names = "\n".join(("docs/ci/dongle-m-releases.md", "components/esp_ot_br_server/tests/run_host_tests.py"))
+        with patch.object(release, "git", side_effect=["", "", names]):
+            release.check_source(record, REV)
+        with patch.object(release, "git", side_effect=["", "", "components/esp_ot_br_server/src/esp_br_web.c"]), \
+                self.assertRaises(ValueError):
+            release.check_source(record, REV)
 
     def test_environment_secret_round_trip_and_corruption(self):
         with tempfile.TemporaryDirectory() as temporary:

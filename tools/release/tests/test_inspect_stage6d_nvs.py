@@ -15,7 +15,7 @@ SPEC = importlib.util.spec_from_file_location('inspect_stage6d_nvs', ROOT / 'too
 inspector = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(inspector)
 TOOL = Path(os.environ.get('STAGE6D_NVS_TOOL', ROOT / 'artifacts/stage6d-fault-hold-dc5583e3/package/nvs-tool/nvs_tool.py'))
-GENERATOR = Path(os.environ.get('STAGE6D_NVS_GENERATOR', '/tmp/codex-esp-idf-v5.5.6/components/nvs_flash/nvs_partition_generator/nvs_partition_gen.py'))
+GENERATOR = Path(os.environ.get('STAGE6D_NVS_GENERATOR', ''))
 
 
 @unittest.skipUnless(TOOL.is_file() and GENERATOR.is_file(), 'requires pinned NVS parser and ESP-IDF fixture generator')

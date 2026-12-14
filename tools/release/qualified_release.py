@@ -22,6 +22,20 @@ RECORDS = Path(__file__).resolve().parent / "qualified"
 GBL_HASH = "d134ae0b0d3082598cb89434212ec40043c37ab338e8ac5fefa48cfe672a2a5f"
 SOURCE_REFERENCE = f"docs/ci/{PROVENANCE.name}#sha256={GBL_HASH}"
 
+# Release preparation may adjust host-only test infrastructure after the
+# qualified firmware checkpoint. Keep this list path-specific: production
+# components, browser code, SDK defaults and partition inputs remain guarded.
+RELEASE_PREPARATION_FILES = {
+    "components/esp_br_settings/tests/run_dataset_management_host_test.sh",
+    "components/esp_br_settings/tests/run_http_mutation_guard_host_test.sh",
+    "components/esp_br_settings/tests/run_restore_service_host_test.py",
+    "components/esp_br_settings/tests/run_restore_usb_commit_host_test.sh",
+    "components/esp_ot_br_server/tests/run_host_tests.py",
+    "examples/common/thread_border_router/tests/dongle_m_usb_management_host_test.c",
+    "examples/common/thread_border_router/tests/test_dongle_m_startup_contract.py",
+    "pytest.ini",
+}
+
 
 def require(condition, message):
     if not condition:
@@ -200,9 +214,8 @@ def check_source(record, head):
     allowed = ("docs/", ".github/workflows/", "tools/release/qualified/", "tools/release/tests/")
     files = {"AGENTS.md", "CHANGELOG.md", "README.md", ".gitignore",
              "tools/release/qualified_release.py", "tools/release/provision_mg24.py",
-             "tools/release/publish_tag.py",
-             "tools/release/validate_no_fault_injection.py",
-             "examples/common/thread_border_router/tests/test_dongle_m_startup_contract.py"}
+             "tools/release/publish_tag.py", "tools/release/validate_no_fault_injection.py"}
+    files.update(RELEASE_PREPARATION_FILES)
     changed = git("diff", "--name-only", "--no-renames", firmware, head).splitlines()
     for path in changed:
         require(path in files or path.startswith(allowed), f"source differs from qualified firmware: {path}")
