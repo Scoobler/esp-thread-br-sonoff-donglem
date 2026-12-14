@@ -42,6 +42,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Restore and verify annotated release tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: python3 tools/release/restore_annotated_tag.py "$GITHUB_REF_NAME" "$GITHUB_REF" "$GITHUB_SHA"
       - name: Select one source for a release tag
         id: route
         if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -115,6 +118,9 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: Restore and verify annotated release tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: python3 tools/release/restore_annotated_tag.py "$GITHUB_REF_NAME" "$GITHUB_REF" "$GITHUB_SHA"
       - name: Check version and embedded redistribution approval
         env:
           MG24_REDISTRIBUTION_APPROVED: ${{ vars.MG24_REDISTRIBUTION_APPROVED }}
@@ -195,6 +201,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Restore and verify annotated release tag
+        run: python3 tools/release/restore_annotated_tag.py "$GITHUB_REF_NAME" "$GITHUB_REF" "$GITHUB_SHA"
       - uses: actions/download-artifact@v4
         if: needs.web_syntax.outputs.route == 'build'
         with:
@@ -229,6 +237,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Restore and verify annotated release tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: python3 tools/release/restore_annotated_tag.py "$GITHUB_REF_NAME" "$GITHUB_REF" "$GITHUB_SHA"
       - name: Check current embedded redistribution approval
         if: ${{ !startsWith(env.VERSION, 'v1.') && !startsWith(env.VERSION, 'v2.') }}
         env:
