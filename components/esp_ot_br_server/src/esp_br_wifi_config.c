@@ -37,7 +37,7 @@
 #include "lwip/ip_addr.h"
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
 extern bool dongle_m_rcp_manager_mutation_begin(void) __attribute__((weak));
 extern void dongle_m_rcp_manager_mutation_end(void) __attribute__((weak));
 #endif
@@ -505,7 +505,7 @@ static esp_err_t wifi_config_submit_handler_impl(httpd_req_t *req)
 
 static esp_err_t wifi_config_submit_handler(httpd_req_t *req)
 {
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     char origin[192] = "", host[192] = "", fetch[32] = "", content_type[96] = "";
     size_t origin_len = httpd_req_get_hdr_value_len(req, "Origin");
     size_t host_len = httpd_req_get_hdr_value_len(req, "Host");

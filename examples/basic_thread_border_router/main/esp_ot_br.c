@@ -32,6 +32,7 @@
 #include "border_router_launch.h"
 #include "dongle_m_embedded_rcp.h"
 #include "dongle_m_led.h"
+#include "dongle_m_rcp_probe.h"
 #include "dongle_m_rcp_startup.h"
 #include "dongle_m_usb_management.h"
 #include "dongle_m_console.h"
@@ -70,7 +71,7 @@ static void hold_rcp_fault(void)
     /* The REPL and status LED were initialized before probing.  Deliberately
      * never enter backbone/OpenThread setup or restart from this fault state. */
     ESP_LOGE(TAG, "RCP fault state active; USB console remains available for 'dongle rcp-status'");
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     dongle_m_settings_note_rcp_fault_hold();
 #endif
     for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
@@ -114,9 +115,11 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_vfs_eventfd_register(&eventfd_config));
 
     ESP_ERROR_CHECK(nvs_flash_init());
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     /* Essential diagnostics must survive an unavailable/exhausted RCP. */
     dongle_m_led_init();
+#endif
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
 #if CONFIG_OPENTHREAD_CLI
     ESP_ERROR_CHECK(dongle_m_console_start());
 #endif
@@ -135,13 +138,13 @@ void app_main(void)
 
     ESP_ERROR_CHECK(mdns_init());
     ESP_ERROR_CHECK(mdns_hostname_set("esp-ot-br"));
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
-    /* This registers the board command before RCP recovery.  It does not
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
+    /* Register the board command before RCP startup/probing.  It does not
      * select a backbone or start OpenThread. */
     dongle_m_settings_init();
+#endif
 #if CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION
     ESP_ERROR_CHECK(dongle_m_rcp_fault_injection_init());
-#endif
 #endif
 #if CONFIG_OPENTHREAD_CLI_OTA
     esp_set_ota_server_cert((char *)server_cert_pem_start);
@@ -151,9 +154,9 @@ void app_main(void)
     esp_br_web_start("/spiffs");
 #endif
 
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
+    dongle_m_rcp_observation_t rcp_observation = {0};
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
-    uint32_t detected_baud_rate;
-    dongle_m_rcp_observation_t rcp_observation;
     esp_err_t probe_error = dongle_m_rcp_startup_run(&rcp_observation);
     if (probe_error != ESP_OK || !rcp_observation.operational) {
         dongle_m_led_start_rcp_fault();
@@ -161,9 +164,23 @@ void app_main(void)
         hold_rcp_fault();
         return;
     }
-    detected_baud_rate = rcp_observation.baud;
+#else
+    uint32_t detected_baud_rate = 0;
+    esp_err_t probe_error = dongle_m_rcp_probe_version(&detected_baud_rate, rcp_observation.version,
+                                                       sizeof(rcp_observation.version));
+    if (probe_error != ESP_OK) {
+        dongle_m_led_start_rcp_fault();
+        ESP_LOGE(TAG,
+                 "OpenThread will not start until a compatible OpenThread RCP is connected. "
+                 "If the radio still runs Zigbee firmware, restore stock Sonoff firmware to switch it to OpenThread RCP mode.");
+        hold_rcp_fault();
+        return;
+    }
+    rcp_observation.operational = true;
+    rcp_observation.baud = detected_baud_rate;
+#endif
     dongle_m_settings_cache_rcp(&rcp_observation);
-    s_openthread_config.platform_config.radio_config.radio_uart_config.uart_config.baud_rate = detected_baud_rate;
+    s_openthread_config.platform_config.radio_config.radio_uart_config.uart_config.baud_rate = rcp_observation.baud;
 #endif
 
     launch_openthread_border_router(&s_openthread_config, &rcp_update_config);

@@ -4,7 +4,7 @@
 
 #include "sdkconfig.h"
 
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -46,11 +46,13 @@ static bool s_cached_rcp_valid;
 static bool s_rcp_fault_hold;
 static dongle_m_rcp_observation_t s_cached_rcp;
 
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
 static const dongle_m_rcp_manager_nvs_t s_rcp_transaction_storage = {
     .namespace_name = "dongle_m_rcp",
     .record_key = "transaction_v2",
     .legacy_schema_key = "schema",
 };
+#endif
 
 static dongle_m_netmode_t default_netmode(void)
 {
@@ -71,6 +73,11 @@ esp_err_t dongle_m_settings_snapshot(cJSON *section);
 static esp_err_t stored_netmode_read(dongle_m_netmode_t *mode, bool *configured)
 {
     if (!mode || !configured) return ESP_ERR_INVALID_ARG;
+#if !CONFIG_ESP_BR_BOARD_HAS_ETHERNET
+    *mode = DONGLE_M_NETMODE_WIFI;
+    *configured = false;
+    return ESP_OK;
+#else
     nvs_handle_t handle;
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
     if (err == ESP_ERR_NVS_NOT_FOUND) {
@@ -92,6 +99,7 @@ static esp_err_t stored_netmode_read(dongle_m_netmode_t *mode, bool *configured)
     *mode = (dongle_m_netmode_t)value;
     *configured = true;
     return ESP_OK;
+#endif
 }
 
 static dongle_m_netmode_t stored_netmode(void)
@@ -322,6 +330,32 @@ static void print_usage(void)
            "  dongle reboot\n");
 }
 
+static esp_err_t probe_detected_rcp(dongle_m_rcp_observation_t *observation)
+{
+    *observation = s_cached_rcp;
+    if (s_cached_rcp_valid) {
+        return ESP_OK;
+    }
+    if (uart_is_driver_installed(CONFIG_ESP_BR_RCP_UART_PORT)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return dongle_m_rcp_probe_version(&observation->baud, observation->version, sizeof(observation->version));
+}
+
+static void print_detected_rcp_status(esp_err_t probe_error, const dongle_m_rcp_observation_t *observation)
+{
+    if (probe_error == ESP_OK) {
+        printf("detected RCP: working, %s at %u baud (%s)\n", observation->version, (unsigned)observation->baud,
+               s_cached_rcp_valid ? "cached verified identity" : "probed");
+    } else if (probe_error == ESP_ERR_INVALID_STATE) {
+        printf("detected RCP: unavailable (UART%d is owned by OpenThread; no probe attempted)\n",
+               CONFIG_ESP_BR_RCP_UART_PORT);
+    } else {
+        printf("detected RCP: unavailable (%s)\n", esp_err_to_name(probe_error));
+    }
+}
+
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
 static const char *rcp_phase_name(uint8_t phase)
 {
     static const char *const names[] = {"none", "pending", "attempted", "transfer-complete",
@@ -364,17 +398,10 @@ static int cmd_rcp_status(void)
 {
     const dongle_m_embedded_rcp_t *bundle = dongle_m_embedded_rcp_get();
     dongle_m_rcp_transaction_t transaction;
-    dongle_m_rcp_observation_t observation = s_cached_rcp;
+    dongle_m_rcp_observation_t observation;
     esp_err_t bundle_error = bundle == NULL ? ESP_ERR_NOT_FOUND : dongle_m_embedded_rcp_validate();
     esp_err_t transaction_error = dongle_m_rcp_manager_nvs_load((void *)&s_rcp_transaction_storage, &transaction);
-    esp_err_t probe_error;
-    if (s_cached_rcp_valid) {
-        probe_error = ESP_OK;
-    } else if (uart_is_driver_installed(CONFIG_ESP_BR_RCP_UART_PORT)) {
-        probe_error = ESP_ERR_INVALID_STATE;
-    } else {
-        probe_error = dongle_m_rcp_probe_version(&observation.baud, observation.version, sizeof(observation.version));
-    }
+    esp_err_t probe_error = probe_detected_rcp(&observation);
 
     if (bundle != NULL) {
         printf("bundled RCP: %s, %u bytes, SHA-256 %s, runtime/bootloader baud %u/%u (%s)\n",
@@ -384,15 +411,7 @@ static int cmd_rcp_status(void)
     } else {
         printf("bundled RCP: unavailable (%s)\n", esp_err_to_name(bundle_error));
     }
-    if (probe_error == ESP_OK) {
-        printf("detected RCP: working, %s at %u baud (%s)\n", observation.version, (unsigned)observation.baud,
-               s_cached_rcp_valid ? "cached verified identity" : "probed");
-    } else if (probe_error == ESP_ERR_INVALID_STATE) {
-        printf("detected RCP: unavailable (UART%d is owned by OpenThread; no probe attempted)\n",
-               CONFIG_ESP_BR_RCP_UART_PORT);
-    } else {
-        printf("detected RCP: unavailable (%s)\n", esp_err_to_name(probe_error));
-    }
+    print_detected_rcp_status(probe_error, &observation);
     if (transaction_error == ESP_OK) {
         printf("embedded transaction: %s, request=%s, attempts=%u, last-error=%u\n",
                rcp_phase_name(transaction.phase), transaction.request == DONGLE_M_RCP_REQUEST_EXPLICIT ? "explicit" : "automatic",
@@ -432,6 +451,39 @@ static int cmd_rcp_clear(void)
     printf("Embedded RCP transaction cleared; unrelated settings were preserved.\n");
     return 0;
 }
+#else
+bool dongle_m_settings_rcp_update_active(void)
+{
+    return false;
+}
+
+esp_err_t dongle_m_settings_request_rcp_update(void)
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+static int cmd_rcp_status(void)
+{
+    dongle_m_rcp_observation_t observation;
+    esp_err_t probe_error = probe_detected_rcp(&observation);
+
+    printf("bundled RCP: not supported on this board\n");
+    print_detected_rcp_status(probe_error, &observation);
+    return 0;
+}
+
+static int cmd_update_rcp(void)
+{
+    printf("Embedded RCP update is not supported on this board.\n");
+    return 1;
+}
+
+static int cmd_rcp_clear(void)
+{
+    printf("Embedded RCP update is not supported on this board.\n");
+    return 1;
+}
+#endif
 
 static int cmd_generic_setting(const char *operation, const char *key, const char *value)
 {
@@ -815,9 +867,14 @@ bool dongle_m_settings_in_rcp_fault_hold(void) { return s_rcp_fault_hold; }
 
 bool dongle_m_settings_add_rcp_status(cJSON *result)
 {
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     dongle_m_rcp_transaction_t transaction = {0};
     esp_err_t transaction_error = dongle_m_rcp_manager_nvs_load((void *)&s_rcp_transaction_storage, &transaction);
     const dongle_m_embedded_rcp_t *bundle = dongle_m_embedded_rcp_get();
+#else
+    esp_err_t transaction_error = ESP_ERR_NOT_SUPPORTED;
+    const dongle_m_embedded_rcp_t *bundle = NULL;
+#endif
     if (!result || !cJSON_AddBoolToObject(result, "available", s_cached_rcp_valid) ||
         !cJSON_AddStringToObject(result, "identity_source", s_cached_rcp_valid ? "cached" : "unavailable") ||
         !cJSON_AddStringToObject(result, "probe", "not_run") ||
@@ -829,6 +886,7 @@ bool dongle_m_settings_add_rcp_status(cJSON *result)
     if (bundle && (!cJSON_AddStringToObject(result, "target_version", bundle->spinel_version) ||
                    !cJSON_AddNumberToObject(result, "target_baud", bundle->runtime_baud) ||
                    !cJSON_AddStringToObject(result, "target_id", bundle->sha256))) return false;
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     if (transaction_error == ESP_OK &&
         (!cJSON_AddStringToObject(result, "transaction_phase", rcp_phase_name(transaction.phase)) ||
          !cJSON_AddStringToObject(result, "transaction_request",
@@ -838,6 +896,7 @@ bool dongle_m_settings_add_rcp_status(cJSON *result)
          !cJSON_AddNumberToObject(result, "transaction_last_error", transaction.last_error) ||
          !cJSON_AddNumberToObject(result, "transaction_observed_baud", transaction.observed_baud) ||
          !cJSON_AddStringToObject(result, "transaction_observed_version", transaction.observed_version))) return false;
+#endif
     return true;
 }
 

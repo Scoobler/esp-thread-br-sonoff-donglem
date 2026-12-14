@@ -4,7 +4,7 @@
 
 #include "sdkconfig.h"
 
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
 
 #include <stdint.h>
 
