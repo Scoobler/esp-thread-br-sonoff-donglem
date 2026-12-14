@@ -32,6 +32,17 @@ menu "ESP Thread Border Router Example"
             help
                 Sonoff Dongle-M with a classic ESP32 host, an IP101GA RMII
                 Ethernet PHY, and an external EFR32MG24 RCP over UART.
+
+        config ESP_BR_BOARD_SONOFF_DONGLE_MP10
+            bool "Sonoff Dongle-MP10"
+            depends on IDF_TARGET_ESP32S3
+            select ESP_BR_BOARD_SONOFF_DONGLE
+            select ESP_BR_BOARD_HAS_ETHERNET
+            select ESP_BR_BOARD_ETH_CH390
+            select EXAMPLE_CONNECT_WIFI
+            help
+                Sonoff Dongle-MP10 with an ESP32-S3R8 host, a WCH CH390 SPI
+                Ethernet controller, and an external TI CC2674P10 RCP over UART.
     endchoice
 
     config ESP_BR_BOARD_SONOFF_DONGLE
@@ -43,10 +54,14 @@ menu "ESP Thread Border Router Example"
     config ESP_BR_BOARD_ETH_IP101
         bool
 
+    config ESP_BR_BOARD_ETH_CH390
+        bool
+
     menu "Board Configuration"
         config PIN_TO_RCP_RESET
             int "Pin to RCP reset"
             default 15 if ESP_BR_BOARD_SONOFF_DONGLE_M
+            default 21 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             default 7 if ESP_BR_BOARD_DEV_KIT
             default 7 if ESP_BR_BOARD_STANDALONE
             default 7 if ESP_BR_BOARD_M5STACK_CORES3
@@ -54,6 +69,7 @@ menu "ESP Thread Border Router Example"
         config PIN_TO_RCP_BOOT
             int "Pin to RCP boot"
             default 12 if ESP_BR_BOARD_SONOFF_DONGLE_M
+            default 16 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             default 8 if ESP_BR_BOARD_DEV_KIT
             default 8 if ESP_BR_BOARD_STANDALONE
             default 18 if ESP_BR_BOARD_M5STACK_CORES3
@@ -61,6 +77,7 @@ menu "ESP Thread Border Router Example"
         config PIN_TO_RCP_TX
             int "Pin to RCP TX"
             default 13 if ESP_BR_BOARD_SONOFF_DONGLE_M
+            default 18 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             default 17 if ESP_BR_BOARD_DEV_KIT
             default 4 if ESP_BR_BOARD_STANDALONE
             default 10 if ESP_BR_BOARD_M5STACK_CORES3
@@ -68,6 +85,7 @@ menu "ESP Thread Border Router Example"
         config PIN_TO_RCP_RX
             int "Pin to RCP RX"
             default 17 if ESP_BR_BOARD_SONOFF_DONGLE_M
+            default 17 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             default 18 if ESP_BR_BOARD_DEV_KIT
             default 5 if ESP_BR_BOARD_STANDALONE
             default 17 if ESP_BR_BOARD_M5STACK_CORES3
@@ -110,6 +128,7 @@ menu "ESP Thread Border Router Example"
             int "RCP UART baud rate"
             range 9600 2000000
             default 115200 if ESP_BR_BOARD_SONOFF_DONGLE_M
+            default 460800 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             default 460800
             depends on OPENTHREAD_RADIO_SPINEL_UART
 
@@ -200,18 +219,23 @@ menu "ESP Thread Border Router Example"
             config ESP_BR_BOARD_MG24_RESET_GPIO
                 int
                 default 15 if ESP_BR_BOARD_SONOFF_DONGLE_M
+                default 21 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             config ESP_BR_BOARD_MG24_CONTROL_GPIO
                 int
                 default 12 if ESP_BR_BOARD_SONOFF_DONGLE_M
+                default 16 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             config ESP_BR_BOARD_LED_RED_GPIO
                 int
                 default 4 if ESP_BR_BOARD_SONOFF_DONGLE_M
+                default 10 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             config ESP_BR_BOARD_LED_GREEN_GPIO
                 int
                 default 14 if ESP_BR_BOARD_SONOFF_DONGLE_M
+                default 11 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             config ESP_BR_BOARD_LED_BLUE_GPIO
                 int
                 default 2 if ESP_BR_BOARD_SONOFF_DONGLE_M
+                default 12 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
         endif
 
         if ESP_BR_BOARD_ETH_IP101
@@ -248,6 +272,31 @@ menu "ESP Thread Border Router Example"
             config ESP_BR_BOARD_ETH_RMII_CRS_DV_GPIO
                 int
                 default 27
+        endif
+
+        if ESP_BR_BOARD_ETH_CH390
+            config ESP_BR_BOARD_CH390_SPI_HOST
+                int "CH390 SPI host (1=SPI2_HOST)"
+                default 1
+            config ESP_BR_BOARD_CH390_SPI_SCLK_GPIO
+                int "CH390 SPI SCLK GPIO"
+                default 42
+            config ESP_BR_BOARD_CH390_SPI_MOSI_GPIO
+                int "CH390 SPI MOSI GPIO"
+                default 41
+            config ESP_BR_BOARD_CH390_SPI_MISO_GPIO
+                int "CH390 SPI MISO GPIO"
+                default 39
+            config ESP_BR_BOARD_CH390_SPI_CS_GPIO
+                int "CH390 SPI CS GPIO"
+                default 2
+            config ESP_BR_BOARD_CH390_SPI_INT_GPIO
+                int "CH390 SPI interrupt GPIO"
+                default 38
+            config ESP_BR_BOARD_CH390_SPI_CLOCK_MHZ
+                int "CH390 SPI clock (MHz)"
+                default 20
+                range 1 40
         endif
     endmenu
 
