@@ -36,7 +36,10 @@ def check_partition_table(path: Path) -> None:
         label = name.split(b"\x00", 1)[0].decode("ascii")
         found[label] = (offset, size)
     if found != EXPECTED:
-        raise ValueError(f"Partition layout changed: {found!r}; expected {EXPECTED!r}. Refusing unsafe upgrade.")
+        raise ValueError(
+            f"Partition layout changed: {found!r}; expected the public Dongle-M layout {EXPECTED!r}. "
+            "Refusing unsafe upgrade."
+        )
 
 
 def main() -> None:

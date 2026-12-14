@@ -1,0 +1,277 @@
+"""Promotion and routing tests use synthetic ESP images and never contact GitHub."""
+
+import base64
+import contextlib
+import hashlib
+import json
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import provision_mg24 as provision
+import publish_tag as publisher
+import qualified_release as release
+
+VERSION = "v9.1.0"
+REV = "a" * 40
+GBL = release.GBL_HEADER + bytes(120260)
+
+
+def candidate_files(root):
+    full_name, upgrade_name, *_ = release.release_names(VERSION)
+    full = bytearray(b"\xff" * (release.WEB + 0x80000))
+    full[0x1000] = 0xE9
+    for index, (label, (address, size)) in enumerate(release.EXPECTED.items()):
+        struct.pack_into("<HBBII16sI", full, 0x8000 + index * 32, 0x50AA, 0, 0,
+                         address, size, label.encode(), 0)
+    slot = bytearray(b"\xff" * (release.APP1 - release.APP0))
+    slot[0] = 0xE9
+    slot[32:36] = bytes.fromhex("3254cdab")
+    for offset, field in ((48, VERSION), (144, "v5.5.6"), (256, "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4")):
+        data = field.encode() + b"\0"
+        slot[offset:offset + len(data)] = data
+    slot[1024:1024 + len(GBL)] = GBL
+    full[release.APP0:release.APP1] = slot
+    for name, data in ((full_name, full), (upgrade_name, slot + slot + full[release.WEB:])):
+        path = root / name
+        path.write_bytes(data)
+        (root / (name + ".sha256")).write_text(f"{release.digest(path)}  {name}\n")
+    release.assemble(root / "site", root, VERSION)
+    for directory in (root, root / "site"):
+        shutil.copyfile(release.CI_DOCS / release.NOTICE, directory / release.NOTICE)
+
+
+class PromotionTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.candidate = self.root / "candidate"
+        self.candidate.mkdir()
+        self.output = self.root / "promotion"
+        self.assets = self.output / "assets"
+        candidate_files(self.candidate)
+        self.addCleanup(patch.stopall)
+        patch.object(release, "GBL_HASH", hashlib.sha256(GBL).hexdigest()).start()
+
+    def pack(self):
+        return release.pack(VERSION, self.candidate, self.output, REV, REV)
+
+    def test_qualified_round_trip_delivers_original_pages(self):
+        record = self.pack()
+        pages = self.root / "pages"
+        release.verify(VERSION, self.assets, pages, record)
+        self.assertEqual(release.inventory(pages), release.inventory(self.candidate / "site"))
+
+    def test_refuses_modified_manifest_browser_and_unlisted_files(self):
+        for relative in ("firmware.json", "flasher/flasher.js", ".private"):
+            path = self.candidate / "site" / relative
+            before = path.read_bytes() if path.exists() else None
+            path.write_bytes(b"unexpected")
+            with self.subTest(path=relative), self.assertRaises(ValueError):
+                self.pack()
+            if before is None:
+                path.unlink()
+            else:
+                path.write_bytes(before)
+
+    def test_rejects_record_offsets_sizes_version_source_hash_and_extra_assets(self):
+        record = self.pack()
+        for key, wrong in (("offset", 0), ("size", 1), ("sha256", "0"*64)):
+            changed = json.loads(json.dumps(record))
+            changed["images"]["upgrade"][key] = wrong
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                release.verify(VERSION, self.assets, self.root / "pages", changed)
+        for key in ("version", "provenance_sha256", "esp_idf"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                release.verify(VERSION, self.assets, self.root / "pages", dict(record, **{key: "wrong"}))
+        (self.assets / "private.gbl").touch()
+        with self.assertRaises(ValueError):
+            release.verify(VERSION, self.assets, self.root / "pages", record)
+
+    def test_tag_built_pages_uses_published_evidence_and_actual_site(self):
+        self.pack()
+        shutil.copyfile(self.output / "candidate.json", self.assets / "candidate.json")
+        with patch.object(release, "tagged_source", return_value=REV):
+            assets, record = release.published_record(VERSION, self.assets, self.root)
+        pages = self.root / "pages"
+        release.verify(VERSION, assets, pages, record)
+        self.assertEqual(release.inventory(pages), release.inventory(self.candidate / "site"))
+
+    def test_rejects_modified_image_even_with_modified_sidecar(self):
+        record = self.pack()
+        path = self.assets / release.release_names(VERSION)[0]
+        path.write_bytes(b"other build")
+        path.with_name(path.name + ".sha256").write_text(f"{release.digest(path)}  {path.name}\n")
+        with self.assertRaises(ValueError):
+            release.verify(VERSION, self.assets, self.root / "pages", record)
+
+    def test_rejects_incorrect_embedded_bytes_with_consistent_sidecars(self):
+        with patch.object(release, "GBL_HASH", "0" * 64), self.assertRaisesRegex(ValueError, "GBL"):
+            self.pack()
+
+    def test_remote_draft_assets_are_add_only_and_conflicts_fail_closed(self):
+        record = self.pack()
+        expected = record["assets"]
+        remote = dict(tag_name=VERSION, name=VERSION, prerelease=False, body="notes", draft=True,
+                      assets=[dict(name=n, state="uploaded", digest="sha256:" + h) for n, h in expected.items()])
+        self.assertEqual(publisher.validate_remote(remote, VERSION, "notes", expected), [])
+        asset = remote["assets"].pop()
+        self.assertEqual(publisher.validate_remote(remote, VERSION, "notes", expected, True), [asset["name"]])
+        for draft, allow in ((False, True), (True, False)):
+            with self.assertRaises(ValueError):
+                publisher.validate_remote(dict(remote, draft=draft), VERSION, "notes", expected, allow)
+        remote["assets"][0]["digest"] = "sha256:" + "0"*64
+        with self.assertRaises(ValueError):
+            publisher.validate_remote(remote, VERSION, "notes", expected, True)
+
+    def exercise_publisher(self, route):
+        record = self.pack()
+        records = self.root / "records"
+        records.mkdir()
+        if route == "prebuilt":
+            (records / (VERSION + ".json")).write_text(json.dumps(record))
+        notes_path = self.root / "docs/releases" / (VERSION + ".md")
+        notes_path.parent.mkdir(parents=True)
+        notes_path.write_text("Reviewed notes")
+        remote = dict(id=3, draft=True, name=VERSION, tag_name=VERSION, prerelease=False,
+                      body=notes_path.read_text(), assets=[])
+        created = route == "prebuilt"
+        writes = []
+
+        def remote_asset(name, checksum):
+            return dict(name=name, digest="sha256:" + checksum, state="uploaded")
+
+        if created:
+            remote["assets"] = [remote_asset(name, checksum) for name, checksum in record["assets"].items()]
+
+        def fake_gh(*args):
+            nonlocal created
+            if args[:2] == ("api", "--paginate"):
+                return json.dumps([[remote] if created else []])
+            if args[:2] == ("release", "create"):
+                self.assertFalse(created)
+                self.assertIn("--draft", args)
+                self.assertIn("--verify-tag", args)
+                created = True
+                writes.append("draft")
+            elif args[:2] == ("release", "upload"):
+                for name in map(Path, args[3:]):
+                    remote["assets"].append(remote_asset(name.name, release.digest(name)))
+                writes.append("upload")
+            elif args[:2] == ("release", "download"):
+                shutil.copytree(self.assets, args[-1])
+            elif args[:3] == ("api", "--method", "PATCH"):
+                self.assertEqual(args[-1], "draft=false")
+                remote["draft"] = False
+                writes.append("publish")
+            else:
+                self.assertEqual(args, ("api", "repos/{owner}/{repo}/releases/3"))
+                return json.dumps(remote)
+            return ""
+
+        with contextlib.chdir(self.root), patch.object(release, "RECORDS", records), \
+                patch.object(publisher, "RECORDS", records), patch.object(publisher, "ROOT", self.root), \
+                patch.object(publisher, "publication_gate", return_value=REV), \
+                patch.object(publisher, "gh", side_effect=fake_gh):
+            for attempt in ("first", "retry"):
+                scratch = self.root / attempt
+                scratch.mkdir()
+                publisher.publish(VERSION, route, scratch)
+            self.assertEqual(writes, ["publish"] if route == "prebuilt" else ["draft", "upload", "publish"])
+            remote["assets"][0]["digest"] = "sha256:" + "0"*64
+            scratch = self.root / "conflict"
+            scratch.mkdir()
+            with self.assertRaisesRegex(ValueError, "digest"):
+                publisher.publish(VERSION, route, scratch)
+            self.assertEqual(writes.count("publish"), 1)
+
+    def test_tag_build_publishes_once_and_retries_safely(self):
+        self.exercise_publisher("build")
+
+    def test_prebuilt_promotes_only_existing_matching_assets(self):
+        self.exercise_publisher("prebuilt")
+
+
+class ControlsTest(unittest.TestCase):
+    def test_distribution_inputs_each_required(self):
+        env = dict(MG24_REDISTRIBUTION_APPROVED="true", MG24_FIRMWARE_VERSION="2.4.4",
+                   MG24_FIRMWARE_SHA256=release.GBL_HASH, MG24_SOURCE_REFERENCE=release.SOURCE_REFERENCE,
+                   MG24_ATTRIBUTION=(release.CI_DOCS / release.NOTICE).read_text().strip())
+        release.distribution_gate(env)
+        for key in env:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                release.distribution_gate(dict(env, **{key: ""}))
+
+    def test_separate_routes_and_no_fallback_for_rc1(self):
+        self.assertEqual(release.tag_route("v3.0.0"), "prebuilt")
+        with tempfile.TemporaryDirectory() as directory, patch.object(release, "RECORDS", Path(directory)):
+            self.assertEqual(release.tag_route("v9.0.0"), "build")
+            with self.assertRaises(ValueError):
+                release.tag_route("v3.0.0")
+        with self.assertRaises(ValueError):
+            publisher.publish("v3.0.0", "build", None)
+
+    def test_qualified_publication_requires_approval_for_exact_record(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            notes = root / "docs/releases/v3.0.0.md"
+            notes.parent.mkdir(parents=True)
+            notes.write_text("reviewed")
+            record = release.RECORDS / "v3.0.0.json"
+            approval = "v3.0.0@" + release.digest(record)
+            with patch.object(release, "ROOT", root), patch.object(release, "distribution_gate"), \
+                    patch.object(release, "tagged_source", return_value=REV), patch.object(release, "check_source"):
+                for wrong in ("", "true", "v3.0.0@wrong"):
+                    with self.assertRaisesRegex(ValueError, "owner approval"):
+                        release.publication_gate("v3.0.0", {"QUALIFIED_PUBLICATION_APPROVAL": wrong})
+                self.assertEqual(release.publication_gate("v3.0.0", {"QUALIFIED_PUBLICATION_APPROVAL": approval}), REV)
+
+    def test_source_guard_rejects_firmware_and_browser_changes(self):
+        record = dict(firmware_source=REV, candidate_source=REV)
+        for name in ("components/unreviewed.c", "components/esp_br_settings/src/esp_br_settings.c",
+                     "site/flasher/flasher.js", "examples/basic_thread_border_router/sdkconfig.defaults",
+                     "examples/basic_thread_border_router/partitions.csv"):
+            with self.subTest(path=name), patch.object(release, "git", side_effect=["", "", name]), \
+                    self.assertRaises(ValueError):
+                release.check_source(record, REV)
+
+    def test_source_guard_accepts_documentation_ci_and_test_infrastructure(self):
+        record = dict(firmware_source=REV, candidate_source=REV)
+        paths = (
+            "README.md", "docs/releases/v3.0.0.md", ".github/workflows/build_dongle_m.yml",
+            "pytest.ini", *sorted(release.RELEASE_PREPARATION_FILES),
+        )
+        for name in paths:
+            with self.subTest(path=name), patch.object(release, "git", side_effect=["", "", name]):
+                release.check_source(record, REV)
+
+    def test_source_guard_allows_multiple_and_deletion_diffs_without_widening(self):
+        record = dict(firmware_source=REV, candidate_source=REV)
+        names = "\n".join(("docs/ci/dongle-m-releases.md", "components/esp_ot_br_server/tests/run_host_tests.py"))
+        with patch.object(release, "git", side_effect=["", "", names]):
+            release.check_source(record, REV)
+        with patch.object(release, "git", side_effect=["", "", "components/esp_ot_br_server/src/esp_br_web.c"]), \
+                self.assertRaises(ValueError):
+            release.check_source(record, REV)
+
+    def test_environment_secret_round_trip_and_corruption(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "input.gbl"
+            parts = {key: base64.b64encode(GBL[i*provision.CHUNK:(i+1)*provision.CHUNK]).decode()
+                     for i, key in enumerate(provision.KEYS)}
+            self.assertTrue(all(len(part) < 48 * 1024 for part in parts.values()))
+            with patch.object(provision, "GBL_HASH", hashlib.sha256(GBL).hexdigest()), patch.dict(os.environ, parts):
+                provision.restore(path)
+                self.assertEqual(path.read_bytes(), GBL)
+                with self.assertRaises(FileExistsError):
+                    provision.restore(path)
+                os.environ[provision.KEYS[-1]] = ""
+                with self.assertRaises(ValueError):
+                    provision.restore(path.parent / "wrong.gbl")

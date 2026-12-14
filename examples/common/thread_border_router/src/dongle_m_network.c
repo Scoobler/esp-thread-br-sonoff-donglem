@@ -95,6 +95,16 @@ static dongle_m_network_state_t state_snapshot(void)
     return state;
 }
 
+const char *dongle_m_network_state_name(void)
+{
+    switch (state_snapshot().selected) {
+    case DONGLE_M_INFRA_ETHERNET: return "ethernet";
+    case DONGLE_M_INFRA_WIFI: return "wifi";
+    case DONGLE_M_INFRA_PROVISIONING: return "provisioning";
+    default: return "none";
+    }
+}
+
 static void state_set_selected(dongle_m_infra_t selected)
 {
     portENTER_CRITICAL(&s_state_lock);
@@ -669,6 +679,8 @@ esp_err_t dongle_m_network_start_runtime_monitor(void)
 }
 
 #else
+
+const char *dongle_m_network_state_name(void) { return "unsupported"; }
 
 esp_err_t dongle_m_network_select_backbone(esp_netif_t **backbone)
 {

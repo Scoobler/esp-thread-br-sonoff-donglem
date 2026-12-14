@@ -32,6 +32,7 @@ examples/**/sdkconfig.old
 examples/**/build
 examples/**/sdkconfig.sonoff_dongle_m
 examples/**/build-sonoff-dongle-m
+examples/**/build-sonoff-dongle-m-*
 
 # gcov coverage reports
 *.gcda
@@ -70,6 +71,12 @@ docs/_build
 
 # Local hardware-test bundles
 /artifacts/
+
+# Standalone MG24 firmware inputs (embedded release images are distributed separately)
+*.gbl
+
+# Local development, engineering records and private build inputs
+/.local/
 
 # Local maintenance prompt
 /LOCAL_*.md

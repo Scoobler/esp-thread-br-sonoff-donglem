@@ -1,0 +1,29 @@
+{
+  "version": "v3.0.0",
+  "firmware_source": "127a09c940651bfeb7aaba630fd1e99e951a22cc",
+  "candidate_source": "1c83fc92a57585ee9849429ff9d99af3e52f092b",
+  "esp_idf": "v5.5.6",
+  "provenance_sha256": "81d3aa53e15b4bd17295fe70cef6e281be80c26ea8a3c9a2652cdc27c7ba1d87",
+  "images": {
+    "full": {
+      "file": "sonoff-dongle-m-otbr-v3.0.0.bin",
+      "size": 6946816,
+      "sha256": "5e7330f93d2659ad17d68d994f466a205b11ee68079282015cf15267daf490e3",
+      "offset": 0
+    },
+    "upgrade": {
+      "file": "sonoff-dongle-m-otbr-v3.0.0-upgrade.bin",
+      "size": 6815744,
+      "sha256": "5c0b5a869a954fac127e7b203fb06fed0fac09c2ccda8e48f05bf6feb057e329",
+      "offset": 131072
+    }
+  },
+  "assets": {
+    "SONOFF-RCP-NOTICE.txt": "bc1330a2b079b0ec0e2ce55aff8800e6c314b50bdbffbc05001f373cae720da8",
+    "sonoff-dongle-m-otbr-v3.0.0-upgrade.bin": "5c0b5a869a954fac127e7b203fb06fed0fac09c2ccda8e48f05bf6feb057e329",
+    "sonoff-dongle-m-otbr-v3.0.0-upgrade.bin.sha256": "365a9b2444d3a7142cfb1c640817615d4b304f9aa3180a7fc0f679682812f1dc",
+    "sonoff-dongle-m-otbr-v3.0.0.bin": "5e7330f93d2659ad17d68d994f466a205b11ee68079282015cf15267daf490e3",
+    "sonoff-dongle-m-otbr-v3.0.0.bin.sha256": "f06ea52cc23d235e4c47de679a0eb6fb5d00b5377eece1528be1af51d009adac",
+    "sonoff-dongle-m-web-flasher-v3.0.0.zip": "5ec4e262ae7f2636e62797bc8e11bdb5a482c82f659b4caba7ca660d23565f3b"
+  }
+}

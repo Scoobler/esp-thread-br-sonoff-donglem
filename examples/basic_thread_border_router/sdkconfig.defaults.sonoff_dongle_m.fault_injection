@@ -1,0 +1,2 @@
+# Private Stage 5 fault-injection validation defaults. Never use for releases.
+CONFIG_ESP_BR_DONGLE_M_RCP_FAULT_INJECTION=y

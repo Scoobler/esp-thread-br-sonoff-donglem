@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "empty_object": {
+    "json": "{}",
+    "crc32_le": "A3A6BF43",
+    "wire_hex": "077B7D43BFA6A300"
+  },
+  "session_id": "0123456789abcdef",
+  "limits": {"decoded": 2048, "encoded": 2057, "wire": 2058}
+}

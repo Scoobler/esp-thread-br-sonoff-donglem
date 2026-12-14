@@ -172,13 +172,17 @@ static void ot_br_init(void *ctx)
 #endif
 
     otOperationalDatasetTlvs dataset;
+    otOperationalDatasetTlvs *dataset_ptr = &dataset;
     otError error = otDatasetGetActiveTlvs(esp_openthread_get_instance(), &dataset);
     if (error != OT_ERROR_NONE) {
-        // No existing dataset, create a random one
+#if CONFIG_OPENTHREAD_AUTO_START_DATASET_FIELDS || CONFIG_OPENTHREAD_AUTO_START_DATASET_TLVS
+        // Individual Kconfig fields, or one hexadecimal TLV string.
+        dataset_ptr = NULL;
+#else
+        // RANDOM mode, and IDF versions that do not have this dataset-mode choice.
         otOperationalDataset new_dataset;
         error = otDatasetCreateNewNetwork(esp_openthread_get_instance(), &new_dataset);
         assert(error == OT_ERROR_NONE);
-
         // Set network name to ESP-BR-<MAC address>
         uint8_t mac[6];
         if (esp_read_mac(mac, ESP_MAC_BASE) == ESP_OK) {
@@ -189,11 +193,12 @@ static void ot_br_init(void *ctx)
         }
         otDatasetConvertToTlvs(&new_dataset, &dataset);
         ESP_LOGI(TAG, "Created new random Thread dataset");
+#endif
     }
 #if CONFIG_ESP_BR_SETTINGS
     esp_br_settings_apply_boot();
 #endif
-    ESP_ERROR_CHECK(esp_openthread_auto_start(&dataset));
+    ESP_ERROR_CHECK(esp_openthread_auto_start(dataset_ptr));
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     dongle_m_led_set_thread_ready(true);
 #endif
@@ -209,7 +214,7 @@ static void ot_br_init(void *ctx)
 void launch_openthread_border_router(const esp_openthread_config_t *config,
                                      const esp_rcp_update_config_t *update_config)
 {
-#if CONFIG_OPENTHREAD_CLI
+#if CONFIG_OPENTHREAD_CLI && !CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     ot_console_start();
 #endif
 
@@ -231,8 +236,6 @@ void launch_openthread_border_router(const esp_openthread_config_t *config,
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     /* Network selection may block, so register the selected backbone before
      * esp_openthread_start() calls esp_openthread_init(). */
-    dongle_m_led_init();
-    dongle_m_settings_init();
 #if CONFIG_OPENTHREAD_CLI_WIFI
     ESP_ERROR_CHECK(esp_ot_wifi_config_init());
 #endif

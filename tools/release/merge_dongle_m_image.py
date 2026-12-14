@@ -8,7 +8,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build_dir", type=Path, help="ESP-IDF build directory containing flasher_args.json")

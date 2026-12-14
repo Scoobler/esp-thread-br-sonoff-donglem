@@ -37,6 +37,18 @@
 #define pdTRUE 1
 #define pdPASS 1
 #define pdMS_TO_TICKS(ms) (ms)
+#define ESP_RETURN_ON_FALSE(condition, error, tag, format, ...) do { if (!(condition)) return (error); } while (0)
+#define WPAN_STATUS_OFFLINE "offline"
+#define WPAN_STATUS_ASSOCIATED "associated"
+#define WPAN_STATUS_ASSOCIATING "associating"
+typedef struct { otIp6Address link_local_address, routing_local_address, mesh_local_address; otIp6Prefix mesh_local_prefix; } thread_ipv6_status_t;
+typedef struct { otNetworkName name; otPanId panid; uint32_t partition_id; otExtendedPanId xpanid; otBorderAgentId baid; } thread_network_status_t;
+typedef struct { char *version; int version_api; otDeviceRole role; otPskc PSKc; } thread_information_status_t;
+typedef struct { uint8_t channel; otExtAddress EUI64; int8_t txpower; char *version; } thread_rcp_status_t;
+typedef struct { char service[12]; } thread_wpan_status_t;
+typedef struct { thread_ipv6_status_t ipv6; thread_network_status_t network; thread_information_status_t information; thread_rcp_status_t rcp; thread_wpan_status_t wpan; } openthread_properties_t;
+typedef struct thread_diagnosticTlv_list { struct thread_diagnosticTlv_list *next; void *diagTlv; } thread_diagnosticTlv_list_t;
+typedef struct thread_diagnosticTlv_set { char rloc16[7]; time_t timeout; struct thread_diagnosticTlv_set *next; thread_diagnosticTlv_list_t *diagTlv_next; } thread_diagnosticTlv_set_t;
 typedef int esp_err_t;
 typedef void *TaskHandle_t;
 typedef struct {
@@ -97,5 +109,11 @@ int httpd_resp_set_status(httpd_req_t *req, const char *status);
 int httpd_resp_set_type(httpd_req_t *req, const char *type);
 int httpd_resp_set_hdr(httpd_req_t *req, const char *key, const char *value);
 int httpd_resp_send(httpd_req_t *req, const char *body, size_t length);
+int httpd_resp_sendstr_chunk(httpd_req_t *req, const char *chunk);
 int httpd_register_uri_handler(httpd_handle_t server, const httpd_uri_t *route);
 int hex_to_string(const uint8_t *bytes, char *text, size_t size);
+extern int mock_diagnostic_send_failure_after;
+extern int mock_diagnostic_send_calls;
+void destroy_thread_diagnosticTlv_list(thread_diagnosticTlv_list_t *list);
+void destroy_thread_diagnosticTlv_set(thread_diagnosticTlv_set_t *set);
+cJSON *diagnosticTlv_node_convert2_json(const thread_diagnosticTlv_set_t *node);

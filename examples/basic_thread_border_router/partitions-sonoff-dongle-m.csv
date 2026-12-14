@@ -1,5 +1,7 @@
 # Name,     Type, SubType, Offset, Size, Flags
-# Stage 1 intentionally has no RCP firmware partition: flashing this layout cannot update the MG24.
+# Full and Upgrade images use the released v2-compatible table.  The MG24 GBL
+# is read-only data embedded in the application; no rcp_fw partition or DMPKG
+# state is required, and the Upgrade image does not touch NVS, otadata or PHY.
 nvs,          data, nvs,      , 0x6000,
 otadata,      data, ota,      , 0x2000,
 phy_init,     data, phy,      , 0x1000,

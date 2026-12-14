@@ -1,401 +1,121 @@
-# Sonoff Dongle-M Upstream Migration
+# SONOFF Dongle-M: firmware architecture and upstream integration
 
-This document records the important engineering decisions behind migrating the original Sonoff Dongle-M OpenThread Border Router proof-of-concept to the current upstream-based implementation.
+This technical reference describes the Dongle-M adaptations to Espressif's OpenThread Border Router. For installation and everyday operation, see the [README](../README.md). For local compilation, see the [source build guide](sonoff-dongle-m-rcp-maintenance.md).
 
-It is intended as a reference for future maintenance and upstream updates. Installation and user documentation belongs in the main `README.md`.
+## Upstream baseline
 
----
+The project migrated from a standalone proof of concept to Espressif's `esp-thread-br` architecture, retaining the upstream OpenThread stack and Web UI.
 
-## Baseline
+| Reference | Revision |
+| --- | --- |
+| Original upstream migration | `0bad9f1f69cebe2e2ab768bbc6f71769a3661e33` |
+| Legacy Dongle-M implementation | `0a1c04447762d31abd7acd8ff28dcc810f041e19` |
+| v3 upstream baseline | `14fee1d83e5ad9e8a0473fad3a0faf07b08caba3` |
+| v3 validated ESP-IDF | v5.5.6 |
 
-The current implementation was rebuilt against Espressif's `esp-thread-br` rather than continuing to modify the original proof-of-concept.
+Board-specific behaviour is isolated wherever possible, allowing upstream improvements to be integrated without maintaining a separate Thread stack or Web UI.
 
-- **Upstream:** Espressif `esp-thread-br`
-- **Upstream baseline:** `0bad9f1f69cebe2e2ab768bbc6f71769a3661e33`
-- **ESP-IDF:** v5.5.4
-- **Legacy Dongle-M reference:** `0a1c04447762d31abd7acd8ff28dcc810f041e19`
+## Board configuration
 
-The migration retains the current upstream architecture and Web UI wherever practical. The legacy custom Web UI was not ported.
+The Dongle-M profile is selected by `CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M`.
 
-The main objective is to keep Dongle-M-specific changes isolated so future Espressif updates can be adopted without repeatedly rebuilding a heavily modified fork.
+| Component | Configuration |
+| --- | --- |
+| ESP32 | ESP32-D0WDQ2-V3, tested revision 3.1 |
+| Flash | 16 MB, DIO, 40 MHz |
+| MG24 UART | UART1, host RX GPIO13, TX GPIO17, 8N1, no flow control |
+| MG24 reset / boot select | GPIO15 (active low) / GPIO12 |
+| Ethernet | IP101GA, RMII, PHY address 1 |
+| Ethernet clock / MDC / MDIO / reset | GPIO0 / GPIO23 / GPIO18 / GPIO5 |
+| RGB LED | Active-high PWM, red GPIO4, green GPIO14, blue GPIO2 |
 
----
+The fixed RMII signals are TX_EN GPIO21, TXD0 GPIO19, TXD1 GPIO22, RXD0 GPIO25, RXD1 GPIO26 and CRS_DV GPIO27. GPIO12 is also an ESP32 bootstrapping pin and must not be driven high during ESP32 reset.
 
-## Board support
+## Radio compatibility and recovery
 
-Current upstream provides the `ESP_BR_BOARD_TYPE` Kconfig architecture. The Dongle-M is implemented within this as:
+The host probes for a compatible Spinel RCP at 115200 and 460800 baud. The stock v2.4.4 and v2.4.5 RCPs have been exercised at their respective rates. The original stock RCP does not advertise the RX_ON_WHEN_IDLE capability; the board profile disables that host requirement rather than altering reported radio capabilities.
 
-`CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M`
+Both standard ESP32 images embed the approved MG24 v2.4.4 GBL as read-only application data. The independent Espressif automatic RCP updater remains disabled for this board profile.
 
-Hardware-specific configuration is kept in the board profile and Dongle-M-specific components rather than being scattered through generic OTBR code.
+The Dongle-M radio manager:
 
-Non-Dongle builds retain the normal upstream paths.
+- Retains a working compatible RCP unless an explicit update is requested.
+- Verifies the embedded file before programming and records each recovery attempt persistently before entering the radio bootloader.
+- Uses bounded recovery, with up to three attempts per recovery episode.
+- Probes for the expected Spinel identity and runtime baud after programming, before declaring completion.
+- Reconciles pending transactions after restart and leaves a console-visible fault state if recovery cannot complete.
 
-### ESP32
+The USB browser interface requests and monitors radio updates; it does not take ownership of the live radio UART. The host-side updater releases the UART and returns the radio to application mode before verification. Recovery does not require a separate staged radio partition.
 
-Validated on the tested Dongle-M:
+See the [source build and RCP maintenance guide](sonoff-dongle-m-rcp-maintenance.md) for integration and integrity requirements.
 
-- ESP32-D0WDQ2-V3, revision 3.1
-- 16 MB flash
-- DIO, 40 MHz
-
-### EFR32MG24 RCP UART
-
-| Function | ESP32 GPIO |
-| --- | ---: |
-| RX | GPIO13 |
-| TX | GPIO17 |
-| Reset (active low) | GPIO15 |
-| Bootloader selection | GPIO12 |
-
-UART configuration is **115200 baud, 8N1, no flow control**.
-
-GPIO12 and GPIO15 are board metadata only in the current profile and are not driven to replace or update the MG24 firmware. GPIO12 is an ESP32 bootstrapping pin; future active bootloader control must not drive it high while the ESP32 is resetting.
-
-### Ethernet
-
-The Dongle-M uses an **IP101GA** PHY over the classic ESP32 RMII interface.
-
-| Function | GPIO / value |
-| --- | ---: |
-| RMII clock | GPIO0 |
-| MDC | GPIO23 |
-| MDIO | GPIO18 |
-| PHY reset | GPIO5 |
-| PHY address | 1 |
-
-The fixed classic-ESP32 RMII signals are TX_EN GPIO21, TXD0 GPIO19, TXD1 GPIO22, RXD0 GPIO25, RXD1 GPIO26 and CRS_DV GPIO27.
-
-### RGB LED
-
-| Colour | GPIO |
-| --- | ---: |
-| Red | GPIO4 |
-| Green | GPIO14 |
-| Blue | GPIO2 |
-
-The RGB channels are **active-high** and driven using ESP-IDF LEDC PWM.
-
-The current policy provides:
-
-- Red → Green → Blue boot self-test
-- Blue for Ethernet
-- Orange for Wi-Fi
-- Purple for provisioning/recovery SoftAP
-- Short green Thread-attached pulse
-- Short red Thread-detached/disabled pulse
-
----
-
-## Stock MG24 RCP compatibility
-
-The current supported radio firmware is the **stock Sonoff Thread RCP**, installed using the original Sonoff firmware before replacing the ESP32 firmware.
-
-The verified RCP communicates using Spinel over UART at 115200 8N1 with no flow control and reports radio capabilities `0x00ff`.
-
-It does not advertise `RX_ON_WHEN_IDLE`.
-
-ESP-IDF v5.5.4 exposes `CONFIG_OPENTHREAD_RX_ON_WHEN_IDLE`. This requirement is disabled for the Dongle-M profile so the host does not require a capability the stock RCP does not advertise.
-
-This changes only the host's required capability mask; it does not modify or fake the RCP's reported capabilities.
-
-Automatic RCP update is deliberately disabled. The current partition layout contains no `rcp_fw` partition and the merged release image contains **no MG24 firmware**.
-
-The stock Sonoff RCP therefore remains the known-good baseline until replacement RCP firmware and a safe recovery/update process have been independently validated.
-
----
-
-## Partition layout
-
-The current Dongle-M partition layout is:
+## Partition layout and installation images
 
 | Partition | Offset | Size |
 | --- | ---: | ---: |
 | NVS | `0x9000` | 24 KiB |
 | OTA data | `0xf000` | 8 KiB |
 | PHY init | `0x11000` | 4 KiB |
-| OTA 0 | `0x20000` | 3 MiB |
-| OTA 1 | `0x320000` | 3 MiB |
+| Application slot 0 | `0x20000` | 3 MiB |
+| Application slot 1 | `0x320000` | 3 MiB |
 | Web storage | `0x620000` | 512 KiB |
 
-The layout preserves upstream OTA support while using the Dongle-M's 16 MB flash.
+The Full image is written at `0x0` after a full-chip erase. The Upgrade image starts at `0x20000` and writes both application slots and Web storage, leaving NVS, OTA selection and PHY calibration intact. It is not a rollback-enabled OTA update.
 
-No partition is currently allocated for MG24 firmware.
+The GBL is embedded in the application; no standalone MG24 flash segment or additional `rcp_fw` partition is required. The generated ESP-IDF flash metadata is authoritative. The release tools validate the layout and generate SHA-256 sidecars.
 
-For builds and release packaging, the flash metadata generated by ESP-IDF is authoritative rather than the offsets documented here.
+See [USB flashing and upgrade design](usb-web-flasher.md).
 
----
+## OpenThread and settings
 
-## OpenThread startup
+The usable infrastructure interface is selected before OpenThread initialisation. ESP-IDF requires `esp_openthread_set_backbone_netif()` before `esp_openthread_init()`. The startup path maintains a matching OpenThread lock scope through Border Router initialisation, dataset handling and automatic Thread startup.
 
-The infrastructure interface must be selected before OpenThread is initialised.
+The shared settings service applies persistent overrides after Border Router initialisation and before Thread startup. The settings catalogue defines validation, defaults, persistence and restart requirements. The board-owned backbone mode and hostname remain in the existing `br` namespace; Wi-Fi credentials and Thread datasets remain owned by their respective ESP-IDF and OpenThread services.
 
-ESP-IDF requires `esp_openthread_set_backbone_netif()` to run before `esp_openthread_init()`, so the Dongle-M determines its Ethernet/Wi-Fi backbone first and then starts OpenThread using that interface.
+REST, serial and USB management share the relevant settings and restore services. TX power and CCA threshold are diagnostic-only. TREL is enabled by default in the Dongle-M profile and can be configured at runtime.
 
-The corrected startup path also maintains one matching OpenThread lock scope through Border Router initialisation, dataset handling and `esp_openthread_auto_start()`.
+The board gates the normal Web UI until OpenThread and infrastructure connectivity are ready. USB management remains useful during network provisioning and radio fault hold; live Thread operations require the Thread stack.
 
-Both behaviours were established during hardware testing and are retained in the current implementation.
+The four-section backup format supports device settings, advanced Thread settings, Wi-Fi and the Active Thread dataset. Sensitive data is requested explicitly and can be encrypted locally in the browser. See the [settings and REST API reference](br-settings.md) for details.
 
-Within that lock scope, `esp_br_settings_apply_boot()` records the stack defaults and applies the persisted settings after Border Router initialisation and before `esp_openthread_auto_start()`. This lets it change settings that require Thread to be stopped and keeps Border Router initialisation from overwriting saved values. It also enables TREL by default. The settings routes are registered through `esp_br_web_register_extension()`, so they precede the static-file catch-all. See [br-settings.md](br-settings.md). Contributor-tested on two units; not yet validated by the maintainer.
+## Backbone selection and recovery
 
-### v2.4.0 unified settings boundary
+The default automatic mode prefers Ethernet, then saved Wi-Fi, then provisioning when required. Ethernet-only and Wi-Fi-only modes constrain the available interfaces.
 
-The table in `esp_br_settings.c` is the single authority for writable advanced
-Thread settings: it describes type, range, default, persistence, runtime apply,
-restart requirements and interface exposure. The WebUI REST handlers and the
-serial `dongle get/set/reset` commands use that same validation and NVS path.
-The existing `dongle_m_settings.c` remains the owner of the board-specific
-backbone mode and hostname keys in the `br` namespace; those keys are not copied
-into the `br_settings` namespace. It registers backup callbacks so those values
-participate in the portable schema without duplicating ownership. Wi-Fi
-credentials and the Active Dataset remain owned by their existing
-ESP-IDF/OpenThread services.
-
-TX power and CCA threshold are deliberately not writable settings. They remain
-read-only values in the Radio diagnostics response, and old NVS overrides are no
-longer loaded or applied. Restore imports ignore those fields with a warning.
-
-The portable `dongle-m-backup` v1 schema separates device, advanced Thread,
-Wi-Fi and Active Dataset sections. Ordinary exports omit sensitive values;
-explicit sensitive Wi-Fi/dataset export is encrypted in the browser using
-vendored Noble AES-GCM/PBKDF2 modules. Wi-Fi updates reuse the existing
-`wifi_config` namespace, preserve a blank password during unrelated updates,
-and require an explicit clear action to remove it. The legacy `esp-br-backup`
-v1 shape remains accepted for supported imports.
-
-The upstream Web server has two small integration hooks: extension URI
-registration and an application-owned HTML script path. The latter appends
-`/br/web-extension.js` to SPIFFS HTML responses, so an application-only Upgrade
-can add Settings and Radio navigation while preserving the old SPIFFS partition.
-The modified upstream files are `components/esp_ot_br_server/include/esp_br_web.h`,
-`src/esp_br_web.c` and `frontend/static/api.js`; the first two add the generic
-hook and the last removes extension-specific links so non-extension builds keep
-their original navigation.
-
----
-
-## Network policy
-
-The Dongle-M uses deterministic **Ethernet-first** infrastructure selection:
-
-| Situation at startup | Behaviour |
-|---|---|
-| No Ethernet link within 8 s | Use saved Wi-Fi (about 12 s), or open the first-time provisioning SoftAP if none is saved |
-| Ethernet link and IPv4 within 15 s | Use Ethernet |
-| Ethernet link, but no IPv4 within 15 s | Fall back as above |
-| The lease arrives after the wait gave up | Store a *slow DHCP* flag in NVS; later boots wait 30 s instead of 15 s |
-| Flag set, but still no IPv4 within 30 s | Clear the flag and fall back; Ethernet is treated as failed |
-| Ethernet gets IPv4 while the provisioning SoftAP is open | Leave provisioning and reboot; the next boot selects Ethernet |
-| Saved Wi-Fi fails repeatedly | Open the recovery SoftAP |
-
-The longer DHCP wait exists for switch ports that delay forwarding, such as STP/RSTP on non-edge ports or 802.1X/MAB with dynamic VLAN assignment; about 8.5 s from link-up to lease was observed on both. Without a cable only the short link wait applies, so Wi-Fi-only installations are not delayed. The waits are `ESP_BR_DONGLE_M_ETHERNET_LINK_WAIT_MS`, `ESP_BR_DONGLE_M_ETHERNET_WAIT_MS` and `ESP_BR_DONGLE_M_ETHERNET_SLOW_WAIT_MS`.
-
-Leaving provisioning reboots instead of continuing in the same boot because the upstream Web UI only starts on an IP event received outside provisioning mode; on an IPv4-only network it would otherwise stay down until the next boot.
-
-The Wi-Fi recovery threshold is five failed boots. The recovery SoftAP is available for approximately three minutes before normal retry behaviour resumes.
-
-Successful Wi-Fi connection or changing the configured SSID resets the Wi-Fi failure history. Ethernet success does not reset it.
-
-The selected infrastructure interface remains authoritative for that boot.
-
-### Network mode and hostname settings
-
-`dongle_m_settings.c` stores two settings in the `br` NVS namespace: `net_mode` (`auto`, `ethernet`, `wifi`) and `hostname`. Kconfig provides the defaults (`ESP_BR_DONGLE_M_NETMODE_DEFAULT`, `ESP_BR_DONGLE_M_HOSTNAME`); the `dongle` console command changes the stored values.
-
-| Mode | Startup | Runtime |
-|---|---|---|
-| `auto` | As in the table above | As described below |
-| `ethernet` | Waits for an Ethernet IPv4 address indefinitely; Wi-Fi and the SoftAP are never started | An Ethernet loss does not reboot into Wi-Fi; the device waits for Ethernet to return |
-| `wifi` | Ethernet is not started | No Ethernet recovery reboots |
-
-The console command is registered before backbone selection, so the mode can be changed while an Ethernet-only device is waiting.
-
-`dongle netmode --default` removes only `br/net_mode`; the compiled Kconfig mode is selected on the next reboot. It is successful if no override is stored and does not affect hostname, Wi-Fi credentials, Thread data, or other NVS state. In Ethernet-only mode, missing link or IPv4 causes a 100 ms blue on/off fault flash; link and IPv4 restoration returns automatically to the normal Ethernet LED policy. RCP faults retain priority.
-
-`esp_ot_br.c` sets the upstream mDNS hostname `esp-ot-br`; the board code then applies the configured hostname, so no upstream file needs to change. A hostname that was set explicitly (or a non-default Kconfig hostname) is also applied with `esp_netif_set_hostname()` on `ETHERNET_EVENT_START` and before the Wi-Fi station connects, so it is sent as DHCP option 12. Without such a setting the DHCP hostname stays at the ESP-IDF default.
-
-All three modes, the hostname (including DHCP option 12, verified with a packet capture) and retention across the Upgrade image were tested on a Dongle-M.
-
----
-
-## Runtime infrastructure recovery
-
-Live replacement of the OpenThread backbone was investigated but deliberately not implemented.
-
-OpenThread core can reinitialise Border Routing against another infrastructure index, but ESP-IDF v5.5.4 does not expose a complete public operation to atomically rebind the Espressif backbone netif and all dependent platform services.
-
-Partially changing the interface risks inconsistent state across services such as UDP bindings, NAT64/DNS64, mDNS, RA/ND and routing.
-
-The Dongle-M therefore uses a **controlled reboot** for infrastructure recovery rather than manipulating private Espressif state.
-
-### Ethernet → Wi-Fi
-
-When Ethernet is active:
-
-- loss is confirmed for approximately **5 seconds**;
-- a brief interruption is ignored if Ethernet recovers;
-- if Ethernet remains unavailable and saved Wi-Fi exists, the device performs a controlled reboot;
-- normal startup then selects Wi-Fi;
-- without saved Wi-Fi, the device remains running rather than entering a reboot loop.
-
-### Wi-Fi → Ethernet
-
-When Wi-Fi is active:
-
-- Ethernet must obtain usable connectivity;
-- Ethernet must remain continuously available for **30 seconds**;
-- loss during that period cancels the timer;
-- after 30 seconds of stable Ethernet, the device performs a controlled reboot;
-- normal startup restores preferred Ethernet operation;
-- after three such reboots without Ethernet staying up, the device stays on Wi-Fi for 30 minutes before trying again (`ESP_BR_DONGLE_M_ETHERNET_RECOVERY_MAX`);
-- ten minutes of stable Ethernet reset this backoff.
-
-The recovery-attempt count persists in NVS. The 30-minute cooldown timer is RAM-only, so a power cycle restarts the cooldown timing; persistence of cooldown timing across resets is deliberately deferred.
-
-The Thread dataset, Wi-Fi configuration and MG24 firmware are not deliberately altered by these recovery reboots.
-
-This approach has been hardware validated in both directions. The three-attempt
-recovery backoff, full 30-minute cooldown and cooldown expiry have also been
-exercised on hardware. Remembering a slow DHCP network in NVS and using the
-subsequent 30-second startup wait remain untested.
-
----
-
-## Release packaging
-
-The public release format is a single merged **ESP32 host image**, flashed at offset `0x0`.
-
-The repository tool:
-
-`tools/release/merge_dongle_m_image.py`
-
-reads ESP-IDF's generated `flasher_args.json` and uses it as the authoritative source for the images, offsets and flash configuration.
-
-The tool:
-
-1. verifies that the ESP-IDF-listed images exist;
-2. refuses to include an image identified as RCP firmware;
-3. invokes `esptool merge_bin` using the generated flash settings;
-4. creates one ESP32 image for flashing at `0x0`;
-5. writes a matching SHA-256 checksum.
-
-The merged package contains:
-
-- bootloader
-- partition table
-- initial OTA data
-- `esp_ot_br`
-- `web_storage`
-
-It contains **no EFR32MG24 firmware**.
-
-Generated images remain beneath the ignored `artifacts/` directory and are not committed.
-
----
-
-## Hardware validation
-
-The current upstream-based implementation has been tested on physical Sonoff Dongle-M hardware.
-
-Validated areas include:
-
-- ESP32 board profile and 16 MB flash
-- stock MG24 Spinel communication and OpenThread operation
-- IP101GA Ethernet
-- Wi-Fi
-- first-time provisioning
-- recovery provisioning
-- current upstream Web UI
-- Thread network creation/joining and saved dataset restoration
-- Border Routing and NAT64
-- Home Assistant / Matter operation
-- active-high RGB status behaviour
-- Ethernet-first startup
-- Ethernet → Wi-Fi recovery
-- Wi-Fi → Ethernet recovery
-- Thread reattachment following controlled reboot
-
-### Merged image validation
-
-The single ESP32 image generated by `tools/release/merge_dongle_m_image.py` has also been hardware validated by flashing it at `0x0`.
-
-The test covered:
-
-1. clean boot;
-2. first-time SoftAP;
-3. Wi-Fi commissioning;
-4. applying an existing Thread Active Dataset;
-5. joining the Thread network as a router;
-6. connecting Ethernet while running on Wi-Fi;
-7. the 30-second Ethernet stability timer;
-8. controlled reboot;
-9. successful restart using Ethernet.
-
-The metadata-driven merged-image path is therefore considered **hardware validated**.
-
-### v2.0.2 validation record
-
-The v2.0.2 candidate was validated on Ethernet and Wi-Fi Dongle-M units from
-source `178975dbf68cbf16631f3f942d6ebdec5f94dd8a`, built with ESP-IDF v5.5.4.
-Tests 1–5, 7 and 8 passed, including the full 30-minute Ethernet-recovery
-cooldown and its expiry. Remembered slow-DHCP/NVS behaviour was not tested.
-
-The tested firmware checksums were local `020bd736…` and CI `c0e96a58…`.
-They identify the tested images only; no binary-reproducibility claim is made.
-
----
-
-## Current status
-
-| Area | Status |
+| Behaviour | Default policy |
 | --- | --- |
-| Upstream-based ESP32 OTBR | **Hardware validated** |
-| Dongle-M board profile | **Hardware validated** |
-| Ethernet / Wi-Fi policy | **Hardware validated** |
-| Runtime recovery | **Hardware validated** |
-| RGB status | **Hardware validated** |
-| Merged ESP32 release image | **Hardware validated** |
-| Stock Sonoff MG24 RCP | **Supported / hardware validated** |
-| Replacement MG24 RCP | **Future work / not validated** |
-| Automatic MG24 update | **Disabled** |
+| Ethernet link wait | Approximately 8 seconds |
+| Initial DHCP wait with link | Approximately 15 seconds |
+| Remembered slow DHCP wait | Up to 30 seconds |
+| Wi-Fi recovery | Recovery SoftAP after repeated failures |
+| Ethernet loss confirmation | Approximately 5 seconds |
+| Return from Wi-Fi to Ethernet | 30 seconds of stable Ethernet |
+| Repeated failed Ethernet returns | 30-minute cooldown after three attempts |
 
----
+The selected backbone remains authoritative for a boot. Live infrastructure rebinding is deliberately avoided because the Espressif platform does not provide a complete atomic rebind of all dependent services. A controlled restart allows OpenThread and its platform services to initialise consistently on the new backbone.
 
-## Future RCP work
+Recovery attempts are persisted; the cooldown timer is RAM-only. A power cycle restarts the cooldown timing. Ethernet-only mode waits for connectivity rather than enabling Wi-Fi, and Wi-Fi-only mode does not start Ethernet.
 
-The main remaining hardware work is a reproducible EFR32MG24 OpenThread RCP build for the Dongle-M.
+The hostname is configurable and stored in NVS. An explicitly configured hostname is applied to mDNS and DHCP; each Border Router should have a distinct name.
 
-Before a replacement RCP can become part of the normal release process, the following must be established and hardware validated:
+## USB management
 
-- exact MG24 target and memory configuration;
-- correct radio configuration;
-- UART configuration;
-- bootloader layout;
-- safe bootloader-entry procedure;
-- SWD/recovery access;
-- compatibility with the ESP32 OTBR host.
+The board-owned serial console and browser management protocol coordinate exclusive serial ownership. Management sessions use explicit admission, framed transfers, bounded timeouts and a controlled handoff back to the console. The browser can reconnect following a restart and verify the applied settings.
 
-The longer-term goal is a known-compatible and versioned pair:
+See the [USB management test guide](../examples/common/thread_border_router/tests/README-usb-management.md) for protocol regression tests. The ordinary serial console remains available for diagnostics when the network is not ready.
 
-`ESP32 OTBR firmware + EFR32MG24 RCP firmware`
+## Validation and maintenance
 
-with a safe installation and recovery mechanism.
+The v3.0.0 candidate completed 60/60 final physical acceptance checks. Earlier development qualification exercised automatic radio recovery, explicit radio replacement and both supported UART rates. Simulated failure tests are distinct from deliberately interrupting an actual MG24 flash write.
 
-Until then, the supported combination remains the current ESP32 OTBR firmware with the **stock Sonoff Thread RCP**.
+A separately generated GitHub Actions firmware candidate passed 12/12 physical smoke checks, including Full and Upgrade installation, settings retention, USB management and cold-start recovery. This provides additional confidence in hosted builds; it does not replace the original qualified artifact set.
 
----
+For new upstream integrations:
 
-## Upstream maintenance
+1. Review the upstream-only changes and retain the isolated board-specific adaptations.
+2. Use the applicable ESP-IDF version and build from clean board defaults.
+3. Run host and browser regressions, generate the installation images and record their hashes.
+4. Validate the relevant functionality on physical Dongle-M hardware, including Thread, networking, upgrade retention and radio behaviour where affected.
+5. Follow the [CI and release guide](ci/dongle-m-releases.md) to publish the reviewed artifacts.
 
-Future upstream updates should follow a simple gated process:
-
-1. Fetch/rebase against current Espressif upstream.
-2. Review the Dongle-M-specific delta.
-3. Build with the validated ESP-IDF toolchain.
-4. Generate the merged ESP32 image.
-5. Hardware test the generated image.
-6. Publish only after hardware validation passes.
-
-A successful compile or CI build is **not** considered hardware validation.
-
-The guiding principle is to keep the Dongle-M patchset small, isolated and maintainable while remaining as close to Espressif upstream as practical.
+Earlier migration and intermediate qualification records remain available in the [document's history](https://github.com/Scoobler/esp-thread-br-sonoff-donglem/commits/release-candidate/v3.0.0-rc1-integration/docs/sonoff-dongle-m-migration.md). Version-specific results belong in the [release notes](releases/).

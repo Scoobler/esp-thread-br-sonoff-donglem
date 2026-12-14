@@ -9,6 +9,15 @@ embedded pages: `/settings.html` and `/radio.html`.
 Like the rest of the Web UI, these endpoints have no authentication. Sensitive dataset export is
 opt-in; browser-side encrypted backups keep credentials out of ordinary settings responses.
 
+The management interface remains unauthenticated and is intended for a trusted local network. On
+Dongle-M, state-changing JSON routes require `Content-Type: application/json`; a supplied browser
+`Origin` must match the request host, scheme and effective port, and supplied Fetch Metadata must
+report `same-origin`. Missing browser headers remain allowed for supported native REST clients,
+including Home Assistant. The inherited Thread REST API keeps its `application/vnd.api+json`
+contract. The server emits no permissive CORS allow-origin response for Dongle-M. These checks
+reduce browser-mediated cross-origin writes; they do not authenticate clients, stop direct LAN
+requests, or provide comprehensive DNS-rebinding protection.
+
 All JSON responses use the Web UI envelope:
 
 ```json

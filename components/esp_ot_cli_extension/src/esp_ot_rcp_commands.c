@@ -11,6 +11,10 @@
 #include "esp_check.h"
 #include "esp_openthread_border_router.h"
 #include "esp_ot_cli_extension.h"
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+extern bool dongle_m_rcp_manager_mutation_begin(void) __attribute__((weak));
+extern void dongle_m_rcp_manager_mutation_end(void) __attribute__((weak));
+#endif
 #if CONFIG_AUTO_UPDATE_RCP
 #include "esp_rcp_update.h"
 #endif
@@ -46,7 +50,7 @@ static esp_err_t join_args(char *out, size_t out_len, uint8_t start, uint8_t arg
 }
 #endif // CONFIG_OPENTHREAD_RCP_CLI
 
-otError esp_openthread_process_rcp_command(void *aContext, uint8_t aArgsLength, char *aArgs[])
+static otError process_rcp_command_impl(void *aContext, uint8_t aArgsLength, char *aArgs[])
 {
     if (aArgsLength == 0) {
         otCliOutputFormat("---otrcp commands---\n");
@@ -60,7 +64,8 @@ otError esp_openthread_process_rcp_command(void *aContext, uint8_t aArgsLength, 
         otCliOutputFormat("  desc    : send command to be run on rcp\n");
         otCliOutputFormat("  example : otrcp help\n");
 #endif
-    } else if (strcmp(aArgs[0], "update") == 0) {
+    } else {
+        if (strcmp(aArgs[0], "update") == 0) {
 #if CONFIG_AUTO_UPDATE_RCP
         otInstance *ins = esp_openthread_get_instance();
         ESP_RETURN_ON_FALSE(otThreadGetDeviceRole(ins) == OT_DEVICE_ROLE_DISABLED, OT_ERROR_INVALID_STATE,
@@ -80,7 +85,7 @@ otError esp_openthread_process_rcp_command(void *aContext, uint8_t aArgsLength, 
 #else
         otCliOutputFormat("invalid commands\n");
 #endif
-    } else {
+        } else {
 #if CONFIG_OPENTHREAD_RCP_CLI
         char buf[256];
         ESP_RETURN_ON_ERROR(join_args(buf, sizeof(buf), 0, aArgsLength, aArgs), OT_EXT_CLI_TAG, "command too long");
@@ -88,6 +93,24 @@ otError esp_openthread_process_rcp_command(void *aContext, uint8_t aArgsLength, 
 #else
         otCliOutputFormat("invalid commands\n");
 #endif
+        }
     }
     return OT_ERROR_NONE;
+}
+
+otError esp_openthread_process_rcp_command(void *aContext, uint8_t aArgsLength, char *aArgs[])
+{
+    if (aArgsLength == 0) return process_rcp_command_impl(aContext, aArgsLength, aArgs);
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    bool guarded = dongle_m_rcp_manager_mutation_begin == NULL || dongle_m_rcp_manager_mutation_begin();
+    if (!guarded) {
+        otCliOutputFormat("RCP programming or verification is active\n");
+        return OT_ERROR_INVALID_STATE;
+    }
+#endif
+    otError result = process_rcp_command_impl(aContext, aArgsLength, aArgs);
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (dongle_m_rcp_manager_mutation_end != NULL) dongle_m_rcp_manager_mutation_end();
+#endif
+    return result;
 }

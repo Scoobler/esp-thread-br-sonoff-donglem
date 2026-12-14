@@ -20,6 +20,11 @@
 
 #include "cJSON.h"
 #include "esp_br_web.h"
+#include "esp_br_http_security.h"
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+extern bool dongle_m_rcp_manager_mutation_begin(void) __attribute__((weak));
+extern void dongle_m_rcp_manager_mutation_end(void) __attribute__((weak));
+#endif
 #include "esp_br_web_api.h"
 #include "esp_br_web_base.h"
 #if CONFIG_OPENTHREAD_BR_SOFTAP_SETUP
@@ -228,11 +233,13 @@ static esp_err_t thread_rest_send(httpd_req_t *req, esp_br_thread_rest_response_
     }
     httpd_resp_set_status(req, status);
     httpd_resp_set_type(req, response->content_type ? response->content_type : "application/json");
+#if !CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Headers",
                        "Origin, Accept, X-Requested-With, Content-Type, Access-Control-Request-Method, "
                        "Access-Control-Request-Headers, If-None-Match");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Methods", "DELETE, GET, OPTIONS, POST, PUT");
+#endif
     if (close) {
         httpd_resp_set_hdr(req, "Connection", "close");
     }
@@ -383,6 +390,23 @@ static esp_err_t esp_otbr_thread_rest_handler(httpd_req_t *req)
         cJSON_Delete(query);
         return error;
     }
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (req->method == HTTP_POST || req->method == HTTP_PUT || req->method == HTTP_DELETE) {
+        char origin[192] = "", host[192] = "", fetch[32] = "";
+        size_t origin_len = httpd_req_get_hdr_value_len(req, "Origin");
+        size_t host_len = httpd_req_get_hdr_value_len(req, "Host");
+        size_t fetch_len = httpd_req_get_hdr_value_len(req, "Sec-Fetch-Site");
+        if (origin_len >= sizeof(origin) || host_len == 0 || host_len >= sizeof(host) || fetch_len >= sizeof(fetch) ||
+            (origin_len && httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK) ||
+            httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK ||
+            (fetch_len && httpd_req_get_hdr_value_str(req, "Sec-Fetch-Site", fetch, sizeof(fetch)) != ESP_OK) ||
+            !esp_br_settings_http_origin_allowed(origin_len ? origin : NULL, host, fetch_len ? fetch : NULL)) {
+            response.status = 403;
+            response.detail = "cross-origin mutation refused";
+            goto exit;
+        }
+    }
+#endif
     if (req->content_len > THREAD_REST_MAX_BODY) {
         response.status = 413;
         close = true;
@@ -418,7 +442,19 @@ static esp_err_t esp_otbr_thread_rest_handler(httpd_req_t *req)
     if (!strcmp(uri, "/.well-known/thread/br-rest")) {
         response.json = thread_rest_discovery();
     } else {
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+        bool mutation = req->method == HTTP_POST || req->method == HTTP_PUT || req->method == HTTP_DELETE;
+        if (mutation && dongle_m_rcp_manager_mutation_begin != NULL &&
+            !dongle_m_rcp_manager_mutation_begin()) {
+            response.status = 409;
+            response.detail = "RCP update is active";
+            goto exit;
+        }
+#endif
         esp_br_thread_rest_request(&request, &response);
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+        if (mutation && dongle_m_rcp_manager_mutation_end != NULL) dongle_m_rcp_manager_mutation_end();
+#endif
     }
 exit:
     if (response.status >= 400 && req->content_len && !body) {
@@ -655,6 +691,47 @@ exit:
 Note: Openthread resource API implement
 -----------------------------------------------------*/
 /**
+ * @brief Send the diagnostic set one router at a time.
+ *
+ * @param[in] req The request from http client.
+ * @param[in] set The collected diagnostic TLV set.
+ * @return
+ *      -   ESP_OK   : On success
+ *      -   Other    : Failed to print or send a router
+ */
+static esp_err_t stream_diagnostic_set(httpd_req_t *req, thread_diagnosticTlv_set_t *set)
+{
+    int sent = 0;
+    for (thread_diagnosticTlv_set_t *node = set->next; node; node = node->next) {
+        bool has_tlvs = node->diagTlv_next != NULL;
+        cJSON *obj = has_tlvs ? diagnosticTlv_node_convert2_json(node) : NULL;
+        destroy_thread_diagnosticTlv_list(node->diagTlv_next); /* JSON has it now */
+        node->diagTlv_next = NULL;
+        if (!has_tlvs) {
+            continue; /* a response without TLVs: nothing to say about it */
+        }
+        if (!obj) {
+            return ESP_ERR_NO_MEM;
+        }
+        char *chunk = cJSON_PrintUnformatted(obj);
+        cJSON_Delete(obj);
+        if (!chunk) {
+            return ESP_ERR_NO_MEM;
+        }
+        esp_err_t send_err = sent ? httpd_resp_sendstr_chunk(req, ",") : ESP_OK;
+        if (send_err == ESP_OK) {
+            send_err = httpd_resp_sendstr_chunk(req, chunk);
+        }
+        cJSON_free(chunk);
+        if (send_err != ESP_OK) {
+            return send_err;
+        }
+        sent++;
+    }
+    return ESP_OK;
+}
+
+/**
  * @brief These APIs would collect corresponding information from Thread network and send to @param req.
  *
  * @param[in] req The request from http client.
@@ -666,41 +743,22 @@ Note: Openthread resource API implement
  *      -   ESP_ERR_HTTPD_RESP_SEND     : Error in raw send
  *      -   ESP_ERR_HTTPD_INVALID_REQ   : Invalid request
  */
-
 static esp_err_t esp_otbr_network_diagnostics_get_handler(httpd_req_t *req)
 {
     ESP_RETURN_ON_FALSE(req, ESP_FAIL, WEB_TAG, "Failed to parse the diagnostics of http request");
     esp_err_t ret = ESP_OK;
-    cJSON *response = handle_ot_resource_network_diagnostics_request();
-    ESP_RETURN_ON_FALSE(response, ESP_FAIL, WEB_TAG, "Failed to handle openthread diagnostics request");
+    thread_diagnosticTlv_set_t *set = handle_ot_resource_network_diagnostics_collect();
+    ESP_RETURN_ON_FALSE(set, ESP_FAIL, WEB_TAG, "Failed to handle openthread diagnostics request");
 
-    /* Stream the JSON array in chunks to avoid allocating the entire
-       serialized string in RAM at once (can be 30-50KB for large networks). */
     ESP_GOTO_ON_ERROR(httpd_resp_set_type(req, "application/json"), exit, WEB_TAG, "Failed to set content type");
-
-    int array_size = cJSON_GetArraySize(response);
     ESP_GOTO_ON_ERROR(httpd_resp_sendstr_chunk(req, "["), exit, WEB_TAG, "Failed to send chunk");
-
-    for (int i = 0; i < array_size; i++) {
-        cJSON *detached = cJSON_DetachItemFromArray(response, 0);
-        char *chunk = cJSON_PrintUnformatted(detached);
-        cJSON_Delete(detached);
-        if (chunk) {
-            if (i > 0) {
-                ESP_GOTO_ON_ERROR(httpd_resp_sendstr_chunk(req, ","), exit, WEB_TAG, "Failed to send chunk");
-            }
-            esp_err_t send_err = httpd_resp_sendstr_chunk(req, chunk);
-            cJSON_free(chunk);
-            ESP_GOTO_ON_ERROR(send_err, exit, WEB_TAG, "Failed to send chunk");
-        }
-    }
-
+    ESP_GOTO_ON_ERROR(stream_diagnostic_set(req, set), exit, WEB_TAG, "Failed to send chunk");
     ESP_GOTO_ON_ERROR(httpd_resp_sendstr_chunk(req, "]"), exit, WEB_TAG, "Failed to send chunk");
     /* Signal end of chunked response */
     httpd_resp_sendstr_chunk(req, NULL);
 
 exit:
-    cJSON_Delete(response);
+    destroy_thread_diagnosticTlv_set(set);
     return ret;
 }
 
@@ -821,7 +879,7 @@ exit:
  *      -   ESP_ERR_HTTPD_INVALID_REQ   : Invalid request
  *      -   ESP_FAILED                  : Null request pointer.
  */
-static esp_err_t esp_otbr_network_join_post_handler(httpd_req_t *req)
+static esp_err_t esp_otbr_network_join_post_handler_impl(httpd_req_t *req)
 {
     esp_err_t ret = ESP_OK;
     cJSON *request = httpd_request_convert2_json(req, cJSON_Object);
@@ -855,7 +913,7 @@ exit:
  *      -   ESP_ERR_HTTPD_INVALID_REQ   : Invalid request
  *      -   ESP_FAILED                  : Null request pointer
  */
-static esp_err_t esp_otbr_network_form_post_handler(httpd_req_t *req)
+static esp_err_t esp_otbr_network_form_post_handler_impl(httpd_req_t *req)
 {
     esp_err_t ret = ESP_OK;
     cJSON *request = httpd_request_convert2_json(req, cJSON_Object);
@@ -889,7 +947,7 @@ exit:
  *      -   ESP_ERR_HTTPD_INVALID_REQ   : Invalid request
  *      -   ESP_FAILED                  : Null request pointer
  */
-static esp_err_t esp_otbr_add_network_prefix_post_handler(httpd_req_t *req)
+static esp_err_t esp_otbr_add_network_prefix_post_handler_impl(httpd_req_t *req)
 {
     esp_err_t ret = ESP_OK;
     cJSON *request = httpd_request_convert2_json(req, cJSON_Object);
@@ -922,7 +980,7 @@ exit:
  *      -   ESP_ERR_HTTPD_INVALID_REQ   : Invalid request
  *      -   ESP_FAILED                  : Null request pointer
  */
-static esp_err_t esp_otbr_delete_network_prefix_post_handler(httpd_req_t *req)
+static esp_err_t esp_otbr_delete_network_prefix_post_handler_impl(httpd_req_t *req)
 {
     esp_err_t ret = ESP_OK;
     cJSON *request = httpd_request_convert2_json(req, cJSON_Object);
@@ -945,7 +1003,7 @@ exit:
     return ret;
 }
 
-static esp_err_t esp_otbr_network_commission_post_handler(httpd_req_t *req)
+static esp_err_t esp_otbr_network_commission_post_handler_impl(httpd_req_t *req)
 {
     esp_err_t ret = ESP_OK;
     cJSON *request = httpd_request_convert2_json(req, cJSON_Object);
@@ -975,7 +1033,7 @@ exit:
  *      -   ESP_OK                      : On success
  *      -   ESP_FAIL                    : On failure
  */
-static esp_err_t esp_otbr_ping_post_handler(httpd_req_t *req)
+static esp_err_t esp_otbr_ping_post_handler_impl(httpd_req_t *req)
 {
     esp_err_t ret = ESP_OK;
     cJSON *request = httpd_request_convert2_json(req, cJSON_Object);
@@ -1009,7 +1067,7 @@ exit:
     return ret;
 }
 
-static esp_err_t esp_otbr_add_ipaddr_post_handler(httpd_req_t *req)
+static esp_err_t esp_otbr_add_ipaddr_post_handler_impl(httpd_req_t *req)
 {
     esp_err_t ret = ESP_OK;
     cJSON *request = httpd_request_convert2_json(req, cJSON_Object);
@@ -1028,7 +1086,7 @@ exit:
     return ret;
 }
 
-static esp_err_t esp_otbr_delete_ipaddr_post_handler(httpd_req_t *req)
+static esp_err_t esp_otbr_delete_ipaddr_post_handler_impl(httpd_req_t *req)
 {
     esp_err_t ret = ESP_OK;
     cJSON *request = httpd_request_convert2_json(req, cJSON_Object);
@@ -1062,31 +1120,14 @@ static esp_err_t esp_otbr_network_topology_get_handler(httpd_req_t *req)
 {
     ESP_RETURN_ON_FALSE(req, ESP_FAIL, WEB_TAG, "Failed to parse the diagnostics of http request");
     esp_err_t ret = ESP_OK;
-    cJSON *result = handle_ot_resource_network_diagnostics_request();
-    ESP_RETURN_ON_FALSE(result, ESP_FAIL, WEB_TAG, "Failed to get Thread Network Topology");
+    thread_diagnosticTlv_set_t *set = handle_ot_resource_network_diagnostics_collect();
+    ESP_RETURN_ON_FALSE(set, ESP_FAIL, WEB_TAG, "Failed to get Thread Network Topology");
 
-    /* Stream the wrapped JSON response in chunks to avoid allocating the
-       entire serialized string in RAM at once (can be 30-50 KB for large networks).
-       Format: {"error":0,"result":[<item>,<item>,...],"message":"Topology: Success"} */
+    /* Format: {"error":0,"result":[<item>,<item>,...],"message":"Topology: Success"} */
     ESP_GOTO_ON_ERROR(httpd_resp_set_type(req, "application/json"), exit, WEB_TAG, "Failed to set content type");
     ESP_GOTO_ON_ERROR(httpd_resp_sendstr_chunk(req, "{\"error\":0,\"result\":["), exit, WEB_TAG,
                       "Failed to send chunk");
-
-    int array_size = cJSON_GetArraySize(result);
-    for (int i = 0; i < array_size; i++) {
-        cJSON *detached = cJSON_DetachItemFromArray(result, 0);
-        char *chunk = cJSON_PrintUnformatted(detached);
-        cJSON_Delete(detached);
-        if (chunk) {
-            if (i > 0) {
-                ESP_GOTO_ON_ERROR(httpd_resp_sendstr_chunk(req, ","), exit, WEB_TAG, "Failed to send chunk");
-            }
-            esp_err_t send_err = httpd_resp_sendstr_chunk(req, chunk);
-            cJSON_free(chunk);
-            ESP_GOTO_ON_ERROR(send_err, exit, WEB_TAG, "Failed to send chunk");
-        }
-    }
-
+    ESP_GOTO_ON_ERROR(stream_diagnostic_set(req, set), exit, WEB_TAG, "Failed to send chunk");
     ESP_GOTO_ON_ERROR(httpd_resp_sendstr_chunk(req, "],\"message\":\"Topology: Success\"}"), exit, WEB_TAG,
                       "Failed to send chunk");
     httpd_resp_sendstr_chunk(req, NULL); /* end chunked response */
@@ -1095,7 +1136,7 @@ static esp_err_t esp_otbr_network_topology_get_handler(httpd_req_t *req)
     ESP_LOGI(WEB_TAG, "Thread diagnostic Tlv Complete.");
     ESP_LOGI(WEB_TAG, "<==========================================================>");
 exit:
-    cJSON_Delete(result);
+    destroy_thread_diagnosticTlv_set(set);
     return ret;
 }
 
@@ -1602,4 +1643,134 @@ bool esp_br_web_epskc_get_active_tap(char *tap_out, size_t tap_out_len)
 
     snprintf(tap_out, tap_out_len, "%09" PRIu32, value);
     return true;
+}
+
+
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+static bool web_mutation_begin(httpd_req_t *req)
+{
+    char origin[192] = "", host[192] = "", fetch[32] = "", content_type[96] = "";
+    size_t origin_len = httpd_req_get_hdr_value_len(req, "Origin");
+    size_t host_len = httpd_req_get_hdr_value_len(req, "Host");
+    size_t fetch_len = httpd_req_get_hdr_value_len(req, "Sec-Fetch-Site");
+    size_t type_len = httpd_req_get_hdr_value_len(req, "Content-Type");
+    if (origin_len >= sizeof(origin) || host_len == 0 || host_len >= sizeof(host) || fetch_len >= sizeof(fetch) ||
+        type_len == 0 || type_len >= sizeof(content_type) ||
+        (origin_len && httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK) ||
+        httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK ||
+        (fetch_len && httpd_req_get_hdr_value_str(req, "Sec-Fetch-Site", fetch, sizeof(fetch)) != ESP_OK) ||
+        httpd_req_get_hdr_value_str(req, "Content-Type", content_type, sizeof(content_type)) != ESP_OK ||
+        !esp_br_settings_http_origin_allowed(origin_len ? origin : NULL, host, fetch_len ? fetch : NULL) ||
+        !esp_br_settings_http_json_content_type(content_type)) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Invalid browser origin or JSON content type");
+        return false;
+    }
+    if (dongle_m_rcp_manager_mutation_begin != NULL && !dongle_m_rcp_manager_mutation_begin()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_send(req, "RCP update is active", HTTPD_RESP_USE_STRLEN);
+        return false;
+    }
+    return true;
+}
+
+static void web_mutation_end(void)
+{
+    if (dongle_m_rcp_manager_mutation_end != NULL) dongle_m_rcp_manager_mutation_end();
+}
+#endif
+
+static esp_err_t esp_otbr_network_join_post_handler(httpd_req_t *req)
+{
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (!web_mutation_begin(req)) return ESP_FAIL;
+    esp_err_t result = esp_otbr_network_join_post_handler_impl(req);
+    web_mutation_end();
+    return result;
+#else
+    return esp_otbr_network_join_post_handler_impl(req);
+#endif
+}
+
+static esp_err_t esp_otbr_network_form_post_handler(httpd_req_t *req)
+{
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (!web_mutation_begin(req)) return ESP_FAIL;
+    esp_err_t result = esp_otbr_network_form_post_handler_impl(req);
+    web_mutation_end();
+    return result;
+#else
+    return esp_otbr_network_form_post_handler_impl(req);
+#endif
+}
+
+static esp_err_t esp_otbr_add_network_prefix_post_handler(httpd_req_t *req)
+{
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (!web_mutation_begin(req)) return ESP_FAIL;
+    esp_err_t result = esp_otbr_add_network_prefix_post_handler_impl(req);
+    web_mutation_end();
+    return result;
+#else
+    return esp_otbr_add_network_prefix_post_handler_impl(req);
+#endif
+}
+
+static esp_err_t esp_otbr_delete_network_prefix_post_handler(httpd_req_t *req)
+{
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (!web_mutation_begin(req)) return ESP_FAIL;
+    esp_err_t result = esp_otbr_delete_network_prefix_post_handler_impl(req);
+    web_mutation_end();
+    return result;
+#else
+    return esp_otbr_delete_network_prefix_post_handler_impl(req);
+#endif
+}
+
+static esp_err_t esp_otbr_network_commission_post_handler(httpd_req_t *req)
+{
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (!web_mutation_begin(req)) return ESP_FAIL;
+    esp_err_t result = esp_otbr_network_commission_post_handler_impl(req);
+    web_mutation_end();
+    return result;
+#else
+    return esp_otbr_network_commission_post_handler_impl(req);
+#endif
+}
+
+static esp_err_t esp_otbr_ping_post_handler(httpd_req_t *req)
+{
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (!web_mutation_begin(req)) return ESP_FAIL;
+    esp_err_t result = esp_otbr_ping_post_handler_impl(req);
+    web_mutation_end();
+    return result;
+#else
+    return esp_otbr_ping_post_handler_impl(req);
+#endif
+}
+
+static esp_err_t esp_otbr_add_ipaddr_post_handler(httpd_req_t *req)
+{
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (!web_mutation_begin(req)) return ESP_FAIL;
+    esp_err_t result = esp_otbr_add_ipaddr_post_handler_impl(req);
+    web_mutation_end();
+    return result;
+#else
+    return esp_otbr_add_ipaddr_post_handler_impl(req);
+#endif
+}
+
+static esp_err_t esp_otbr_delete_ipaddr_post_handler(httpd_req_t *req)
+{
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (!web_mutation_begin(req)) return ESP_FAIL;
+    esp_err_t result = esp_otbr_delete_ipaddr_post_handler_impl(req);
+    web_mutation_end();
+    return result;
+#else
+    return esp_otbr_delete_ipaddr_post_handler_impl(req);
+#endif
 }

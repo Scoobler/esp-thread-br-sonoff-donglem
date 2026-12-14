@@ -1,6 +1,8 @@
 {
   "otThreadGetDeviceRole": "return mock_role;",
   "otThreadGetNetworkName": "return \"test-mesh\";",
+  "otThreadGetMeshLocalPrefix": "static const uint8_t prefix[8]={0xfd,0x12,0x34,0x56,0x78,0x9a,0xbc,0xde};return (const otMeshLocalPrefix *)prefix;",
+  "otIp6PrefixToString": "char address[OT_IP6_ADDRESS_STRING_SIZE];inet_ntop(AF_INET6,p0->mPrefix.mFields.m8,address,sizeof(address));snprintf(p1,p2,\"%s/%d\",address,p0->mLength);",
   "otThreadGetLeaderData": "memset(p1,0,sizeof(*p1));p1->mPartitionId=42;return OT_ERROR_NONE;",
   "otThreadGetMaxRouterId": "return 1;",
   "otThreadGetRouterInfo": "return p1 == 0 ? OT_ERROR_NONE : OT_ERROR_NOT_FOUND;",

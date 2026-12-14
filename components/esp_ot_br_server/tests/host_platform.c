@@ -1,6 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
 #include "host_platform.h"
+
+int mock_diagnostic_send_failure_after = -1;
+int mock_diagnostic_send_calls = 0;
 unsigned mock_registered;
 static unsigned random_counter;
 static struct {
@@ -149,6 +152,13 @@ int httpd_resp_send(httpd_req_t *req, const char *body, size_t length)
         cJSON_AddStringToObject(req->sent_headers, req->borrowed_keys[i], req->borrowed_values[i]);
     }
     return 0;
+}
+int httpd_resp_sendstr_chunk(httpd_req_t *req, const char *chunk)
+{
+    (void)req;
+    (void)chunk;
+    int call = mock_diagnostic_send_calls++;
+    return call == mock_diagnostic_send_failure_after ? ESP_FAIL : ESP_OK;
 }
 int httpd_register_uri_handler(httpd_handle_t server, const httpd_uri_t *route)
 {

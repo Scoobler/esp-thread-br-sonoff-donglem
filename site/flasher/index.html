@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-GB">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -7,65 +7,207 @@
   <title>Sonoff Dongle-M · Firmware Flasher</title>
   <style>
     :root{color-scheme:dark;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#0c1422;color:#f4f7ff}
-    *{box-sizing:border-box}body{margin:0;line-height:1.5}main{width:min(800px,calc(100% - 32px));margin:48px auto 70px}
-    h1{font-size:clamp(1.7rem,5vw,2.5rem);letter-spacing:-.035em;margin:0 0 8px}h2{font-size:1.15rem;margin:0 0 12px}
-    p{color:#b6c4d8}.eyebrow{color:#75c8ed;font-size:.78rem;text-transform:uppercase;letter-spacing:.13em;font-weight:700}
-    .sub{margin-top:0}.panel{background:#162236;border:1px solid #32425b;border-radius:16px;padding:24px;margin:20px 0}
-    label{display:block;font-weight:650;margin:14px 0 8px}.choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-    .choice{border:1px solid #445671;border-radius:12px;padding:16px;cursor:pointer;margin:0;background:#1a2a40}
-    .choice:has(input:checked){border:2px solid #63c0f6;padding:15px;background:#173551}
-    .choice strong{display:block;font-size:1.02rem}.choice small{display:block;color:#b7c7d8;font-weight:400;margin-top:6px}
-    .choice input{accent-color:#63c0f6;margin-right:6px}
-    select,input[type=file]{width:100%;padding:11px;color:inherit;background:#0f1c2d;border:1px solid #4b607c;border-radius:9px}
-    button{padding:13px 19px;border:0;border-radius:10px;background:#5dc0ee;color:#082136;font-weight:750;cursor:pointer}
-    button:disabled{opacity:.42;cursor:not-allowed}.hint{font-size:.9rem;color:#a9bfd6}
-    .warning{border-left:3px solid #e8ac5a;background:#342819;padding:12px 15px;border-radius:6px;color:#ffe8c8}
-    .success{color:#9be6bd}a{color:#8bd8ff}progress{width:100%;height:14px;accent-color:#66c7ef}
-    pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#08111f;color:#c9e7f9;border-radius:10px;padding:14px;max-height:260px;overflow:auto;font-size:.78rem}
-    footer{font-size:.85rem;color:#93a8c0;margin-top:30px}@media(max-width:550px){.choices{grid-template-columns:1fr}.panel{padding:17px}main{margin-top:24px}}
+    *{box-sizing:border-box}body{margin:0;line-height:1.5}main{width:min(800px,calc(100% - 32px));margin:42px auto 70px}
+    h1{font-size:clamp(1.7rem,5vw,2.5rem);letter-spacing:-.035em;margin:0 0 8px}h2{font-size:1.15rem;margin:0 0 12px}h3{font-size:1rem;margin:0 0 8px}
+    p{color:#b6c4d8}.eyebrow{color:#75c8ed;font-size:.78rem;text-transform:uppercase;letter-spacing:.13em;font-weight:700}.sub{margin-top:0}
+    .panel{background:#162236;border:1px solid #32425b;border-radius:16px;padding:22px;margin:18px 0}.tabs{display:flex;gap:8px;border-bottom:1px solid #32425b;margin:24px 0 18px}
+    .tab{background:transparent;color:#b6c4d8;border-radius:9px 9px 0 0;padding:12px 18px;border-bottom:3px solid transparent}.tab[aria-selected="true"]{color:#f4f7ff;background:#162236;border-bottom-color:#63c0f6}
+    .choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.choice{border:1px solid #445671;border-radius:12px;padding:15px;cursor:pointer;margin:0;background:#1a2a40}
+    .choice:has(input:checked){border:2px solid #63c0f6;padding:14px;background:#173551}.choice strong{display:block;font-size:1.02rem}.choice small{display:block;color:#b7c7d8;font-weight:400;margin-top:6px}.choice input{accent-color:#63c0f6;margin-right:6px}
+    select,input[type=file],input[type=text],input[type=password],input[type=number],textarea{width:100%;padding:11px;color:inherit;background:#0f1c2d;border:1px solid #4b607c;border-radius:9px}
+    input[type=checkbox],input[type=radio]{accent-color:#63c0f6}button{padding:12px 18px;border:0;border-radius:10px;background:#5dc0ee;color:#082136;font-weight:750;cursor:pointer}
+    button:disabled{opacity:.42;cursor:not-allowed}.hint{font-size:.9rem;color:#a9bfd6}.warning{border-left:3px solid #e8ac5a;background:#342819;padding:12px 15px;border-radius:6px;color:#ffe8c8}
+    .success{color:#9be6bd}.info{border-left:3px solid #63c0f6;background:#142b40;padding:12px 15px;border-radius:6px;color:#d5edff}a{color:#8bd8ff}progress{width:100%;height:14px;accent-color:#66c7ef}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row button{margin-top:10px}.field{min-width:0}.field>label{display:block;margin:10px 0 5px}.section-toggle{display:flex;gap:9px;align-items:flex-start;font-weight:500;margin:10px 0}.section-toggle input{margin-top:5px;flex:none}
+    .subpanel{border-top:1px solid #32425b;margin-top:18px;padding-top:16px}.hidden,[hidden]{display:none!important}.inline-status{min-height:1.5em;color:#b6c4d8}.secondary{background:#344a66;color:#f4f7ff}.danger{background:#d78c55;color:#21170f}.small{font-size:.85rem}
+    .status-panel{background:#101c2e;border:1px solid #32425b;border-radius:14px;padding:18px;margin:18px 0}.status-panel p{margin:8px 0}.status-label{font-weight:700;color:#f4f7ff}.progress-row{display:flex;justify-content:space-between;gap:12px;align-items:center}
+    pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#08111f;color:#c9e7f9;border-radius:10px;padding:14px;max-height:260px;overflow:auto;font-size:.78rem}details summary{cursor:pointer;color:#b6c4d8}
+    dialog{width:min(560px,calc(100% - 28px));max-height:min(88vh,850px);overflow:auto;background:#162236;color:#f4f7ff;border:1px solid #526784;border-radius:16px;padding:0;box-shadow:0 20px 70px #0009}
+    dialog::backdrop{background:#050b14c9;backdrop-filter:blur(2px)}.dialog-inner{padding:22px}.dialog-inner h2{margin-bottom:8px}.dialog-content{margin:14px 0}.dialog-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;border-top:1px solid #32425b;padding-top:16px;margin-top:18px}
+    .check-list{display:grid;gap:4px}.password-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}.password-row button{margin-bottom:0;padding:10px 14px}.inline-status[role=alert]{color:#ffbf9e}.visually-hidden{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}
+    footer{font-size:.85rem;color:#93a8c0;margin-top:26px}@media(max-width:550px){.choices,.grid{grid-template-columns:1fr}.panel{padding:17px}main{margin-top:24px}.tab{flex:1;padding:11px 8px}.dialog-inner{padding:17px}.dialog-actions button{flex:1}}
   </style>
 </head>
 <body>
 <main>
-  <div class="eyebrow">Scoobler · OpenThread Border Router</div>
-  <h1>Sonoff Dongle-M firmware flasher</h1>
-  <p class="sub">Flash your ESP32 host firmware directly over USB-C. No software to install; use desktop Chrome or Edge.</p>
-  <section class="panel">
-    <h2>1 · Choose what to do</h2>
-    <div class="choices">
-      <label class="choice"><input type="radio" name="mode" value="fresh" checked>
-        <strong>Fresh installation</strong>
-        <small>Erase all ESP32 flash and install the complete image. Wi-Fi credentials and Thread dataset will be lost.</small>
-      </label>
-      <label class="choice"><input type="radio" name="mode" value="upgrade">
-        <strong>Upgrade</strong>
-        <small>Only for devices already running Scoobler OpenThread Border Router firmware. Preserve Wi-Fi credentials and the Thread dataset.</small>
-      </label>
+  <header>
+    <div class="eyebrow">Scoobler · OpenThread Border Router</div>
+    <h1>Sonoff Dongle-M</h1>
+    <p class="sub">Install firmware or manage your settings over USB-C.</p>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Dongle-M tools">
+    <button class="tab" id="flash-tab" type="button" role="tab" aria-selected="true" aria-controls="flash-panel">Flash / Update</button>
+    <button class="tab" id="settings-tab" type="button" role="tab" aria-selected="false" aria-controls="settings-panel" tabindex="-1">Settings</button>
+  </div>
+
+  <section id="flash-panel" role="tabpanel" aria-labelledby="flash-tab">
+    <section class="panel">
+      <h2>1 · Choose what to do</h2>
+      <div class="choices">
+        <label class="choice"><input type="radio" name="mode" value="fresh" checked>
+          <strong>Fresh installation</strong>
+          <small>Install the full image. This erases settings on the ESP32.</small>
+        </label>
+        <label class="choice"><input type="radio" name="mode" value="upgrade">
+          <strong>Upgrade</strong>
+          <small>Update a device already running Scoobler firmware and keep its saved settings.</small>
+        </label>
+      </div>
+      <p class="warning" id="mode-warning">Fresh installation erases all ESP32 settings. You may need to set up Wi-Fi and reconnect Thread devices afterwards.</p>
+    </section>
+
+    <section class="panel">
+      <h2>2 · Select firmware</h2>
+      <p id="release">Loading firmware details…</p>
+      <label class="section-toggle"><input id="include-rcp" type="checkbox"> Also update the MG24 radio firmware</label>
+      <p class="hint">Normally you can leave this unchecked.</p>
+      <div id="developer-details" hidden>
+        <label for="developer-file">Choose a local firmware image</label>
+        <input id="developer-file" type="file" accept=".bin,application/octet-stream">
+        <p class="hint">Developer option. Choose a Full image for Fresh installation or an Upgrade image for Upgrade.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>3 · Connect and install</h2>
+      <p id="fresh-warning" class="warning">This will erase settings on the ESP32. Your backup can be made after you connect.</p>
+      <p id="upgrade-warning" class="warning hidden">Upgrade is for devices already running Scoobler OpenThread Border Router firmware.</p>
+      <label class="section-toggle" id="confirmation-label"><input id="confirm" type="checkbox"> I understand Fresh installation erases settings on the ESP32.</label>
+      <p><button id="flash" disabled>Connect and install firmware</button></p>
+      <button id="cancel-operation" class="secondary hidden" type="button">Cancel</button>
+      <div id="post-install" class="subpanel hidden" aria-live="polite">
+        <strong id="post-install-title">Installation status</strong>
+        <p class="hint" id="post-install-message"></p>
+        <button id="post-reconnect" class="secondary" type="button">Connect to your Dongle-M</button>
+      </div>
+    </section>
+  </section>
+
+  <section id="settings-panel" role="tabpanel" aria-labelledby="settings-tab" hidden>
+    <section class="panel">
+      <h2>Connect your Dongle-M</h2>
+      <div class="row"><button id="connect-manage" type="button">Connect</button><button id="disconnect-manage" class="secondary" type="button" disabled>Disconnect</button></div>
+      <p class="inline-status" role="status" id="management-status">Not connected.</p>
+    </section>
+
+    <div id="management" hidden>
+      <section class="panel">
+        <h2>1 · Device settings</h2>
+        <div class="grid">
+          <div class="field"><label for="hostname">Hostname</label><input id="hostname" type="text" maxlength="32" autocomplete="off" autocapitalize="none"></div>
+          <div class="field"><label for="netmode">Backbone preference</label><select id="netmode"><option value="auto">Automatic</option><option value="ethernet">Ethernet</option><option value="wifi">Wi-Fi</option></select></div>
+        </div>
+        <div class="row"><button id="save-device" type="button">Save and restart</button></div><p class="hint" id="device-status" role="status"></p>
+      </section>
+
+      <section class="panel">
+        <h2>2 · Active Thread dataset</h2>
+        <p class="hint">Get the dataset only when you need to view or replace it.</p>
+        <div class="field"><label for="dataset">Active dataset</label><div class="password-row"><input id="dataset" type="password" maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Select Get dataset to load"><button id="dataset-reveal" type="button" class="secondary" aria-pressed="false">Reveal</button></div></div>
+        <p class="hint" id="dataset-summary">Dataset details have not been loaded.</p>
+        <div class="row"><button id="get-dataset" class="secondary" type="button">Get dataset</button><button id="save-dataset" class="danger" type="button">Replace dataset</button></div>
+        <p class="hint">Replacing the dataset can disconnect Thread devices.</p><p class="hint" id="dataset-status" role="status"></p>
+      </section>
+
+      <section class="panel">
+        <h2>3 · Manual Wi-Fi configuration</h2>
+        <div class="grid">
+          <div class="field"><label for="wifi-ssid">Network name (SSID)</label><input id="wifi-ssid" type="text" maxlength="31" autocomplete="off" autocapitalize="none"></div>
+          <div class="field"><label for="wifi-password">Password</label><div class="password-row"><input id="wifi-password" type="password" maxlength="63" autocomplete="new-password" placeholder="Leave blank to keep saved password"><button id="wifi-reveal" type="button" class="secondary" aria-pressed="false">Reveal</button></div></div>
+        </div>
+        <label class="section-toggle"><input id="wifi-clear" type="checkbox"> Clear the saved password for an open network</label>
+        <div class="row"><button id="save-wifi" type="button">Save and restart</button></div><p class="hint" id="wifi-status" role="status"></p>
+      </section>
+
+      <section class="panel">
+        <h2>4 · Backup &amp; Restore</h2>
+        <p class="hint">Sensitive information is read only when you choose to include it.</p>
+        <div class="grid">
+          <div><button id="open-backup" type="button">Create backup</button></div>
+          <div><button id="open-restore" type="button" class="secondary">Restore backup</button><input id="restore-file" class="visually-hidden" type="file" accept="application/json,.json" aria-label="Choose backup file"></div>
+        </div>
+        <p class="hint" id="backup-status" role="status"></p>
+      </section>
     </div>
-    <p class="warning" id="mode-warning">Fresh installation erases <strong>all ESP32 flash</strong>. Back up your Thread Active Dataset and prepare to configure Wi-Fi again. The MG24 RCP is separate and is not flashed.</p>
   </section>
-  <section class="panel">
-    <h2>2 · Select firmware</h2>
-    <label for="source">Firmware source</label>
-    <select id="source"><option value="latest">Latest published release</option><option value="custom">Custom .bin file (advanced)</option></select>
-    <div id="latest-details"><p id="release">Loading published release details…</p><p class="hint">The firmware is served from this GitHub Pages site. Release files are verified against published SHA-256 checksums before flashing.</p></div>
-    <div id="custom-details" hidden>
-      <label for="custom-file">Choose a binary for the selected operation</label>
-      <input id="custom-file" type="file" accept=".bin,application/octet-stream">
-      <p class="warning">Custom files are not signature-verified. Only use a trusted <strong>merged image at 0x0</strong> for Fresh installation or a <strong>Dongle-M upgrade image at 0x20000</strong> for Upgrade. Wrong images or offsets can make the ESP32 unbootable.</p>
-    </div>
+
+  <section class="status-panel" aria-label="Progress and status">
+    <div class="progress-row"><span class="status-label">Progress</span><span id="progress-value" class="hint">0%</span></div>
+    <progress id="progress" value="0" max="100" aria-label="Operation progress"></progress>
+    <p role="status" aria-live="polite" id="status">Ready.</p>
+    <details><summary>Show details</summary><pre id="log" aria-live="polite"></pre></details>
   </section>
-  <section class="panel">
-    <h2>3 · Flash over USB-C</h2>
-    <p>Ensure you've completed the <a href="https://github.com/Scoobler/esp-thread-br-sonoff-donglem#prerequisites" target="_blank" rel="noopener noreferrer">prerequisites in the README</a> before flashing.</p>
-    <label id="confirmation-label"><input id="confirm" type="checkbox"> I have backed up my Thread dataset and understand this operation erases my ESP32 settings.</label>
-    <p><button id="flash" disabled>Connect and flash</button></p>
-    <label for="progress">Progress</label><progress id="progress" value="0" max="100"></progress>
-    <p role="status" id="status">Preparing…</p>
-    <details><summary>Flasher log</summary><pre id="log" aria-live="polite"></pre></details>
-  </section>
-  <footer>Project: <a href="https://github.com/Scoobler/esp-thread-br-sonoff-donglem">Scoobler/esp-thread-br-sonoff-donglem</a>. This tool flashes the ESP32 host only. USB serial access requires HTTPS and a compatible Chromium browser.</footer>
+
+  <footer>Use desktop Chrome or Edge over HTTPS. <a href="https://github.com/Scoobler/esp-thread-br-sonoff-donglem#prerequisites" target="_blank" rel="noopener noreferrer">Read the setup guide</a>.</footer>
 </main>
+
+<dialog id="backup-dialog" aria-labelledby="backup-title" aria-describedby="backup-description">
+  <div class="dialog-inner">
+    <h2 id="backup-title">Create backup</h2>
+    <p id="backup-description" class="hint">Choose what to save. Sensitive sections are read only when selected.</p>
+    <div class="dialog-content check-list">
+      <label id="backup-label-device" class="section-toggle"><input id="backup-device" type="checkbox"> Device settings</label>
+      <label id="backup-label-settings" class="section-toggle"><input id="backup-settings" type="checkbox"> Advanced Thread settings</label>
+      <label id="backup-label-wifi" class="section-toggle"><input id="backup-wifi" type="checkbox"> Wi-Fi configuration</label>
+      <label id="backup-label-dataset" class="section-toggle"><input id="backup-dataset" type="checkbox"> Active Thread dataset</label>
+      <p id="backup-availability-guidance" class="hint"></p>
+    </div>
+    <div id="backup-security">
+      <label class="section-toggle"><input id="backup-encrypt" type="checkbox" checked> Encrypt sensitive sections with a password</label>
+      <div id="backup-passwords" class="grid">
+        <div class="field"><label for="backup-password">Password</label><input id="backup-password" type="password" autocomplete="new-password"></div>
+        <div class="field"><label for="backup-password-confirm">Confirm password</label><input id="backup-password-confirm" type="password" autocomplete="new-password"></div>
+        <button id="backup-reveal" type="button" class="secondary">Reveal passwords</button>
+      </div>
+      <div id="backup-plain-warning" class="warning hidden">
+        <p>This file will contain Wi-Fi credentials or your Thread dataset without encryption.</p>
+        <label class="section-toggle"><input id="backup-plain-ack" type="checkbox"> I understand and want to continue with an unencrypted backup.</label>
+      </div>
+    </div>
+    <p id="backup-dialog-status" class="inline-status" role="alert" aria-live="polite"></p>
+    <div class="dialog-actions">
+      <button id="backup-cancel" type="button" class="secondary">Cancel</button>
+      <button id="backup-skip" type="button" class="secondary hidden">Continue without backup</button>
+      <button id="backup-create" type="button" disabled>Create backup</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="restore-dialog" aria-labelledby="restore-title" aria-describedby="restore-description">
+  <div class="dialog-inner">
+    <h2 id="restore-title">Restore backup</h2>
+    <p id="restore-description" class="hint">Choose the sections to restore. Unselected settings will remain unchanged.</p>
+    <div id="restore-sections" class="dialog-content check-list"></div>
+    <div id="restore-confirm-wrap" class="info hidden">
+      <p id="restore-dataset-warning" class="warning hidden">Replacing the Active Thread dataset can disconnect Thread devices.</p>
+      <p id="restore-plan-message"></p>
+      <label class="section-toggle"><input id="restore-confirm" type="checkbox"> <span id="restore-confirm-label">I understand and authorize restoring these selected sections.</span></label>
+    </div>
+    <p id="restore-dialog-status" class="inline-status" role="alert" aria-live="polite"></p>
+    <div class="dialog-actions"><button id="restore-readiness-retry" type="button" class="secondary hidden">Retry readiness check</button><button id="restore-cancel-wait" type="button" class="secondary hidden">Cancel wait</button><button id="restore-cancel" type="button" class="secondary">Cancel</button><button id="restore-apply" type="button" class="danger" disabled>Restore selected sections</button></div>
+  </div>
+</dialog>
+
+<dialog id="unlock-dialog" aria-labelledby="unlock-title" aria-describedby="unlock-description">
+  <form method="dialog" id="unlock-form" class="dialog-inner">
+    <h2 id="unlock-title">Open encrypted backup</h2>
+    <p id="unlock-description" class="hint">Enter the password used when this backup was created.</p>
+    <div class="field"><label for="restore-password">Backup password</label><div class="password-row"><input id="restore-password" type="password" autocomplete="current-password" required><button id="restore-reveal" type="button" class="secondary">Reveal</button></div></div>
+    <p id="unlock-status" class="inline-status" role="alert" aria-live="polite"></p>
+    <div class="dialog-actions"><button id="unlock-cancel" type="button" class="secondary" value="cancel">Cancel</button><button id="unlock-submit" type="submit" value="unlock">Continue</button></div>
+  </form>
+</dialog>
+
+<dialog id="install-dialog" aria-labelledby="install-title" aria-describedby="install-message">
+  <div class="dialog-inner">
+    <h2 id="install-title">Before installation</h2>
+    <p id="install-message" class="hint"></p>
+    <p id="install-dialog-status" class="inline-status" role="status"></p>
+    <div class="dialog-actions"><button id="install-cancel" type="button" class="secondary">Cancel installation</button><button id="install-retry" type="button" class="secondary hidden">Try again</button><button id="install-continue" type="button">Continue</button></div>
+  </div>
+</dialog>
+
 <script type="module" src="./flasher.js"></script>
 </body>
 </html>

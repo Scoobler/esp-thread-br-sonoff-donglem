@@ -1,0 +1,14 @@
+{
+  "supplier": "SONOFF",
+  "acquisition": "Existing official SONOFF download retained by the project owner",
+  "retained_filename": "donglem_mg24_openthread_stable_2.4.4_115200.gbl",
+  "hardware": "EFR32MG24",
+  "version": "2.4.4",
+  "spinel": "SL-OPENTHREAD/2.4.4.0_GitHub-7074a43e4",
+  "runtime_baud": 115200,
+  "bootloader_baud": 115200,
+  "size": 120264,
+  "sha256": "d134ae0b0d3082598cb89434212ec40043c37ab338e8ac5fefa48cfe672a2a5f",
+  "permission": "SONOFF gave written permission for inclusion within project firmware. The owner accepted this scope for v3.0.0. Correspondence is retained privately.",
+  "notice": "SONOFF-RCP-NOTICE.txt"
+}

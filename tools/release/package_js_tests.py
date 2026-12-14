@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Stage a transfer-ready, dependency-free Node.js regression-test ZIP.
+"""Stage a transfer-ready, dependency-free browser regression-test ZIP.
 
 The staged bundle contains the exact browser encryption source and Noble modules
-embedded by the firmware. It intentionally has no package-manager step.
+embedded by the firmware, plus the Dongle-M flasher package/preflight modules
+and their inherited v3 tests. It intentionally has no package-manager step.
 """
 import argparse
 import shutil
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TESTS = ROOT / "tools" / "release" / "js_tests"
 WEB = ROOT / "components" / "esp_br_settings" / "web"
 FIXTURES = ROOT / "components" / "esp_br_settings" / "tests" / "fixtures"
+FLASHER = ROOT / "site" / "flasher"
 
 
 def copy_file(source: Path, destination: Path) -> None:
@@ -33,6 +35,14 @@ def main() -> None:
     copy_file(TESTS / "package.json", output / "package.json")
     copy_file(TESTS / "README.md", output / "README.md")
     copy_file(TESTS / "backup_crypto.test.mjs", output / "backup_crypto.test.mjs")
+    copy_file(FLASHER / "dmpkg.mjs", output / "flasher" / "dmpkg.mjs")
+    copy_file(FLASHER / "flash-preflight.mjs", output / "flasher" / "flash-preflight.mjs")
+    copy_file(FLASHER / "flash-progress.mjs", output / "flasher" / "flash-progress.mjs")
+    copy_file(FLASHER / "tests" / "dmpkg.test.mjs", output / "flasher" / "tests" / "dmpkg.test.mjs")
+    copy_file(FLASHER / "tests" / "flash-preflight.test.mjs",
+              output / "flasher" / "tests" / "flash-preflight.test.mjs")
+    copy_file(FLASHER / "tests" / "flash-progress.test.mjs",
+              output / "flasher" / "tests" / "flash-progress.test.mjs")
     # Mirror the browser URL layout: /br/backup-crypto.js imports ../crypto/...
     # and therefore resolves to /crypto/... on the device.
     copy_file(WEB / "backup_crypto.js", output / "bundle" / "br" / "backup-crypto.js")

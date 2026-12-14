@@ -5,6 +5,43 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [3.0.0]
+
+### Added
+
+- USB management in the Web Flasher for device settings, Wi-Fi configuration, the Active Thread dataset, and encrypted backup and selective restore.
+- Automatic recovery of a missing or incompatible MG24 OpenThread RCP using the embedded SONOFF firmware. Compatible radios are retained by default.
+- Optional installation of the bundled MG24 firmware through the Web Flasher or the `dongle update-rcp` console command, with verified post-install identity and baud rate.
+- Radio update and recovery status, including LED indications and USB diagnostics.
+- Downloadable CI candidates and support for publishing the exact hardware-qualified firmware and matching Web Flasher without rebuilding.
+
+### Changed
+
+- Redesigned Web Flasher with separate Flash / Update and Settings tabs, backup prompts, guided restoration, and automatic USB reconnection.
+- Device and Wi-Fi settings can be prepared before the network management interface is available.
+- Full and Upgrade images both include the SONOFF MG24 v2.4.4 RCP. The existing ESP32 flash layout and settings-preserving Upgrade method are retained.
+- Updated the Espressif upstream baseline and validated the build with ESP-IDF v5.5.6.
+- Reorganised installation, troubleshooting and developer documentation.
+
+### Fixed
+
+- More reliable USB session negotiation, serial-console handoff and recovery after disconnection.
+- Improved restore sequencing and verification when a restart or Thread initialisation is required.
+- Bounded radio recovery with persistent retry tracking and exact RCP identity verification.
+- Improved browser firmware validation and clearer reporting of incomplete or unconfirmed operations.
+
+### Security
+
+- Added same-origin and media-type checks to management mutations. The onboard HTTP interface remains intended for trusted local networks.
+- Reduced retention of sensitive data in browser and firmware management buffers.
+- Verified embedded radio inputs, installation images and matching release assets using SHA-256.
+
+### Validation
+
+- Final release candidate: 60/60 operator-reported physical acceptance checks passed.
+- GitHub-hosted source validation and firmware packaging passed. A separate physical smoke test of the CI-generated Full and Upgrade images passed 12/12 checks.
+- The qualified release assets are retained separately from the hosted validation build.
+
 ## [2.4.1] - 2026-12-01
 
 ### Fixed

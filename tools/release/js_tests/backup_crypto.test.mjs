@@ -144,6 +144,35 @@ test('Noble encrypts and decrypts sensitive credentials', async () => {
   });
 });
 
+test('temporary encoded passwords and plaintext typed arrays are cleared after success and failure', async () => {
+  const originalFill = Uint8Array.prototype.fill;
+  const tracked = [];
+  const expected = [
+    Buffer.from('cleanup password', 'utf8'),
+    Buffer.from('cleanup password wrong', 'utf8'),
+    Buffer.from(JSON.stringify({ wifi: { ssid: 'cleanup-network', password: 'cleanup-secret' } }), 'utf8'),
+  ];
+  Uint8Array.prototype.fill = function(value, ...args) {
+    if (value === 0 && expected.some((bytes) => Buffer.from(this).equals(bytes))) tracked.push(this);
+    return originalFill.call(this, value, ...args);
+  };
+  try {
+    const envelope = await crypto.encryptCredentials({ wifi: { ssid: 'cleanup-network', password: 'cleanup-secret' } }, 'cleanup password');
+    assert.ok(tracked.length >= 2, 'encryption cleared the encoded password and plaintext buffers');
+    assert.ok(tracked.every((buffer) => buffer.every((byte) => byte === 0)));
+    tracked.length = 0;
+    await crypto.decryptCredentials(envelope, 'cleanup password');
+    assert.ok(tracked.length >= 2, 'decryption cleared the encoded password and plaintext buffers');
+    assert.ok(tracked.every((buffer) => buffer.every((byte) => byte === 0)));
+    tracked.length = 0;
+    await assert.rejects(crypto.decryptCredentials(envelope, 'cleanup password wrong'));
+    assert.ok(tracked.length >= 1, 'failed decryption cleared the encoded password buffer');
+    assert.ok(tracked.every((buffer) => buffer.every((byte) => byte === 0)));
+  } finally {
+    Uint8Array.prototype.fill = originalFill;
+  }
+});
+
 test('wrong passwords and tampered ciphertext are rejected', async () => {
   const envelope = await sampleEnvelope();
   await assert.rejects(crypto.decryptCredentials(envelope, 'wrong password'));

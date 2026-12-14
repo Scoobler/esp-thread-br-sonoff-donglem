@@ -404,10 +404,13 @@ static esp_err_t get_openthread_ipv6_properties(otInstance *ins, thread_ipv6_sta
 {
     ESP_RETURN_ON_FALSE(ins && ipv6, ESP_FAIL, API_TAG, "Invalid instance or ipv6 information");
     memcpy(&ipv6->link_local_address, otThreadGetLinkLocalIp6Address(ins),
-           sizeof(otIp6Address));                                                           /* 1. linkLocalAddress */
-    memcpy(&ipv6->routing_local_address, otThreadGetRloc(ins), sizeof(otIp6Address));       /* 2. routingLocalAddress */
-    memcpy(&ipv6->mesh_local_address, otThreadGetMeshLocalEid(ins), sizeof(otIp6Address));  /* 3. meshLocalAddress */
-    memcpy(&ipv6->mesh_local_prefix, otThreadGetMeshLocalPrefix(ins), sizeof(otIp6Prefix)); /* 4. meshLocalPrefix */
+           sizeof(otIp6Address));                                                          /* 1. linkLocalAddress */
+    memcpy(&ipv6->routing_local_address, otThreadGetRloc(ins), sizeof(otIp6Address));      /* 2. routingLocalAddress */
+    memcpy(&ipv6->mesh_local_address, otThreadGetMeshLocalEid(ins), sizeof(otIp6Address)); /* 3. meshLocalAddress */
+    /* The Mesh Local Prefix contains only the most significant 64 bits. */
+    memset(&ipv6->mesh_local_prefix, 0, sizeof(ipv6->mesh_local_prefix));
+    memcpy(ipv6->mesh_local_prefix.mPrefix.mFields.m8, otThreadGetMeshLocalPrefix(ins), sizeof(otMeshLocalPrefix));
+    ipv6->mesh_local_prefix.mLength = OT_IP6_PREFIX_SIZE * 8; /* 4. meshLocalPrefix */
 
     return ESP_OK;
 }
@@ -1105,7 +1108,7 @@ exit:
     return ret;
 }
 
-cJSON *handle_ot_resource_network_diagnostics_request()
+thread_diagnosticTlv_set_t *handle_ot_resource_network_diagnostics_collect(void)
 {
     /* Stop accepting any late callbacks from a previous collection */
     xSemaphoreTake(s_diagnostic_semaphore, portMAX_DELAY);
@@ -1114,6 +1117,11 @@ cJSON *handle_ot_resource_network_diagnostics_request()
     destroy_thread_diagnosticTlv_set(s_diagnosticTlv_set);
     s_diagnosticTlv_set = NULL;
     s_diagnosticTlv_set = (thread_diagnosticTlv_set_t *)malloc(sizeof(thread_diagnosticTlv_set_t));
+    if (!s_diagnosticTlv_set) {
+        xSemaphoreGive(s_diagnostic_semaphore);
+        ESP_LOGE(API_TAG, "Failed to allocate diagnostic set");
+        return NULL;
+    }
     initialize_thread_diagnosticTlv_set(s_diagnosticTlv_set, OPENTHREAD_INVALID_RLOC16);
 
     s_diag_response_count = 0;
@@ -1167,17 +1175,14 @@ cJSON *handle_ot_resource_network_diagnostics_request()
         }
     }
 
-    /* Stop accepting new responses and serialize the result.
-       Free the diagnostic set immediately after conversion so the
-       JSON string serialization in the HTTP handler has more heap. */
+    /* Stop accepting new responses and return the set to the caller. */
     xSemaphoreTake(s_diagnostic_semaphore, portMAX_DELAY);
     s_diag_collecting = false;
-    cJSON *result = diagnosticTlv_set_convert2_json(s_diagnosticTlv_set);
-    destroy_thread_diagnosticTlv_set(s_diagnosticTlv_set);
+    thread_diagnosticTlv_set_t *set = s_diagnosticTlv_set;
     s_diagnosticTlv_set = NULL;
     xSemaphoreGive(s_diagnostic_semaphore);
 
-    return result;
+    return set;
 }
 
 /*----------------------------------------------------------------------
