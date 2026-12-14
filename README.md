@@ -71,6 +71,18 @@ For most users, the project's [Web Flasher](https://scoobler.github.io/esp-threa
 
 Do not unplug the Dongle-M during programming or interrupt radio verification. If the flasher cannot confirm completion, follow its reconnection or readiness-check instructions rather than immediately starting another update.
 
+<details>
+<summary><strong>View Flash / Update screenshots</strong></summary>
+
+<p align="center">
+  <a href="docs/images/web-flasher-fresh.webp"><img src="docs/images/web-flasher-fresh.webp" width="48%" alt="Web Flasher: Fresh installation selected, with erase warning"></a>
+  <a href="docs/images/web-flasher-upgrade.webp"><img src="docs/images/web-flasher-upgrade.webp" width="48%" alt="Web Flasher: Upgrade selected, with settings-preservation guidance"></a>
+</p>
+
+*Fresh installation (left) and Upgrade (right). Click either screenshot to view it at full size.*
+
+</details>
+
 ### 3. Configure and connect
 
 - **Ethernet:** connect a network cable. In the default automatic mode, Ethernet is preferred.
@@ -192,6 +204,17 @@ The Radio page includes per-neighbour RSSI, link quality, frame and message erro
 TX power and CCA threshold are **read-only diagnostics**. This project does not expose controls for modifying them.
 
 See the [settings and REST API reference](docs/br-settings.md) for supported keys, ranges, request formats and status endpoints.
+
+</details>
+
+<details>
+<summary><strong>View onboard Settings screenshot</strong></summary>
+
+<p align="center">
+  <a href="docs/images/onboard-web-ui-settings.webp"><img src="docs/images/onboard-web-ui-settings.webp" width="100%" alt="Onboard Settings page showing MAC frame retry settings and TREL configuration"></a>
+</p>
+
+*Click the screenshot to view it at full size.*
 
 </details>
 
