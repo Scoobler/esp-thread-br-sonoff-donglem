@@ -248,6 +248,7 @@ class ControlsTest(unittest.TestCase):
         record = dict(firmware_source=REV, candidate_source=REV)
         paths = (
             "README.md", "docs/releases/v3.0.0.md", ".github/workflows/build_dongle_m.yml",
+            "tools/release/restore_annotated_tag.py",
             "pytest.ini", *sorted(release.RELEASE_PREPARATION_FILES),
         )
         for name in paths:

@@ -214,7 +214,8 @@ def check_source(record, head):
     allowed = ("docs/", ".github/workflows/", "tools/release/qualified/", "tools/release/tests/")
     files = {"AGENTS.md", "CHANGELOG.md", "README.md", ".gitignore",
              "tools/release/qualified_release.py", "tools/release/provision_mg24.py",
-             "tools/release/publish_tag.py", "tools/release/validate_no_fault_injection.py"}
+             "tools/release/publish_tag.py", "tools/release/validate_no_fault_injection.py",
+             "tools/release/restore_annotated_tag.py"}
     files.update(RELEASE_PREPARATION_FILES)
     changed = git("diff", "--name-only", "--no-renames", firmware, head).splitlines()
     for path in changed:
