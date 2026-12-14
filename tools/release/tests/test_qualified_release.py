@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import provision_mg24 as provision
 import publish_tag as publisher
 import qualified_release as release
+import restore_annotated_tag as restore_tag
 
 VERSION = "v9.1.0"
 REV = "a" * 40
@@ -246,6 +248,7 @@ class ControlsTest(unittest.TestCase):
         record = dict(firmware_source=REV, candidate_source=REV)
         paths = (
             "README.md", "docs/releases/v3.0.0.md", ".github/workflows/build_dongle_m.yml",
+            "tools/release/restore_annotated_tag.py",
             "pytest.ini", *sorted(release.RELEASE_PREPARATION_FILES),
         )
         for name in paths:
@@ -260,6 +263,57 @@ class ControlsTest(unittest.TestCase):
         with patch.object(release, "git", side_effect=["", "", "components/esp_ot_br_server/src/esp_br_web.c"]), \
                 self.assertRaises(ValueError):
             release.check_source(record, REV)
+
+    def test_restore_checkout_induced_lightweight_tag_from_remote_annotation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            remote = root / "origin.git"
+            source = root / "source"
+            runner = root / "runner"
+
+            def git(cwd, *args):
+                return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+            subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
+            subprocess.run(["git", "init", str(source)], check=True, capture_output=True)
+            git(source, "config", "user.name", "Release Test")
+            git(source, "config", "user.email", "release-test@example.invalid")
+            (source / "source.txt").write_text("qualified source\n")
+            git(source, "add", "source.txt")
+            git(source, "commit", "-m", "fixture")
+            commit = git(source, "rev-parse", "HEAD")
+            git(source, "tag", "-a", "v9.1.0", "-m", "fixture release")
+            tag_object = git(source, "rev-parse", "refs/tags/v9.1.0")
+            git(source, "remote", "add", "origin", str(remote))
+            git(source, "push", "origin", "HEAD:refs/heads/main", "refs/tags/v9.1.0")
+            subprocess.run(["git", "clone", "--branch", "main", str(remote), str(runner)],
+                           check=True, capture_output=True)
+
+            # Reproduce checkout@v5's commit-to-refs/tags update.
+            git(runner, "update-ref", "refs/tags/v9.1.0", commit)
+            self.assertEqual(git(runner, "cat-file", "-t", "refs/tags/v9.1.0"), "commit")
+            restored_object, restored_commit = restore_tag.restore(
+                "v9.1.0", "refs/tags/v9.1.0", commit, runner)
+            self.assertEqual(restored_object, tag_object)
+            self.assertEqual(restored_commit, commit)
+            self.assertEqual(git(runner, "cat-file", "-t", "refs/tags/v9.1.0"), "tag")
+            with self.assertRaisesRegex(ValueError, "event ref"):
+                restore_tag.restore("v9.1.0", "refs/heads/main", commit, runner)
+            with self.assertRaisesRegex(ValueError, "event SHA"):
+                restore_tag.restore("v9.1.0", "refs/tags/v9.1.0", "0" * 40, runner)
+            subprocess.run(["git", "--git-dir", str(remote), "update-ref",
+                            "refs/tags/v9.1.0", commit], check=True)
+            with self.assertRaisesRegex(ValueError, "not an annotated tag"):
+                restore_tag.restore("v9.1.0", "refs/tags/v9.1.0", commit, runner)
+
+    def test_workflow_restores_tag_in_each_tag_job_and_keeps_manual_pages_route(self):
+        workflow = (release.ROOT / ".github/workflows/build_dongle_m.yml").read_text()
+        self.assertEqual(workflow.count("restore_annotated_tag.py"), 4)
+        self.assertEqual(workflow.count("if: github.event_name == 'push' && github.ref_type == 'tag'"), 4)
+        self.assertIn("needs.web_syntax.outputs.route == 'build'", workflow)
+        self.assertIn("needs.web_syntax.outputs.route == 'prebuilt'", workflow)
+        self.assertIn("inputs.operation == 'validate' && inputs.pages_release_tag != ''", workflow)
+        self.assertIn("VERSION: ${{ inputs.pages_release_tag || github.ref_name }}", workflow)
 
     def test_environment_secret_round_trip_and_corruption(self):
         with tempfile.TemporaryDirectory() as temporary:
