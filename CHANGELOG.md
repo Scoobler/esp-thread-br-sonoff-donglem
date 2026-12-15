@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Support for **Sonoff Dongle-MP10** (`ESP32-S3` host, WCH CH390 SPI Ethernet, and stock TI CC2674P10 OpenThread RCP at 460800 baud) built alongside Dongle-M from the same repository.
+- Dongle-MP10 board selection, image layout and chip validation, and automatic ESP32-S3 restart in the browser Web Flasher, plus CI builds for Dongle-MP10 firmware.
+
 ## [3.0.0]
 
 ### Added

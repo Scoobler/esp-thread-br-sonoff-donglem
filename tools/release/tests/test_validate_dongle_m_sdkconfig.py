@@ -54,6 +54,18 @@ class DongleMSdkconfigValidationTests(unittest.TestCase):
                       VALIDATOR.validate_sdkconfig(self.path))
         self.assertEqual(VALIDATOR.validate_sdkconfig(self.path, fault_injection=True), [])
 
+    def test_accepts_valid_dongle_mp10_config_and_rejects_psram(self):
+        lines = [f"{key}={value}" for key, value in VALIDATOR.MP10_REQUIRED_VALUES.items()]
+        lines.extend(f"# {key} is not set" for key in VALIDATOR.MP10_REQUIRED_DISABLED)
+        self.path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.assertEqual(VALIDATOR.validate_sdkconfig(self.path, board="dongle-mp10"), [])
+        self.path.write_text(
+            self.path.read_text(encoding="utf-8").replace("# CONFIG_SPIRAM is not set", "CONFIG_SPIRAM=y"),
+            encoding="utf-8",
+        )
+        self.assertIn("CONFIG_SPIRAM: expected disabled, got y",
+                      VALIDATOR.validate_sdkconfig(self.path, board="dongle-mp10"))
+
 
 if __name__ == "__main__":
     unittest.main()

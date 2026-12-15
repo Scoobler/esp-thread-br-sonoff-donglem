@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: CC0-1.0 */
 
 #include "dongle_m_network.h"
+#include "dongle_eth_link.h"
 #include "dongle_m_led.h"
 #include "dongle_m_settings.h"
 
 #include "sdkconfig.h"
 
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
 
 #include <stdint.h>
 #include <string.h>
@@ -45,9 +46,11 @@
 #define ETHERNET_ONLY_REMINDER_MS (60 * 1000)
 
 static EventGroupHandle_t s_events;
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
 static TaskHandle_t s_eth_task;
-static TaskHandle_t s_runtime_task;
 static bool s_dhcp_timed_out;
+#endif
+static TaskHandle_t s_runtime_task;
 
 #if CONFIG_ESP_BR_DONGLE_M_WEB_GATE
 static portMUX_TYPE s_web_gate_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -112,6 +115,7 @@ static void state_set_selected(dongle_m_infra_t selected)
     portEXIT_CRITICAL(&s_state_lock);
 }
 
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
 static void state_set_ethernet(bool link, bool ip, bool set_link, bool set_ip)
 {
     TaskHandle_t runtime_task;
@@ -132,6 +136,7 @@ static void state_set_ethernet(bool link, bool ip, bool set_link, bool set_ip)
         dongle_m_led_set_ethernet_fault(!state.eth_link || !state.eth_ip);
     }
 }
+#endif
 
 static esp_netif_t *netif_for_ifkey(const char *ifkey)
 {
@@ -220,21 +225,28 @@ static void ip_event_handler(void *arg, esp_event_base_t base, int32_t id, void 
     if (base != IP_EVENT) {
         return;
     }
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
     if (id == IP_EVENT_ETH_LOST_IP) {
         state_set_ethernet(false, false, false, true);
         xEventGroupClearBits(s_events, ETH_READY);
-    } else if (data != NULL && (id == IP_EVENT_ETH_GOT_IP || id == IP_EVENT_STA_GOT_IP)) {
+    } else
+#endif
+    if (data != NULL && (id == IP_EVENT_ETH_GOT_IP || id == IP_EVENT_STA_GOT_IP)) {
         ip_event_got_ip_t *event = data;
         const char *ifkey = esp_netif_get_ifkey(event->esp_netif);
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
         if (id == IP_EVENT_ETH_GOT_IP && ifkey && strcmp(ifkey, "ETH_DEF") == 0) {
             state_set_ethernet(true, true, true, true);
             xEventGroupSetBits(s_events, ETH_READY);
-        } else if (id == IP_EVENT_STA_GOT_IP && ifkey && strcmp(ifkey, "WIFI_STA_DEF") == 0) {
+        } else
+#endif
+        if (id == IP_EVENT_STA_GOT_IP && ifkey && strcmp(ifkey, "WIFI_STA_DEF") == 0) {
             xEventGroupSetBits(s_events, WIFI_READY);
         }
     }
 }
 
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
 static void ethernet_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -257,11 +269,12 @@ static void ethernet_event_handler(void *arg, esp_event_base_t base, int32_t id,
 static void ethernet_task(void *arg)
 {
     (void)arg;
-    esp_err_t err = example_ethernet_connect();
+    esp_err_t err = dongle_eth_link_connect();
     ESP_LOGW(TAG, "Ethernet helper exited: %s", esp_err_to_name(err));
     s_eth_task = NULL;
     vTaskDelete(NULL);
 }
+#endif
 
 static uint8_t nvs_u8_get(const char *key)
 {
@@ -362,11 +375,13 @@ static provision_result_t provision_wifi(char *ssid, char *password, uint32_t ti
         if (err != ESP_ERR_TIMEOUT) {
             break;
         }
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
         if (xEventGroupGetBits(s_events) & ETH_READY) {
             ESP_LOGI(TAG, "Ethernet became ready during provisioning; leaving SoftAP");
             result = PROVISION_ETHERNET;
             break;
         }
+#endif
         if (timeout_ms != 0 && xTaskGetTickCount() - started >= pdMS_TO_TICKS(timeout_ms)) {
             break;
         }
@@ -392,6 +407,7 @@ static bool wait_for(EventBits_t bit, uint32_t timeout_ms)
     return (xEventGroupWaitBits(s_events, bit, pdFALSE, pdFALSE, pdMS_TO_TICKS(timeout_ms)) & bit) != 0;
 }
 
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
 static bool wait_for_ethernet(void)
 {
     /* A missing link falls back quickly. A present link gets a short DHCP wait, or an extended one once this
@@ -451,17 +467,21 @@ static void request_reboot(const char *message)
         vTaskDelay(portMAX_DELAY);
     }
 }
+#endif
 
 static void runtime_monitor_task(void *arg)
 {
     (void)arg;
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
     bool usable_tracking = false;
     bool recoveries_reset = false;
     bool cooldown = false;
     TickType_t usable_since = 0;
     TickType_t cooldown_started = 0;
+#endif
 
     for (;;) {
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
         dongle_m_network_state_t state = state_snapshot();
         TickType_t now = xTaskGetTickCount();
         bool ethernet_usable = state.eth_link && state.eth_ip;
@@ -545,6 +565,7 @@ static void runtime_monitor_task(void *arg)
                 }
             }
         }
+#endif
 
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250));
     }
@@ -554,7 +575,9 @@ esp_err_t dongle_m_network_select_backbone(esp_netif_t **backbone)
 {
     char ssid[SSID_MAX_LEN] = {0};
     char password[PASSWORD_MAX_LEN] = {0};
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
     dongle_m_netmode_t mode = dongle_m_settings_netmode();
+#endif
     provision_result_t provision;
     uint8_t failures;
 
@@ -568,13 +591,16 @@ esp_err_t dongle_m_network_select_backbone(esp_netif_t **backbone)
     }
     ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, ip_event_handler, NULL), TAG,
                         "IP event registration failed");
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
     ESP_RETURN_ON_ERROR(esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, ethernet_event_handler, NULL), TAG,
                         "Ethernet event registration failed");
+#endif
 #if CONFIG_ESP_BR_DONGLE_M_WEB_GATE
     ESP_RETURN_ON_ERROR(dongle_m_web_gate_init(), TAG, "Web startup gate initialization failed");
 #endif
 
-    /* Dongle-M uses a single authoritative backbone for each boot. */
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
+    /* Dongle uses a single authoritative backbone for each boot. */
     if (mode == DONGLE_M_NETMODE_WIFI) {
         ESP_LOGI(TAG, "Wi-Fi-only mode; Ethernet is not started");
     } else if (xTaskCreate(ethernet_task, "dongle_eth", 4096, NULL, 4, &s_eth_task) != pdPASS) {
@@ -603,15 +629,18 @@ esp_err_t dongle_m_network_select_backbone(esp_netif_t **backbone)
 #endif
         return *backbone ? ESP_OK : ESP_FAIL;
     }
+#endif
 
     if (!stored_wifi_credentials(ssid, password)) {
         state_set_selected(DONGLE_M_INFRA_PROVISIONING);
         ESP_LOGI(TAG, "No saved Wi-Fi credentials; opening provisioning SoftAP");
         provision = provision_first_time_wifi(ssid, password);
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
         if (provision == PROVISION_ETHERNET) {
             remember_slow_dhcp();
             request_reboot("Ethernet ready during provisioning; rebooting to select Ethernet");
         }
+#endif
         if (provision != PROVISION_WIFI) {
             ESP_LOGW(TAG, "Unable to start first-time provisioning; rebooting");
             vTaskDelay(pdMS_TO_TICKS(1000));
@@ -653,9 +682,12 @@ esp_err_t dongle_m_network_select_backbone(esp_netif_t **backbone)
             esp_ot_wifi_config_set_password(password);
             remember_ssid(ssid);
             fail_count_reset();
-        } else if (provision == PROVISION_ETHERNET) {
+        }
+#if CONFIG_ESP_BR_BOARD_HAS_ETHERNET
+        else if (provision == PROVISION_ETHERNET) {
             remember_slow_dhcp();
         }
+#endif
     }
 
     ESP_LOGW(TAG, "No selected backbone; rebooting for bounded retry");

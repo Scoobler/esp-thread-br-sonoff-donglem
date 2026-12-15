@@ -64,7 +64,7 @@
 
 #define TAG "esp_ot_br"
 
-#if CONFIG_EXAMPLE_CONNECT_WIFI && CONFIG_OPENTHREAD_BR_AUTO_START && !CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_EXAMPLE_CONNECT_WIFI && CONFIG_OPENTHREAD_BR_AUTO_START && !CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
 /**
  * @brief Save Wi-Fi configuration to NVS and connect
  *
@@ -102,13 +102,13 @@ static bool wifi_config_save_and_connect(const char *ssid, const char *password)
 #endif
 
 #if CONFIG_OPENTHREAD_BR_AUTO_START
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
 static esp_netif_t *s_dongle_m_backbone;
 #endif
 
 static void ot_br_init(void *ctx)
 {
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     esp_openthread_lock_acquire(portMAX_DELAY);
     ESP_ERROR_CHECK(esp_openthread_border_router_init());
 #if CONFIG_OPENTHREAD_CLI_WIFI
@@ -199,11 +199,11 @@ static void ot_br_init(void *ctx)
     esp_br_settings_apply_boot();
 #endif
     ESP_ERROR_CHECK(esp_openthread_auto_start(dataset_ptr));
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     dongle_m_led_set_thread_ready(true);
 #endif
     esp_openthread_lock_release();
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     ESP_ERROR_CHECK(dongle_m_network_start_runtime_monitor());
 #endif
 
@@ -233,7 +233,7 @@ void launch_openthread_border_router(const esp_openthread_config_t *config,
     OT_UNUSED_VARIABLE(update_config);
 #endif
 
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     /* Network selection may block, so register the selected backbone before
      * esp_openthread_start() calls esp_openthread_init(). */
 #if CONFIG_OPENTHREAD_CLI_WIFI

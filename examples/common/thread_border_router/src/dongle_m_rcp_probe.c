@@ -20,7 +20,7 @@
 #include "dongle_m_rcp_bootloader.h"
 #include "dongle_m_rcp_update.h"
 
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
 
 /* This small, self-contained Spinel/HDLC reader deliberately avoids taking a
  * dependency on OpenThread's private Spinel headers. It sends only property
@@ -360,7 +360,9 @@ cleanup:
 
 esp_err_t dongle_m_rcp_probe_version(uint32_t *baud_rate, char *ncp_version, size_t ncp_version_size)
 {
-    static const uint32_t candidate_bauds[] = {115200, 460800};
+    static const uint32_t fallback_bauds[] = {115200, 460800, 921600};
+    uint32_t candidate_bauds[1 + sizeof(fallback_bauds) / sizeof(fallback_bauds[0])];
+    size_t candidate_count = 0;
 
     if (baud_rate == NULL || ncp_version == NULL || ncp_version_size < 2) {
         return ESP_ERR_INVALID_ARG;
@@ -370,26 +372,32 @@ esp_err_t dongle_m_rcp_probe_version(uint32_t *baud_rate, char *ncp_version, siz
     if (uart_is_driver_installed(CONFIG_ESP_BR_RCP_UART_PORT)) {
         return ESP_ERR_INVALID_STATE;
     }
+    candidate_bauds[candidate_count++] = CONFIG_ESP_BR_RCP_UART_BAUDRATE;
+    for (size_t i = 0; i < sizeof(fallback_bauds) / sizeof(fallback_bauds[0]); i++) {
+        if (fallback_bauds[i] != CONFIG_ESP_BR_RCP_UART_BAUDRATE) {
+            candidate_bauds[candidate_count++] = fallback_bauds[i];
+        }
+    }
     for (unsigned int cycle = 0; cycle < DONGLE_M_DETECTION_CYCLES; cycle++) {
-        for (size_t index = 0; index < sizeof(candidate_bauds) / sizeof(candidate_bauds[0]); index++) {
+        for (size_t index = 0; index < candidate_count; index++) {
             memset(ncp_version, 0, ncp_version_size);
-            ESP_LOGI(TAG, "MG24 detection cycle %u/%u: probing Spinel at %" PRIu32 " baud", cycle + 1,
+            ESP_LOGI(TAG, "RCP detection cycle %u/%u: probing Spinel at %" PRIu32 " baud", cycle + 1,
                      DONGLE_M_DETECTION_CYCLES, candidate_bauds[index]);
             if (probe_at_baud(candidate_bauds[index], ncp_version, ncp_version_size)) {
                 *baud_rate = candidate_bauds[index];
-                ESP_LOGI(TAG, "MG24 Spinel verified at %" PRIu32 " baud (NCP: %s)", *baud_rate, ncp_version);
+                ESP_LOGI(TAG, "RCP Spinel verified at %" PRIu32 " baud (NCP: %s)", *baud_rate, ncp_version);
                 return ESP_OK;
             }
-            ESP_LOGW(TAG, "MG24 detection cycle %u/%u: no valid Spinel response at %" PRIu32 " baud", cycle + 1,
+            ESP_LOGW(TAG, "RCP detection cycle %u/%u: no valid Spinel response at %" PRIu32 " baud", cycle + 1,
                      DONGLE_M_DETECTION_CYCLES, candidate_bauds[index]);
         }
         if (cycle + 1 < DONGLE_M_DETECTION_CYCLES) {
-            ESP_LOGW(TAG, "No compatible MG24 response; waiting %u ms for slow RCP startup before retrying",
+            ESP_LOGW(TAG, "No compatible RCP response; waiting %u ms for slow RCP startup before retrying",
                      DONGLE_M_SLOW_STARTUP_DELAY_MS);
             vTaskDelay(pdMS_TO_TICKS(DONGLE_M_SLOW_STARTUP_DELAY_MS));
         }
     }
-    ESP_LOGE(TAG, "No compatible MG24 Spinel RCP responded at 115200 or 460800 baud after %u detection cycles",
+    ESP_LOGE(TAG, "No compatible Spinel RCP responded at configured/fallback baud rates after %u detection cycles",
              DONGLE_M_DETECTION_CYCLES);
     return ESP_ERR_NOT_FOUND;
 }

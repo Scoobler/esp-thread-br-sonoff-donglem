@@ -25,16 +25,43 @@ menu "ESP Thread Border Router Example"
         config ESP_BR_BOARD_SONOFF_DONGLE_M
             bool "Sonoff Dongle-M"
             depends on IDF_TARGET_ESP32
+            select ESP_BR_BOARD_SONOFF_DONGLE
+            select ESP_BR_BOARD_HAS_ETHERNET
+            select ESP_BR_BOARD_ETH_IP101
             select EXAMPLE_CONNECT_ETHERNET
             help
                 Sonoff Dongle-M with a classic ESP32 host, an IP101GA RMII
                 Ethernet PHY, and an external EFR32MG24 RCP over UART.
+
+        config ESP_BR_BOARD_SONOFF_DONGLE_MP10
+            bool "Sonoff Dongle-MP10"
+            depends on IDF_TARGET_ESP32S3
+            select ESP_BR_BOARD_SONOFF_DONGLE
+            select ESP_BR_BOARD_HAS_ETHERNET
+            select ESP_BR_BOARD_ETH_CH390
+            select EXAMPLE_CONNECT_WIFI
+            help
+                Sonoff Dongle-MP10 with an ESP32-S3R8 host, a WCH CH390 SPI
+                Ethernet controller, and an external TI CC2674P10 RCP over UART.
     endchoice
+
+    config ESP_BR_BOARD_SONOFF_DONGLE
+        bool
+
+    config ESP_BR_BOARD_HAS_ETHERNET
+        bool
+
+    config ESP_BR_BOARD_ETH_IP101
+        bool
+
+    config ESP_BR_BOARD_ETH_CH390
+        bool
 
     menu "Board Configuration"
         config PIN_TO_RCP_RESET
             int "Pin to RCP reset"
             default 15 if ESP_BR_BOARD_SONOFF_DONGLE_M
+            default 21 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             default 7 if ESP_BR_BOARD_DEV_KIT
             default 7 if ESP_BR_BOARD_STANDALONE
             default 7 if ESP_BR_BOARD_M5STACK_CORES3
@@ -42,6 +69,7 @@ menu "ESP Thread Border Router Example"
         config PIN_TO_RCP_BOOT
             int "Pin to RCP boot"
             default 12 if ESP_BR_BOARD_SONOFF_DONGLE_M
+            default 16 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             default 8 if ESP_BR_BOARD_DEV_KIT
             default 8 if ESP_BR_BOARD_STANDALONE
             default 18 if ESP_BR_BOARD_M5STACK_CORES3
@@ -49,6 +77,7 @@ menu "ESP Thread Border Router Example"
         config PIN_TO_RCP_TX
             int "Pin to RCP TX"
             default 13 if ESP_BR_BOARD_SONOFF_DONGLE_M
+            default 18 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             default 17 if ESP_BR_BOARD_DEV_KIT
             default 4 if ESP_BR_BOARD_STANDALONE
             default 10 if ESP_BR_BOARD_M5STACK_CORES3
@@ -56,6 +85,7 @@ menu "ESP Thread Border Router Example"
         config PIN_TO_RCP_RX
             int "Pin to RCP RX"
             default 17 if ESP_BR_BOARD_SONOFF_DONGLE_M
+            default 17 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             default 18 if ESP_BR_BOARD_DEV_KIT
             default 5 if ESP_BR_BOARD_STANDALONE
             default 17 if ESP_BR_BOARD_M5STACK_CORES3
@@ -98,105 +128,117 @@ menu "ESP Thread Border Router Example"
             int "RCP UART baud rate"
             range 9600 2000000
             default 115200 if ESP_BR_BOARD_SONOFF_DONGLE_M
+            default 460800 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             default 460800
             depends on OPENTHREAD_RADIO_SPINEL_UART
 
-        if ESP_BR_BOARD_SONOFF_DONGLE_M
+        if ESP_BR_BOARD_SONOFF_DONGLE
             config ESP_BR_DONGLE_M_WEB_GATE
-                bool "Start Dongle-M Web UI after OpenThread initialization"
+                bool "Start Dongle Web UI after OpenThread initialization"
                 default y
                 select OPENTHREAD_COMMISSIONER
                 select OPENTHREAD_JOINER
                 help
-                    Start the Dongle-M Web UI and Thread REST service only after
+                    Start the Dongle Web UI and Thread REST service only after
                     ESP-IDF reports that OpenThread has initialized.
             config ESP_BR_DONGLE_M_ETHERNET_LINK_WAIT_MS
-                int "Dongle-M Ethernet link startup wait (ms)"
+                int "Dongle Ethernet link startup wait (ms)"
                 default 8000
                 range 1000 60000
             config ESP_BR_DONGLE_M_ETHERNET_WAIT_MS
-                int "Dongle-M Ethernet DHCP startup wait after link up (ms)"
+                int "Dongle Ethernet DHCP startup wait after link up (ms)"
                 default 15000
                 range 1000 300000
             config ESP_BR_DONGLE_M_ETHERNET_SLOW_WAIT_MS
-                int "Dongle-M extended Ethernet DHCP wait on slow DHCP networks (ms)"
+                int "Dongle extended Ethernet DHCP wait on slow DHCP networks (ms)"
                 default 30000
                 range 1000 300000
             config ESP_BR_DONGLE_M_WIFI_WAIT_MS
-                int "Dongle-M Wi-Fi startup wait (ms)"
+                int "Dongle Wi-Fi startup wait (ms)"
                 default 12000
                 range 1000 60000
             config ESP_BR_DONGLE_M_WIFI_FAIL_THRESHOLD
-                int "Dongle-M Wi-Fi failure threshold"
+                int "Dongle Wi-Fi failure threshold"
                 default 5
                 range 1 20
             config ESP_BR_DONGLE_M_SOFTAP_WINDOW_MS
-                int "Dongle-M provisioning SoftAP window (ms)"
+                int "Dongle provisioning SoftAP window (ms)"
                 default 180000
                 range 10000 600000
             config ESP_BR_DONGLE_M_ETHERNET_FAILURE_CONFIRM_MS
-                int "Dongle-M Ethernet failure confirmation (ms)"
+                int "Dongle Ethernet failure confirmation (ms)"
                 default 5000
                 range 1000 60000
             config ESP_BR_DONGLE_M_ETHERNET_RECOVERY_STABLE_MS
-                int "Dongle-M Ethernet recovery stability (ms)"
+                int "Dongle Ethernet recovery stability (ms)"
                 default 30000
                 range 1000 300000
             config ESP_BR_DONGLE_M_ETHERNET_RECOVERY_MAX
-                int "Dongle-M Ethernet recovery reboots before a 30 min backoff"
+                int "Dongle Ethernet recovery reboots before a 30 min backoff"
                 default 3
                 range 1 20
             choice ESP_BR_DONGLE_M_NETMODE_DEFAULT
-                prompt "Dongle-M default network mode"
-                default ESP_BR_DONGLE_M_NETMODE_DEFAULT_AUTO
+                prompt "Dongle default network mode"
+                default ESP_BR_DONGLE_M_NETMODE_DEFAULT_AUTO if ESP_BR_BOARD_HAS_ETHERNET
+                default ESP_BR_DONGLE_M_NETMODE_DEFAULT_WIFI
                 help
                     Network mode used until one is set with the "dongle netmode"
                     console command, which is stored in NVS.
                 config ESP_BR_DONGLE_M_NETMODE_DEFAULT_AUTO
                     bool "Automatic: Ethernet first, Wi-Fi fallback"
+                    depends on ESP_BR_BOARD_HAS_ETHERNET
                 config ESP_BR_DONGLE_M_NETMODE_DEFAULT_ETHERNET
                     bool "Ethernet only: no Wi-Fi, no provisioning SoftAP"
+                    depends on ESP_BR_BOARD_HAS_ETHERNET
                 config ESP_BR_DONGLE_M_NETMODE_DEFAULT_WIFI
                     bool "Wi-Fi only: Ethernet is not started"
             endchoice
             config ESP_BR_DONGLE_M_HOSTNAME
-                string "Dongle-M default hostname"
+                string "Dongle default hostname"
                 default "esp-ot-br"
                 help
                     mDNS hostname used until one is set with the "dongle hostname"
                     console command, which is stored in NVS. A hostname other than
                     esp-ot-br is also used as DHCP hostname.
             config ESP_BR_DONGLE_M_LED_PULSE_INTERVAL_MS
-                int "Dongle-M LED pulse interval (ms)"
+                int "Dongle LED pulse interval (ms)"
                 default 2000
                 range 250 60000
             config ESP_BR_DONGLE_M_LED_PULSE_DURATION_MS
-                int "Dongle-M LED pulse duration (ms)"
+                int "Dongle LED pulse duration (ms)"
                 default 200
                 range 50 5000
             config ESP_BR_DONGLE_M_LED_ETHERNET_FAULT_FLASH_MS
-                int "Dongle-M Ethernet-only fault LED half-period (ms)"
+                int "Dongle Ethernet-only fault LED half-period (ms)"
                 default 100
                 range 50 5000
             config ESP_BR_DONGLE_M_LED_DETACHED_SUPPRESS_MS
-                int "Dongle-M detached LED suppression after OT ready (ms)"
+                int "Dongle detached LED suppression after OT ready (ms)"
                 default 15000
                 range 0 120000
             config ESP_BR_BOARD_MG24_RESET_GPIO
                 int
-                default 15
+                default 15 if ESP_BR_BOARD_SONOFF_DONGLE_M
+                default 21 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             config ESP_BR_BOARD_MG24_CONTROL_GPIO
                 int
-                default 12
+                default 12 if ESP_BR_BOARD_SONOFF_DONGLE_M
+                default 16 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             config ESP_BR_BOARD_LED_RED_GPIO
                 int
-                default 4
+                default 4 if ESP_BR_BOARD_SONOFF_DONGLE_M
+                default 10 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             config ESP_BR_BOARD_LED_GREEN_GPIO
                 int
-                default 14
+                default 14 if ESP_BR_BOARD_SONOFF_DONGLE_M
+                default 11 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
             config ESP_BR_BOARD_LED_BLUE_GPIO
                 int
-                default 2
+                default 2 if ESP_BR_BOARD_SONOFF_DONGLE_M
+                default 12 if ESP_BR_BOARD_SONOFF_DONGLE_MP10
+        endif
+
+        if ESP_BR_BOARD_ETH_IP101
             config ESP_BR_BOARD_ETH_MDC_GPIO
                 int
                 default 23
@@ -230,6 +272,31 @@ menu "ESP Thread Border Router Example"
             config ESP_BR_BOARD_ETH_RMII_CRS_DV_GPIO
                 int
                 default 27
+        endif
+
+        if ESP_BR_BOARD_ETH_CH390
+            config ESP_BR_BOARD_CH390_SPI_HOST
+                int "CH390 SPI host (1=SPI2_HOST)"
+                default 1
+            config ESP_BR_BOARD_CH390_SPI_SCLK_GPIO
+                int "CH390 SPI SCLK GPIO"
+                default 42
+            config ESP_BR_BOARD_CH390_SPI_MOSI_GPIO
+                int "CH390 SPI MOSI GPIO"
+                default 41
+            config ESP_BR_BOARD_CH390_SPI_MISO_GPIO
+                int "CH390 SPI MISO GPIO"
+                default 39
+            config ESP_BR_BOARD_CH390_SPI_CS_GPIO
+                int "CH390 SPI CS GPIO"
+                default 2
+            config ESP_BR_BOARD_CH390_SPI_INT_GPIO
+                int "CH390 SPI interrupt GPIO"
+                default 38
+            config ESP_BR_BOARD_CH390_SPI_CLOCK_MHZ
+                int "CH390 SPI clock (MHz)"
+                default 20
+                range 1 40
         endif
     endmenu
 

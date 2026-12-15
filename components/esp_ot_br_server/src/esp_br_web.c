@@ -21,7 +21,7 @@
 #include "cJSON.h"
 #include "esp_br_web.h"
 #include "esp_br_http_security.h"
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
 extern bool dongle_m_rcp_manager_mutation_begin(void) __attribute__((weak));
 extern void dongle_m_rcp_manager_mutation_end(void) __attribute__((weak));
 #endif
@@ -233,7 +233,7 @@ static esp_err_t thread_rest_send(httpd_req_t *req, esp_br_thread_rest_response_
     }
     httpd_resp_set_status(req, status);
     httpd_resp_set_type(req, response->content_type ? response->content_type : "application/json");
-#if !CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if !CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Headers",
                        "Origin, Accept, X-Requested-With, Content-Type, Access-Control-Request-Method, "
@@ -390,7 +390,7 @@ static esp_err_t esp_otbr_thread_rest_handler(httpd_req_t *req)
         cJSON_Delete(query);
         return error;
     }
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     if (req->method == HTTP_POST || req->method == HTTP_PUT || req->method == HTTP_DELETE) {
         char origin[192] = "", host[192] = "", fetch[32] = "";
         size_t origin_len = httpd_req_get_hdr_value_len(req, "Origin");
@@ -442,7 +442,7 @@ static esp_err_t esp_otbr_thread_rest_handler(httpd_req_t *req)
     if (!strcmp(uri, "/.well-known/thread/br-rest")) {
         response.json = thread_rest_discovery();
     } else {
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
         bool mutation = req->method == HTTP_POST || req->method == HTTP_PUT || req->method == HTTP_DELETE;
         if (mutation && dongle_m_rcp_manager_mutation_begin != NULL &&
             !dongle_m_rcp_manager_mutation_begin()) {
@@ -452,7 +452,7 @@ static esp_err_t esp_otbr_thread_rest_handler(httpd_req_t *req)
         }
 #endif
         esp_br_thread_rest_request(&request, &response);
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
         if (mutation && dongle_m_rcp_manager_mutation_end != NULL) dongle_m_rcp_manager_mutation_end();
 #endif
     }
@@ -1646,7 +1646,7 @@ bool esp_br_web_epskc_get_active_tap(char *tap_out, size_t tap_out_len)
 }
 
 
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
 static bool web_mutation_begin(httpd_req_t *req)
 {
     char origin[192] = "", host[192] = "", fetch[32] = "", content_type[96] = "";
@@ -1681,7 +1681,7 @@ static void web_mutation_end(void)
 
 static esp_err_t esp_otbr_network_join_post_handler(httpd_req_t *req)
 {
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     if (!web_mutation_begin(req)) return ESP_FAIL;
     esp_err_t result = esp_otbr_network_join_post_handler_impl(req);
     web_mutation_end();
@@ -1693,7 +1693,7 @@ static esp_err_t esp_otbr_network_join_post_handler(httpd_req_t *req)
 
 static esp_err_t esp_otbr_network_form_post_handler(httpd_req_t *req)
 {
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     if (!web_mutation_begin(req)) return ESP_FAIL;
     esp_err_t result = esp_otbr_network_form_post_handler_impl(req);
     web_mutation_end();
@@ -1705,7 +1705,7 @@ static esp_err_t esp_otbr_network_form_post_handler(httpd_req_t *req)
 
 static esp_err_t esp_otbr_add_network_prefix_post_handler(httpd_req_t *req)
 {
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     if (!web_mutation_begin(req)) return ESP_FAIL;
     esp_err_t result = esp_otbr_add_network_prefix_post_handler_impl(req);
     web_mutation_end();
@@ -1717,7 +1717,7 @@ static esp_err_t esp_otbr_add_network_prefix_post_handler(httpd_req_t *req)
 
 static esp_err_t esp_otbr_delete_network_prefix_post_handler(httpd_req_t *req)
 {
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     if (!web_mutation_begin(req)) return ESP_FAIL;
     esp_err_t result = esp_otbr_delete_network_prefix_post_handler_impl(req);
     web_mutation_end();
@@ -1729,7 +1729,7 @@ static esp_err_t esp_otbr_delete_network_prefix_post_handler(httpd_req_t *req)
 
 static esp_err_t esp_otbr_network_commission_post_handler(httpd_req_t *req)
 {
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     if (!web_mutation_begin(req)) return ESP_FAIL;
     esp_err_t result = esp_otbr_network_commission_post_handler_impl(req);
     web_mutation_end();
@@ -1741,7 +1741,7 @@ static esp_err_t esp_otbr_network_commission_post_handler(httpd_req_t *req)
 
 static esp_err_t esp_otbr_ping_post_handler(httpd_req_t *req)
 {
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     if (!web_mutation_begin(req)) return ESP_FAIL;
     esp_err_t result = esp_otbr_ping_post_handler_impl(req);
     web_mutation_end();
@@ -1753,7 +1753,7 @@ static esp_err_t esp_otbr_ping_post_handler(httpd_req_t *req)
 
 static esp_err_t esp_otbr_add_ipaddr_post_handler(httpd_req_t *req)
 {
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     if (!web_mutation_begin(req)) return ESP_FAIL;
     esp_err_t result = esp_otbr_add_ipaddr_post_handler_impl(req);
     web_mutation_end();
@@ -1765,7 +1765,7 @@ static esp_err_t esp_otbr_add_ipaddr_post_handler(httpd_req_t *req)
 
 static esp_err_t esp_otbr_delete_ipaddr_post_handler(httpd_req_t *req)
 {
-#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE
     if (!web_mutation_begin(req)) return ESP_FAIL;
     esp_err_t result = esp_otbr_delete_ipaddr_post_handler_impl(req);
     web_mutation_end();

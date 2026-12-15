@@ -25,3 +25,20 @@ endif()
 if(CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=vprintf")
 endif()
+
+if(CONFIG_ESP_BR_BOARD_ETH_CH390)
+    idf_component_optional_requires(PRIVATE espressif__ch390)
+endif()
+
+if(CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_MP10)
+    # ESP-IDF unconditionally includes OT_RADIO_CAPS_RECEIVE_TIMING (rx-timing)
+    # in s_radio_caps (esp_openthread_radio_spinel.cpp), whereas TI's CC2674P10
+    # SimpleLink OpenThread RCP omits it due to an RF sleep-recovery limitation.
+    # Wrap ot::Spinel::RadioSpinel::Init(bool, bool, SpinelDriver*, uint16_t, bool)
+    # in esp_br_board.c to mask out OT_RADIO_CAPS_RECEIVE_TIMING without
+    # patching ESP-IDF; -Wl,-u forces the wrapper to be linked before libopenthread.a.
+    # Context: https://github.com/espressif/esp-thread-br/issues/126
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=_ZN2ot6Spinel11RadioSpinel4InitEbbPNS0_12SpinelDriverEtb"
+        "-Wl,-u,__wrap__ZN2ot6Spinel11RadioSpinel4InitEbbPNS0_12SpinelDriverEtb")
+endif()

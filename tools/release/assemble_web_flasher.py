@@ -5,14 +5,22 @@ import argparse
 import hashlib
 import json
 import shutil
+import sys
 from pathlib import Path
 
+_RELEASE_DIR = str(Path(__file__).resolve().parent)
+if _RELEASE_DIR not in sys.path:
+    sys.path.insert(0, _RELEASE_DIR)
+
+from create_upgrade_image import APP0, APP1, WEB
 
 ROOT = Path(__file__).resolve().parents[2]
 FLASHER = ROOT / "site" / "flasher"
 SHARED = ROOT / "site" / "shared"
 BACKUP_WEB = ROOT / "components" / "esp_br_settings" / "web"
 PRIVATE_MARKERS = (".local", "qualification", "fault-injection", "stage7-")
+SLOT_SIZE = APP1 - APP0
+MIN_UPGRADE_LEN = (APP1 - APP0) + (WEB - APP1) // 2  # at least both app slots into web_storage
 
 
 def digest(path):
@@ -65,6 +73,41 @@ def validate_module_graph(output):
                 sources.append(target)
 
 
+BOARD_SPECS = {
+    "dongle-m": {
+        "label": "Sonoff Dongle-M (ESP32 + EFR32MG24)",
+        "expectedChip": "ESP32",
+        "bootloaderOffset": 0x1000,
+        "prefix": "sonoff-dongle-m-otbr",
+    },
+    "dongle-mp10": {
+        "label": "Sonoff Dongle-MP10 (ESP32-S3 + CC2674P10)",
+        "expectedChip": "ESP32-S3",
+        "bootloaderOffset": 0x0,
+        "prefix": "sonoff-dongle-mp10-otbr",
+    },
+}
+
+
+def validate_board_image_pair(full, upgrade, spec):
+    full_hash, upgrade_hash = read_checksum(full), read_checksum(upgrade)
+    full_bytes, upgrade_bytes = full.read_bytes(), upgrade.read_bytes()
+    boot_off = spec["bootloaderOffset"]
+    chip = spec["expectedChip"]
+    if len(full_bytes) <= APP0 or full_bytes[boot_off] != 0xE9:
+        raise ValueError(f"Full image is missing its {chip} bootloader at 0x{boot_off:x}")
+    if not upgrade_bytes or upgrade_bytes[0] != 0xE9:
+        raise ValueError(f"Upgrade image must begin with its {chip} app at offset 0x{APP0:x}")
+    if len(upgrade_bytes) < MIN_UPGRADE_LEN:
+        raise ValueError("Upgrade image is shorter than the stable app/Web storage layout")
+    if full_bytes[APP0:APP0 + SLOT_SIZE] != upgrade_bytes[:SLOT_SIZE]:
+        raise ValueError("Full and Upgrade images do not contain the same first application slot")
+    return {
+        "full": {"file": full.name, "offset": 0, "sha256": full_hash},
+        "upgrade": {"file": upgrade.name, "offset": APP0, "sha256": upgrade_hash},
+    }
+
+
 def assemble(output, release_dir, version):
     output = Path(output)
     if output.exists():
@@ -99,31 +142,36 @@ def assemble(output, release_dir, version):
         "upgrade+rcp": f"sonoff-dongle-m-otbr-{version}-upgrade-rcp.dmpkg",
     }
     package_paths = {key: output / name for key, name in names.items()}
-    full = next(iter(sorted(output.glob(f"sonoff-dongle-m-otbr-{version}.bin"))), None)
-    upgrade = next(iter(sorted(output.glob(f"sonoff-dongle-m-otbr-{version}-upgrade.bin"))), None)
+    board_entries = {}
+    for board_id, spec in BOARD_SPECS.items():
+        prefix = spec["prefix"]
+        full = next(iter(sorted(output.glob(f"{prefix}-{version}.bin"))), None)
+        upgrade = next(iter(sorted(output.glob(f"{prefix}-{version}-upgrade.bin"))), None)
+        if full and upgrade:
+            pair = validate_board_image_pair(full, upgrade, spec)
+            entry = {k: v for k, v in spec.items() if k != "prefix"}
+            entry.update(pair)
+            board_entries[board_id] = entry
+        elif full or upgrade:
+            raise ValueError(f"release contains an incomplete {board_id} Full/Upgrade image set")
+
     if all(path.is_file() for path in package_paths.values()):
         packages = {key: {"file": path.name, "sha256": read_checksum(path)} for key, path in package_paths.items()}
         manifest = {"version": version, "packages": packages}
         artifacts = {key: value["sha256"] for key, value in packages.items()}
     elif any(path.is_file() for path in package_paths.values()):
         raise ValueError("release contains an incomplete legacy DMPKG1 package set")
-    elif full and upgrade:
-        full_hash, upgrade_hash = read_checksum(full), read_checksum(upgrade)
-        manifest = {
-            "version": version,
-            "full": {"file": full.name, "offset": 0, "sha256": full_hash},
-            "upgrade": {"file": upgrade.name, "offset": 0x20000, "sha256": upgrade_hash},
-        }
-        full_bytes, upgrade_bytes = full.read_bytes(), upgrade.read_bytes()
-        if len(full_bytes) <= 0x20000 or full_bytes[0x1000] != 0xE9:
-            raise ValueError("Full image is missing its ESP32 bootloader at 0x1000")
-        if not upgrade_bytes or upgrade_bytes[0] != 0xE9:
-            raise ValueError("Upgrade image must begin with its ESP32 app at offset 0x20000")
-        if len(upgrade_bytes) < 0x480000:
-            raise ValueError("Upgrade image is shorter than the stable app/Web storage layout")
-        if full_bytes[0x20000:0x20000 + 0x300000] != upgrade_bytes[:0x300000]:
-            raise ValueError("Full and Upgrade images do not contain the same first application slot")
-        artifacts = {"full": full_hash, "upgrade": upgrade_hash}
+    elif board_entries:
+        if list(board_entries.keys()) == ["dongle-m"]:
+            # Preserve exact v3.0.0 Dongle-M-only manifest format for qualified release verification.
+            dm = board_entries["dongle-m"]
+            manifest = {"version": version, "full": dm["full"], "upgrade": dm["upgrade"]}
+        else:
+            manifest = {"version": version, "boards": board_entries}
+            if "dongle-m" in board_entries:
+                manifest["full"] = board_entries["dongle-m"]["full"]
+                manifest["upgrade"] = board_entries["dongle-m"]["upgrade"]
+        artifacts = {bid: entry["full"]["sha256"] for bid, entry in board_entries.items()}
     else:
         # Preserve older published DMPKG1 releases and their discovery format.
         raise ValueError("release does not contain a complete Full/Upgrade image set or legacy DMPKG1 set")

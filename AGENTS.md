@@ -95,8 +95,16 @@ Record the exact toolchain and upstream revision used.
 Use a fresh candidate build directory and the existing wrapper, e.g.:
 
 ```sh
+# Dongle-M (ESP32 + EFR32MG24)
 python3 tools/release/build_dongle_m.py \
+  --board dongle-m \
   --build-dir examples/basic_thread_border_router/build-sonoff-dongle-m-<candidate> \
+  --project-ver <project-version>
+
+# Dongle-MP10 (ESP32-S3 + CC2674P10)
+python3 tools/release/build_dongle_m.py \
+  --board dongle-mp10 \
+  --build-dir examples/basic_thread_border_router/build-sonoff-dongle-mp10-<candidate> \
   --project-ver <project-version>
 ```
 

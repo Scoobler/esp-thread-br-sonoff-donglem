@@ -77,6 +77,32 @@ class WebFlasherAssemblyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shorter than the stable"):
             ASSEMBLE.assemble(self.output, self.release, self.version)
 
+    def test_assembles_multi_board_manifest_with_dongle_mp10(self):
+        app = bytearray(b"\xff" * self.app_size)
+        app[0] = 0xE9
+        app[0x100:0x108] = b"MP10APP!"
+        web = b"WEBSTORAGE"
+        mp10_full = bytearray(b"\xff" * 0x6A0000)
+        mp10_full[0x0] = 0xE9  # ESP32-S3 bootloader starts at 0x0
+        mp10_full[0x8000:0x8010] = b"PARTITION-TABLE!"
+        mp10_full[0x20000:0x20000 + len(app)] = app
+        mp10_full[0x320000:0x320000 + len(app)] = app
+        mp10_full[0x620000:0x620000 + len(web)] = web
+        mp10_upgrade = bytearray(b"\xff" * 0x680000)
+        mp10_upgrade[:len(app)] = app
+        mp10_upgrade[0x300000:0x300000 + len(app)] = app
+        mp10_upgrade[0x600000:0x600000 + len(web)] = web
+        self.write_artifact(f"sonoff-dongle-mp10-otbr-{self.version}.bin", mp10_full)
+        self.write_artifact(f"sonoff-dongle-mp10-otbr-{self.version}-upgrade.bin", mp10_upgrade)
+
+        manifest = ASSEMBLE.assemble(self.output, self.release, self.version)
+        self.assertIn("boards", manifest)
+        self.assertIn("dongle-m", manifest["boards"])
+        self.assertIn("dongle-mp10", manifest["boards"])
+        self.assertEqual(manifest["boards"]["dongle-mp10"]["bootloaderOffset"], 0)
+        self.assertEqual(manifest["boards"]["dongle-mp10"]["expectedChip"], "ESP32-S3")
+        self.assertEqual(manifest["full"], manifest["boards"]["dongle-m"]["full"])
+
     def test_preserves_legacy_dmpkg_release_discovery(self):
         legacy = self.root / "legacy"
         legacy.mkdir()
