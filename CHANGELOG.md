@@ -5,6 +5,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Radio now shows system and OpenThread uptime, internal RAM and PSRAM usage, message buffer utilisation and per-queue statistics. The existing `GET /br/status` response includes these readings under `result.memory`.
+
 ## [3.0.0]
 
 ### Added

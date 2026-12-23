@@ -29,6 +29,8 @@
 #include "esp_check.h"
 #include "esp_event.h"
 #include "esp_http_server.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -50,6 +52,7 @@
 #include "openthread/ip6.h"
 #include "openthread/link.h"
 #include "openthread/logging.h"
+#include "openthread/message.h"
 #include "openthread/nat64.h"
 #include "openthread/platform/radio.h"
 #include "openthread/srp_server.h"
@@ -1935,14 +1938,80 @@ static esp_err_t settings_reset_handler_impl(httpd_req_t *req)
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Settings: Reset"));
 }
 
+typedef struct {
+    multi_heap_info_t internal;
+    multi_heap_info_t psram;
+    uint32_t system_seconds;
+    uint32_t ot_seconds;
+    otBufferInfo buffers;
+} status_memory_t;
+
+// Use one cJSON node for the snapshot. Only fixed queue names and numbers enter the raw JSON.
+// The caller owns the scratch buffer until send_json finishes serializing the response.
+static void add_status_memory(cJSON *result, const status_memory_t *m, char *body, size_t capacity)
+{
+    const struct {
+        const char *name;
+        const otMessageQueueInfo *info;
+    } queues[] = {
+        {"6lo_send", &m->buffers.m6loSendQueue},
+        {"6lo_reassembly", &m->buffers.m6loReassemblyQueue},
+        {"ipv6", &m->buffers.mIp6Queue},
+        {"mpl", &m->buffers.mMplQueue},
+        {"mle", &m->buffers.mMleQueue},
+        {"coap", &m->buffers.mCoapQueue},
+        {"coap_secure", &m->buffers.mCoapSecureQueue},
+        {"application_coap", &m->buffers.mApplicationCoapQueue},
+    };
+
+    int n = snprintf(body, capacity,
+                     "{\"system_uptime_s\":%" PRIu32 ",\"ot_uptime_s\":%" PRIu32 ","
+                     "\"internal\":{\"free\":%u,\"largest\":%u,\"minimum\":%u},"
+                     "\"psram\":{\"available\":%s,\"free\":%u,\"largest\":%u,\"minimum\":%u},"
+                     "\"buffers\":{\"total\":%u,\"free\":%u,\"peak_used\":%u},\"queues\":{",
+                     m->system_seconds, m->ot_seconds,
+                     (unsigned)m->internal.total_free_bytes, (unsigned)m->internal.largest_free_block,
+                     (unsigned)m->internal.minimum_free_bytes, heap_caps_get_total_size(MALLOC_CAP_SPIRAM) ? "true" : "false",
+                     (unsigned)m->psram.total_free_bytes, (unsigned)m->psram.largest_free_block,
+                     (unsigned)m->psram.minimum_free_bytes, m->buffers.mTotalBuffers, m->buffers.mFreeBuffers,
+                     m->buffers.mMaxUsedBuffers);
+    if (n < 0 || (size_t)n >= capacity) return;
+    size_t len = n;
+    for (size_t i = 0; i < sizeof(queues) / sizeof(queues[0]); ++i) {
+        const otMessageQueueInfo *q = queues[i].info;
+        n = snprintf(body + len, capacity - len,
+                     "%s\"%s\":{\"messages\":%u,\"buffers\":%u,\"bytes\":%" PRIu32 "}",
+                     i ? "," : "", queues[i].name, q->mNumMessages, q->mNumBuffers, q->mTotalBytes);
+        if (n < 0 || (size_t)n >= capacity - len) return;
+        len += n;
+    }
+    if (capacity - len < 3) return;
+    memcpy(body + len, "}}", 3);
+    cJSON *raw = cJSON_CreateStringReference(body);
+    if (!raw) return;
+    raw->type = cJSON_Raw | cJSON_IsReference;
+    if (!cJSON_AddItemToObjectCS(result, "memory", raw)) cJSON_Delete(raw);
+}
+
 static esp_err_t status_get_handler(httpd_req_t *req)
 {
-    otInstance *ins = esp_openthread_get_instance();
-    if (!ins) {
+    // Sample before allocating the existing topology and counter trees.
+    status_memory_t memory = {0};
+    memory.system_seconds = (uint32_t)(esp_timer_get_time() / 1000000);
+    heap_caps_get_info(&memory.internal, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    heap_caps_get_info(&memory.psram, MALLOC_CAP_SPIRAM);
+
+    otInstance *ins;
+    if (!esp_br_settings_openthread_lock_acquire(&ins)) {
         return send_error(req, "503 Service Unavailable", "Thread is not initialized", NULL);
     }
+    memory.ot_seconds = (uint32_t)(otInstanceGetUptime(ins) / 1000);
+    otMessageGetBufferInfo(ins, &memory.buffers);
     cJSON *result = cJSON_CreateObject();
-    esp_openthread_lock_acquire(portMAX_DELAY);
+    if (!result) {
+        esp_openthread_lock_release();
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+    }
     cJSON_AddItemToObject(result, "node", status_node(ins));
     cJSON_AddItemToObject(result, "radio", status_radio(ins));
     cJSON_AddItemToObject(result, "mac_counters", status_mac_counters(ins));
@@ -1954,6 +2023,8 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     cJSON_AddItemToObject(result, "border_routing", status_border_routing(ins));
     cJSON_AddItemToObject(result, "services", status_services(ins));
     esp_openthread_lock_release();
+    char body[1024];
+    add_status_memory(result, &memory, body, sizeof(body));
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Status: Success"));
 }
 
