@@ -21,8 +21,8 @@
         </div>
         <div>
             <label class="form-check" style="display:inline-flex;margin-right:12px"><input type="checkbox" id="auto" onchange="toggleAuto()"> Auto refresh</label>
-            <button type="button" class="btn btn-secondary btn-sm" onclick="resetCounters()">Reset counters</button>
-            <button type="button" class="btn btn-primary btn-sm" onclick="load(true)">Refresh</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="reset" onclick="load(false, true)">Reset counters</button>
+            <button type="button" class="btn btn-primary btn-sm" id="refresh" onclick="load(true)">Refresh</button>
         </div>
     </div>
 
@@ -30,6 +30,25 @@
         <div class="card"><div class="card-header">Node</div><div id="node"></div></div>
         <div class="card"><div class="card-header">Radio</div><div id="radio"></div></div>
         <div class="card"><div class="card-header">TREL</div><div id="trel"></div></div>
+    </div>
+
+    <div id="memoryError" class="card section text-muted" hidden>Memory diagnostics unavailable</div>
+    <div id="memoryData" hidden>
+        <div class="grid grid-2 section">
+            <div class="card">
+                <div class="card-header">Uptime &amp; memory</div>
+                <div id="uptime"></div>
+                <div id="heaps" class="table-wrap mt-16"></div>
+            </div>
+            <div class="card">
+                <div class="card-header">OpenThread message buffers</div>
+                <div id="buffers"></div>
+                <details class="mt-16">
+                    <summary style="cursor:pointer">Message queues</summary>
+                    <div class="table-wrap mt-16" id="queues"></div>
+                </details>
+            </div>
+        </div>
     </div>
 
     <div class="card section"><div class="card-header">Neighbors</div><div class="table-wrap" id="neighbors"></div></div>
@@ -48,7 +67,7 @@
 <script src="/static/api.js"></script>
 <script src="/br/web-extension.js" defer></script>
 <script>
-var timer = null;
+var timer = null, busy = false;
 
 function rows(obj, fields) {
     var html = '';
@@ -101,6 +120,7 @@ function counters(obj) {
 }
 
 function render(r) {
+    renderMemory(r.memory);
     document.getElementById('node').innerHTML = rows(r.node, [
         ['role', 'Role'], ['rloc16', 'RLOC16', hex16], ['ext_address', 'Extended address'],
         ['partition_id', 'Partition ID'], ['leader_router_id', 'Leader router ID'],
@@ -181,33 +201,90 @@ function renderNetworkInterfaces(interfaces) {
         ['IPv6 addresses', function(x) { return e((x.ipv6 || []).join(', ') || '-'); }]], 'No network interfaces');
 }
 
-function loadNetworkInterfaces() {
-    apiGet('/br/netif').then(function(data) {
-        if (data.error !== 0 || !data.result) { showToast(data.message || 'Failed to load network interfaces', 'error'); return; }
-        renderNetworkInterfaces(data.result.interfaces || []);
-    }).catch(function() { showToast('Connection error', 'error'); });
+function uptime(seconds) {
+    function pad(n) { return String(n).padStart(2, '0'); }
+    return Math.floor(seconds / 86400) + 'd ' + pad(Math.floor(seconds / 3600) % 24) +
+        ':' + pad(Math.floor(seconds / 60) % 60) + ':' + pad(seconds % 60);
 }
 
-function load(refreshInterfaces) {
-    apiGet('/br/status').then(function(data) {
-        if (data.error !== 0 || !data.result) { showToast(data.message || 'Failed to load status', 'error'); return; }
-        render(data.result);
-    }).catch(function() { showToast('Connection error', 'error'); });
-    if (refreshInterfaces) loadNetworkInterfaces();
+function renderMemory(m) {
+    document.getElementById('memoryError').hidden = !!m;
+    document.getElementById('memoryData').hidden = !m;
+    if (!m) return;
+    var heaps = [{name: 'Internal RAM', info: m.internal}];
+    heaps.push({name: 'PSRAM', info: m.psram && m.psram.available ? m.psram : null});
+    function bytes(key) {
+        return function(h) { return h.info ? e(h.info[key]) : '—'; };
+    }
+    document.getElementById('uptime').innerHTML = rows(m, [
+        ['system_uptime_s', 'System uptime', uptime], ['ot_uptime_s', 'OpenThread uptime', uptime]]);
+    document.getElementById('heaps').innerHTML = table(heaps, [
+        ['Memory (bytes)', function(h) { return h.name + (h.info ? '' : ' unavailable'); }],
+        ['Free', bytes('free')], ['Largest block', bytes('largest')], ['Minimum ever', bytes('minimum')]]);
+    var b = m.buffers;
+    var known = b.total > 0 && b.total < 65535;
+    function usage(count) {
+        return count + (known ? ' (' + pct(100 * count / b.total) + ')' : '');
+    }
+    var validFree = b.free !== 65535 && (!known || b.free <= b.total);
+    document.getElementById('buffers').innerHTML = rows({
+        total: known ? b.total : null, free: validFree ? b.free : null,
+        used: known && validFree ? usage(b.total - b.free) : null,
+        peak: usage(b.peak_used)
+    }, [['total', 'Total'], ['free', 'Free'], ['used', 'Used'], ['peak', 'Peak used']]);
+    var labels = { '6lo_send': '6LoWPAN send', '6lo_reassembly': '6LoWPAN reassembly',
+        ipv6: 'IPv6', mpl: 'MPL', mle: 'MLE', coap: 'CoAP', coap_secure: 'Secure CoAP',
+        application_coap: 'Application CoAP' };
+    document.getElementById('queues').innerHTML = table(Object.keys(labels), [
+        ['Queue', function(k) { return labels[k]; }],
+        ['Messages', function(k) { return e(m.queues[k].messages); }],
+        ['Buffers', function(k) { return e(m.queues[k].buffers); }],
+        ['Bytes', function(k) { return e(m.queues[k].bytes); }]]);
 }
 
 function toggleAuto() {
-    if (timer) { clearInterval(timer); timer = null; }
-    if (document.getElementById('auto').checked) timer = setInterval(load, 5000);
+    clearTimeout(timer);
+    if (!busy && !document.hidden && document.getElementById('auto').checked) {
+        timer = setTimeout(load, 5000);
+    }
 }
 
-function resetCounters() {
-    apiPost('/br/status/counters/reset', {}).then(function() { showToast('Counters reset', 'success'); load(); })
-        .catch(function() { showToast('Connection error', 'error'); });
+async function readStatus(url, display) {
+    try {
+        var data = await apiGet(url);
+        if (data.error === 0 && data.result) {
+            display(data.result);
+            return;
+        }
+        showToast(data.message || 'Failed to load status', 'error');
+    } catch (_) { showToast('Connection error', 'error'); }
 }
 
-load();
-loadNetworkInterfaces();
+async function load(refreshInterfaces, reset) {
+    if (busy) return;
+    busy = true;
+    clearTimeout(timer);
+    document.getElementById('refresh').disabled = document.getElementById('reset').disabled = true;
+    try {
+        if (reset) {
+            var data = await apiPost('/br/status/counters/reset', {});
+            if (data.error !== 0) { showToast(data.message || 'Reset failed', 'error'); return; }
+            showToast('Counters reset', 'success');
+        }
+        await readStatus('/br/status', render);
+        if (refreshInterfaces) {
+            await readStatus('/br/netif', function(result) { renderNetworkInterfaces(result.interfaces || []); });
+        }
+    } catch (_) { showToast('Connection error', 'error'); }
+    finally {
+        busy = false;
+        document.getElementById('refresh').disabled = document.getElementById('reset').disabled = false;
+        toggleAuto();
+    }
+}
+
+document.addEventListener('visibilitychange', toggleAuto);
+load(true);
 </script>
 </body>
 </html>

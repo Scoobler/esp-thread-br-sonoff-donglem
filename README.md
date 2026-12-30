@@ -32,9 +32,17 @@ There is no need for a separate computer, container or externally hosted OTBR se
 | Multiple Border Routers | Encrypted, selective backups | Home Assistant integration |
 
 > [!IMPORTANT]
-> **Hardware:** this firmware is for the SONOFF Dongle-M with an ESP32 host and EFR32MG24 radio. It is not a firmware image for the Dongle-P, Dongle-E, Dongle-MP10 or other models. It provides Thread border routing, not a Zigbee coordinator or Matter controller.
+> **Hardware:** this firmware is for the SONOFF Dongle-M with an ESP32-D0WDR2-V3 host and EFR32MG24 radio. From v3.1.0, the onboard 2 MB PSRAM must initialise and pass its startup test for the firmware to boot. It is not a firmware image for the Dongle-P, Dongle-E, Dongle-MP10 or other models. It provides Thread border routing, not a Zigbee coordinator or Matter controller.
 
-### What's new in v3
+### What's new in v3.1.0
+
+OpenThread now has **512 message buffers**, up from 65, to accommodate bursts of traffic. One message can occupy several buffers, so the buffer count does not indicate how many devices can join.
+
+The firmware enables PSRAM for explicit allocations. OpenThread's platform allocator and message pool prefer PSRAM to reduce demand on internal RAM. The pool reserves its storage at startup. Its 64 KiB of message data and 2 KiB of buffer pointers can each fall back to internal RAM if needed. Ordinary `malloc` allocations stay in internal RAM.
+
+Use **Radio** to check memory and buffer use without connecting USB. See the [v3.1.0 release notes](docs/releases/v3.1.0.md) for installation guidance and validation results.
+
+### Installation and recovery in v3
 
 The third major release makes installation and recovery much easier:
 
@@ -198,6 +206,12 @@ When OpenThread and its infrastructure connection are ready, visit the Dongle-M'
 The Settings page provides validated persistent overrides for MAC frame retries, TREL, router eligibility, leader weight, router thresholds, child capacity, border routing preferences, DHCPv6-PD, NAT64, Backbone Router behaviour and log levels.
 
 Settings are stored in NVS. Changes apply immediately where supported, otherwise the interface indicates that a restart is required. Removing an override returns that setting to its firmware default.
+
+On **Radio**, select **Refresh** for a new snapshot. Optional automatic refresh waits five seconds after each completed request and pauses while the tab is hidden.
+
+- **Uptime & memory** shows time since system boot and since OpenThread started. For internal RAM and PSRAM, compare current free bytes, minimum free bytes and the largest free block. The largest block shows how much contiguous memory is available for one allocation.
+- **OpenThread message buffers** shows total, free, current and peak usage. Compare current and peak percentages to see whether demand has subsided. Resetting radio counters leaves the buffer peak intact.
+- Expand **Message queues** for message counts, buffers and bytes in 6LoWPAN send and reassembly, IPv6, MPL, MLE, CoAP, Secure CoAP and Application CoAP. Expanding the table uses the current snapshot.
 
 The Radio page includes per-neighbour RSSI, link quality, frame and message error rates, router and child tables, MAC/MLE counters, CCA failure rate, TREL peers, routing prefixes and network interface addresses. The interface address list refreshes on page load and manual Refresh.
 
@@ -466,7 +480,7 @@ Keep a secure backup before firmware updates, retain the original release files 
 
 | Component | Dongle-M configuration |
 | --- | --- |
-| Host | ESP32, 16 MB flash |
+| Host | ESP32-D0WDR2-V3, 16 MB flash, 2 MB in-package PSRAM |
 | Radio | EFR32MG24, Spinel over UART1 |
 | UART | Host RX GPIO13, TX GPIO17, 8N1, no flow control |
 | RCP runtime baud | Automatically detected: 115200 or 460800 |
@@ -511,6 +525,8 @@ You will need ESP-IDF v5.5.6 and the matching SONOFF MG24 GBL file. The standalo
 GitHub Actions validates the browser, settings, host harnesses and release tooling. Candidate builds verify the MG24 firmware, compile the ESP32 application, create both standard images and assemble the matching Web Flasher. Candidate artifacts are downloadable without updating the public release.
 
 Version tags support automated builds and publication, or promotion of an explicitly qualified, previously built artifact set. The public release and Web Flasher must reference the same firmware hashes. Build timestamps can change binary hashes; a successful rebuild does not automatically establish byte-for-byte equivalence with a physically tested candidate.
+
+Extended v3.1.0 candidate testing on a Dongle-M and a large Matter network showed stable internal RAM and PSRAM. Peak use reached 88 buffers and all 512 became available again.
 
 The v3.0.0 release candidate completed 60/60 final operator-reported hardware acceptance checks after the earlier development qualification campaign. Testing included Fresh and Upgrade installations, encrypted backup/restore, Thread attachment, Ethernet/Wi-Fi operation, topology/diagnostics and compatible-radio retention. Earlier campaigns also exercised explicit radio replacement and automatic recovery. Automated regression results and any known limitations belong in the corresponding release notes.
 

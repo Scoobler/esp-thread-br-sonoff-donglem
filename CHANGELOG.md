@@ -5,6 +5,19 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [3.1.0]
+
+### Added
+
+- Radio now shows system and OpenThread uptime, internal RAM and PSRAM usage, message buffer utilisation and per-queue statistics. The existing `GET /br/status` response includes these readings under `result.memory`.
+
+### Changed
+
+- Dongle-M now requires working 2 MB PSRAM at startup. OpenThread prefers PSRAM for platform allocations and the message pool. Ordinary heap allocations remain internal.
+- Increased the OpenThread message pool from 65 to 512 buffers to handle bursts of traffic.
+
 ## [3.0.0]
 
 ### Added
