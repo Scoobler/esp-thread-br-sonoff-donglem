@@ -37,7 +37,7 @@ CONFIG_AUTO_UPDATE_RCP=n
 CONFIG_ESP_BR_DONGLE_M_RCP_RECOVERY=y
 CONFIG_ESP_BR_DONGLE_M_RCP_RECOVERY_RESET=n
 
-# Experimental ESP32-D0WDR2-V3 only. Let IDF select the in-package pins
+# ESP32-D0WDR2-V3 only. Let IDF select the in-package pins
 # (shared CLK6, CS16). GPIO17 is host UART TX to the MG24.
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_BOOT_INIT=y
@@ -45,12 +45,12 @@ CONFIG_SPIRAM_MEMTEST=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=n
 CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 
-# Exp2 increases the PSRAM-preferred pool while keeping ordinary malloc internal.
+# Prefer PSRAM for OpenThread and keep ordinary malloc internal.
 CONFIG_OPENTHREAD_PLATFORM_MALLOC_CAP_SPIRAM=y
 CONFIG_OPENTHREAD_PLATFORM_MSGPOOL_MANAGEMENT=y
 CONFIG_OPENTHREAD_NUM_MESSAGE_BUFFERS=512
 
-# Keep unrelated allocations at v3.0.0 defaults when SPIRAM is enabled.
+# Keep unrelated allocations at their original defaults when SPIRAM is enabled.
 CONFIG_FATFS_ALLOC_PREFER_EXTRAM=n
 CONFIG_IPERF_DEF_TCP_TX_BUFFER_LEN=2880
 CONFIG_IPERF_DEF_TCP_RX_BUFFER_LEN=2880
