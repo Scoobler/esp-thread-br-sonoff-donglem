@@ -162,13 +162,19 @@ preservation when affected. Any firmware-relevant change after hardware pass
 requires new qualification; documentation-only release preparation is allowed.
 After a failure, retain the tested source and investigate; never promote it.
 
+Before changing release infrastructure, review relevant history, engineering
+decisions and regression tests. Preserve safeguards and their execution order.
+Follow the [release checks](docs/ci/dongle-m-releases.md#release-checks) for
+each affected route independently and the actual production route before tagging.
+
 For promotion use the normal merge path, compare the firmware-relevant tree
 with the validated candidate, push authorized `main`, create and verify an
 annotated semantic-version tag on the promoted commit, then push that tag.
 Check GitHub Actions and the actual release assets/Pages outcome; do not claim
-success from a tag push alone or casually replace a failed tag. Use the
-existing versioned asset conventions and accurate release notes. Update README
-latest-version/download links, CHANGELOG and upstream baseline when applicable.
+success from a tag push alone. Published release tags are immutable. Replacing
+an unpublished release tag requires explicit owner authorisation for that
+specific recovery. Use existing asset conventions and accurate release notes.
+Update README links, CHANGELOG and upstream baseline when applicable.
 
 ## Local development environment
 

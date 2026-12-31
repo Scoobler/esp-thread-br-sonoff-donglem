@@ -12,6 +12,20 @@ A protected annotated version tag on a commit reachable from `main` starts the r
 
 v3.0.0 requires its qualified record. Missing records for this version, mismatched bytes, changed firmware source, incomplete prebuilt drafts and failed gates stop the release. The publisher only adds missing assets to a matching tag-build draft. A prebuilt draft must already be complete. Both routes share one tag publisher and a serialized production workflow. The publisher checks GitHub's uploaded asset digests before and after publication. Re-running against identical published assets verifies them without editing them. A different timestamped build cannot replace them.
 
+## Release checks
+
+Before restructuring CI, review prior fixes, engineering decisions and tests for the affected steps. Keep each safeguard ahead of the operations it protects. Test each affected route independently with disposable inputs and record the results and any untested conditions. A pass on one route gives no coverage for steps skipped on that route.
+
+- **Tagged build** — Exercise annotated-tag restoration in the build container, then check redistribution approval before private input access, version and artifact verification, and publication only after a successful build.
+- **Qualified prebuilt** — Confirm the build is skipped. Verify the source, exact record approval and staged asset digests. Missing or mismatched evidence must block publication.
+- **Manual candidate** — Check the allowed ref and version, skip tag restoration, retain the build safeguards and produce only a candidate artifact.
+
+For container changes, check the image, effective user, mount ownership, workspace path, permissions and writable step HOME. Reproduce checkout's temporary HOME separately. Before the first subsequent Git read, trust only the exact workspace in the job's HOME. Verify another foreign repository remains untrusted.
+
+**Before tagging**, determine the route from the qualified record table above on the exact authorised commit. Confirm the intended route and its validation evidence, clean synchronised source, required checks, versioned notes, tag and release availability, environment policies, distribution inputs and approvals. For prebuilt publication, confirm the qualified record, matching assets and draft staging plan. After creating the local annotated tag, run `python3 tools/release/qualified_release.py tag-route "$version"` at that commit and verify the expected route before pushing.
+
+**After failure**, retain the tag object, commit, run and asset evidence. Check publication state before planning recovery. A rerun uses the original revision. Never replace a published release tag. Replacing an unpublished tag requires explicit owner authorisation identifying the tag and intended target, even when the firmware is unchanged. Keep tag protections in force.
+
 ## One-time owner configuration
 
 1. Under **Settings → Actions → General** enable Actions, GitHub-hosted Ubuntu runners, the official actions used in the two workflows, and at least 30 days' artifact retention. Select read-only default workflow permissions. The release job explicitly requests `contents: write`. Only the deploy job requests `pages: write` and `id-token: write`. No PAT, self-hosted runner, runner filesystem mount or SONOFF download URL is used.
@@ -105,7 +119,7 @@ for image in "$public_check"/assets/*.bin; do
 done
 ```
 
-Clear the qualified-publication variable after the release. Retry failed jobs against the same tag and original assets. An incomplete prebuilt draft must be completed with the originally verified missing files. Investigate conflicting digests before taking any other action. The manual latest-release Pages redeployment on `main` is available after a successful publication. Its `pages_release_tag` input uses the release's archived site for v3 and later, and the existing compatibility assembler for v1/v2.
+Clear the qualified-publication variable after the release. For an authorised retry, use the same tag and original assets. An incomplete prebuilt draft must be completed with the originally verified missing files. Investigate conflicting digests before taking any other action. The manual latest-release Pages redeployment on `main` is available after a successful publication. Its `pages_release_tag` input uses the release's archived site for v3 and later, and the existing compatibility assembler for v1/v2.
 
 ## Future releases
 

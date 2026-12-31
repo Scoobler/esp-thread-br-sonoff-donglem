@@ -118,6 +118,8 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: Configure Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Restore and verify annotated release tag
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: python3 tools/release/restore_annotated_tag.py "$GITHUB_REF_NAME" "$GITHUB_REF" "$GITHUB_SHA"
@@ -129,7 +131,6 @@ jobs:
           MG24_FIRMWARE_SHA256: ${{ vars.MG24_FIRMWARE_SHA256 }}
           MG24_FIRMWARE_VERSION: ${{ vars.MG24_FIRMWARE_VERSION }}
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           if test -e "tools/release/qualified/$VERSION.json"; then
             test "$GITHUB_EVENT_NAME" = workflow_dispatch
