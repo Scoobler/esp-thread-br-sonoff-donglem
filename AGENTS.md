@@ -122,7 +122,7 @@ qualification record. Never claim hardware validation without user evidence.
 
 ## Upstream integration (only for upstream-sync work)
 
-Current incorporated Espressif baseline on the v3.0.0 candidate: `14fee1d83e5ad9e8a0473fad3a0faf07b08caba3`.
+Current incorporated Espressif baseline on the v3.1.3 candidate: `5d833edc747c5e28253e0798af1e5f7b1378e387`.
 Update this maintenance reference for a new validated upstream integration;
 record proposed baseline on the candidate branch before promotion.
 

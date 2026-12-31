@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.1.3] - Candidate
+
+- Sync Espressif 14fee1d8 through 5d833edc. New Thread networks use random credentials and identifiers by default. Fix PSKd joins and REST API discovery for OTBR clients.
+
 ## [3.1.2]
 
 ### Added
