@@ -34,13 +34,11 @@ There is no need for a separate computer, container or externally hosted OTBR se
 > [!IMPORTANT]
 > **Hardware:** this firmware is for the SONOFF Dongle-M with an ESP32-D0WDR2-V3 host and EFR32MG24 radio. From v3.1.1, the onboard 2 MB PSRAM must initialise and pass its startup test for the firmware to boot. It is not a firmware image for the Dongle-P, Dongle-E, Dongle-MP10 or other models. It provides Thread border routing, not a Zigbee coordinator or Matter controller.
 
-### What's new in v3.1.1
+### What's new in v3.1.2
 
-OpenThread now has **512 message buffers**, up from 65, to accommodate bursts of traffic. One message can occupy several buffers, so the buffer count does not indicate how many devices can join.
+Open **Settings** and select **Reboot Device** to restart the Dongle-M remotely. After saving changes that require a restart, choose **Apply and Reboot** or **Cancel** to keep the changes saved for the next restart.
 
-The firmware enables PSRAM for explicit allocations. OpenThread's platform allocator and message pool prefer PSRAM to reduce demand on internal RAM. The pool reserves its storage at startup. Its 64 KiB of message data and 2 KiB of buffer pointers can each fall back to internal RAM if needed. Ordinary `malloc` allocations stay in internal RAM.
-
-Use **Radio** to check memory and buffer use without connecting USB. See the [v3.1.1 release notes](docs/releases/v3.1.1.md) for installation guidance and validation results.
+The Web UI reconnects automatically and verifies that the device restarted. If you changed the hostname or network, you may need to open the new address. See the [v3.1.2 release notes](docs/releases/v3.1.2.md).
 
 ### Installation and recovery in v3
 

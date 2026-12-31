@@ -88,6 +88,10 @@ bool dongle_m_rcp_manager_is_active(void);
 bool dongle_m_rcp_manager_mutation_begin(void);
 void dongle_m_rcp_manager_mutation_end(void);
 
+/* Reserve idle management state for radio maintenance or a pending reboot. */
+bool dongle_m_rcp_manager_exclusive_begin(void);
+void dongle_m_rcp_manager_exclusive_end(void);
+
 #ifdef __cplusplus
 }
 #endif

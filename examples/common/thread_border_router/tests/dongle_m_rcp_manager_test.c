@@ -284,6 +284,13 @@ static void test_explicit_request_is_a_fresh_transaction(void)
 
 int main(void)
 {
+    assert(dongle_m_rcp_manager_mutation_begin());
+    assert(!dongle_m_rcp_manager_exclusive_begin());
+    dongle_m_rcp_manager_mutation_end();
+    assert(dongle_m_rcp_manager_exclusive_begin());
+    assert(!dongle_m_rcp_manager_mutation_begin());
+    assert(!dongle_m_rcp_manager_exclusive_begin());
+    dongle_m_rcp_manager_exclusive_end();
     test_retains_working_rcps();
     test_explicit_replaces_same_or_newer();
     test_request_needs_no_install_callback();

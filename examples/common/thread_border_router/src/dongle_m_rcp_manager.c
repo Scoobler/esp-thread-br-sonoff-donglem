@@ -29,14 +29,14 @@ void dongle_m_rcp_manager_mutation_end(void)
     atomic_fetch_sub_explicit(&s_ownership, 1u, memory_order_release);
 }
 
-static bool take_radio_ownership(void)
+bool dongle_m_rcp_manager_exclusive_begin(void)
 {
     unsigned expected = 0;
     return atomic_compare_exchange_strong_explicit(&s_ownership, &expected, ACTIVE_BIT,
                                                    memory_order_acq_rel, memory_order_acquire);
 }
 
-static void release_radio_ownership(void)
+void dongle_m_rcp_manager_exclusive_end(void)
 {
     atomic_store_explicit(&s_ownership, 0, memory_order_release);
 }
@@ -175,7 +175,7 @@ esp_err_t dongle_m_rcp_manager_start(const dongle_m_rcp_manager_ops_t *ops,
     /* An explicit or interrupted transaction owns the radio before probing,
      * so management cannot clear/rewrite its durable attempt history. */
     if (interrupted) {
-        if (!take_radio_ownership()) return ESP_ERR_INVALID_STATE;
+        if (!dongle_m_rcp_manager_exclusive_begin()) return ESP_ERR_INVALID_STATE;
         owns_radio = true;
     }
     probe_error = ops->probe(ops->context, observation);
@@ -201,7 +201,7 @@ esp_err_t dongle_m_rcp_manager_start(const dongle_m_rcp_manager_ops_t *ops,
     }
 
     if (!owns_radio) {
-        if (!take_radio_ownership()) return ESP_ERR_INVALID_STATE;
+        if (!dongle_m_rcp_manager_exclusive_begin()) return ESP_ERR_INVALID_STATE;
         owns_radio = true;
     }
     error = validate(ops, sha256);
@@ -254,6 +254,6 @@ esp_err_t dongle_m_rcp_manager_start(const dongle_m_rcp_manager_ops_t *ops,
     error = persist(ops, &transaction, DONGLE_M_RCP_TRANSACTION_COMPLETE, ESP_OK);
 
 done:
-    if (owns_radio) release_radio_ownership();
+    if (owns_radio) dongle_m_rcp_manager_exclusive_end();
     return error;
 }
