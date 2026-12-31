@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Dongle-M Settings now offers confirmed remote reboot, including after saving changes that require a restart. The Web UI checks for a new boot before reporting success.
+
 ## [3.1.1]
 
 ### Added

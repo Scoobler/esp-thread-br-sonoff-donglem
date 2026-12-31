@@ -84,9 +84,11 @@
 
     <div class="flex-between section">
         <button type="button" class="btn btn-secondary" onclick="resetAll()">Reset all to defaults</button>
+        <button type="button" class="btn btn-secondary" id="rebootBtn" hidden onclick="confirmReboot(false)">Reboot Device</button>
         <button type="button" class="btn btn-primary" id="saveBtn" onclick="saveChanges()">Save changes</button>
     </div>
 
+    <p id="rebootStatus" role="status"></p>
     <h2 class="section-title">Backup &amp; Restore</h2>
     <div class="grid grid-2 section">
         <div class="card">
@@ -140,7 +142,60 @@
 <script src="/br/web-extension.js" defer></script>
 <script type="module" src="/br/backup-crypto.js"></script>
 <script>
-var settings = [];
+var settings = [], bootId = null, rebooting = false;
+
+async function rebootRequest(url, options) {
+    var controller = new AbortController();
+    var timer = setTimeout(function() { controller.abort(); }, 5000);
+    try {
+        var response = await fetch(url, Object.assign({cache: 'no-store', signal: controller.signal}, options));
+        return response.ok ? await response.json() : {error: response.status};
+    } finally { clearTimeout(timer); }
+}
+
+async function confirmReboot(saved) {
+    if (!bootId || rebooting) return;
+    var label = saved ? 'Apply and Reboot' : 'Reboot Device';
+    var prompt = askModal(label, '<p>' + (saved ? 'Changes saved. Cancel to reboot later. ' : '') +
+        'Reboot now? Connectivity will pause and unsaved edits will be lost. The device address may change.</p>', false);
+    document.getElementById('modalConfirm').textContent = label;
+    if (!await prompt) return;
+
+    var status = document.getElementById('rebootStatus');
+    rebooting = true;
+    document.getElementById('rebootBtn').disabled = true;
+    status.textContent = 'Requesting reboot…';
+    try {
+        var reply = await rebootRequest('/br/reboot', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({confirm: true, boot_id: bootId})
+        });
+        if (reply.error !== 0) {
+            status.textContent = reply.error === 409 ? 'Device busy. Try again later.' : 'Reboot refused. Reload Settings and try again.';
+            return;
+        }
+        status.textContent = 'Waiting for the device to restart and reconnect…';
+        var deadline = Date.now() + 90000;
+        while (Date.now() < deadline) {
+            await new Promise(function(resolve) { setTimeout(resolve, 2000); });
+            try {
+                var data = await rebootRequest('/br/settings');
+                if (data.error === 0 && data.result && /^[a-f0-9]{16}$/.test(data.result.boot_id) && data.result.boot_id !== bootId) {
+                    bootId = data.result.boot_id;
+                    render(data.result.settings);
+                    status.textContent = 'Reboot verified. Device reconnected.';
+                    return;
+                }
+            } catch (_) { /* Expected while offline. */ }
+        }
+        status.textContent = 'Restart could not be verified. Check the device address and reconnect.';
+    } catch (_) {
+        status.textContent = 'Reboot request unconfirmed. Check the device and reconnect.';
+    } finally {
+        rebooting = false;
+        document.getElementById('rebootBtn').disabled = false;
+    }
+}
 
 function valueText(s, v) {
     if (v === null || v === undefined) return '-';
@@ -208,6 +263,8 @@ function markChanged(i) {
 function load() {
     apiGet('/br/settings').then(function(data) {
         if (data.error !== 0 || !data.result) { showToast(data.message || 'Failed to load settings', 'error'); return; }
+        bootId = data.result.boot_id;
+        document.getElementById('rebootBtn').hidden = !bootId;
         render(data.result.settings);
     }).catch(function() { showToast('Connection error', 'error'); });
 }
@@ -234,6 +291,7 @@ function handleResult(data, okMsg) {
     else if (restart.length) showToast(okMsg + ' — takes effect after restart: ' + restart.join(', '), 'info');
     else showToast(okMsg, 'success');
     render(data.result.settings);
+    if (!failed.length && restart.length) confirmReboot(true);
 }
 
 function saveChanges() {
@@ -575,6 +633,7 @@ function saveWifi() {
     var save = function() { var body = {ssid: ssid}; if (clear) body.clear_password = true; else if (password) body.password = password;
         apiPost('/br/wifi', body).then(function(data) { if (data.error !== 0) { showToast(data.message || 'Wi-Fi save failed', 'error'); return; }
             document.getElementById('wifiPassword').value = ''; document.getElementById('wifiClearPassword').checked = false; document.getElementById('wifiStatus').textContent = 'Saved; reboot required.'; showToast('Wi-Fi configuration saved; reboot required', 'success');
+            confirmReboot(true);
         }).catch(function() { showToast('Connection error', 'error'); }); };
     if (clear) askModal('Clear Wi-Fi password', '<p>Remove the saved password and use an open Wi-Fi network?</p>', false).then(function(ok) { if (ok) save(); }); else save();
 }

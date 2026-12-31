@@ -39,6 +39,7 @@
 #include "esp_openthread_types.h"
 #include "esp_ot_wifi_cmd.h"
 #include "esp_system.h"
+#include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/inet.h"
@@ -72,6 +73,9 @@
 #define JSON_CONTENT_TYPE "application/json"
 
 #if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+static char s_boot_id[17];
+extern bool dongle_m_rcp_manager_exclusive_begin(void);
+extern void dongle_m_rcp_manager_exclusive_end(void);
 extern bool dongle_m_rcp_manager_mutation_begin(void) __attribute__((weak));
 extern void dongle_m_rcp_manager_mutation_end(void) __attribute__((weak));
 #endif
@@ -1822,6 +1826,9 @@ static esp_err_t settings_get_handler(httpd_req_t *req)
     if (ins) esp_openthread_lock_acquire(portMAX_DELAY);
     cJSON_AddItemToObject(result, "settings", settings_to_json(ins));
     if (ins) esp_openthread_lock_release();
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    cJSON_AddStringToObject(result, "boot_id", s_boot_id);
+#endif
     return send_json(req, "200 OK", envelope(OT_ERROR_NONE, result, "Settings: Success"));
 }
 
@@ -2764,11 +2771,49 @@ static esp_err_t mutation_rejected(httpd_req_t *req, const char *status, const c
     return httpd_resp_send(req, message, HTTPD_RESP_USE_STRLEN);
 }
 
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+static void restart_device(void *arg)
+{
+    (void)arg;
+    esp_restart();
+}
+
+static esp_err_t reboot_handler(httpd_req_t *req)
+{
+    cJSON *body = read_json_body(req);
+    const char *id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(body, "boot_id"));
+    bool confirmed = id && strcmp(id, s_boot_id) == 0 && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(body, "confirm"));
+    cJSON_Delete(body);
+    if (!confirmed) return mutation_rejected(req, "400 Bad Request", "Confirm reboot for the current boot");
+    if (!dongle_m_rcp_manager_exclusive_begin()) return mutation_rejected(req, "409 Conflict", "Device busy");
+
+    const esp_timer_create_args_t args = {.callback = restart_device, .name = "br_reboot"};
+    esp_timer_handle_t timer;
+    if (esp_timer_create(&args, &timer) != ESP_OK) {
+        dongle_m_rcp_manager_exclusive_end();
+        return mutation_rejected(req, "500 Internal Server Error", "Cannot prepare reboot");
+    }
+    httpd_resp_set_status(req, "202 Accepted");
+    httpd_resp_set_type(req, JSON_CONTENT_TYPE);
+    esp_err_t err = httpd_resp_sendstr(req, "{\"error\":0}");
+    // Keep exclusive ownership until reset. Never arm the timer after a failed send.
+    if (err == ESP_OK) err = esp_timer_start_once(timer, 500000);
+    if (err != ESP_OK) {
+        esp_timer_delete(timer);
+        dongle_m_rcp_manager_exclusive_end();
+    }
+    return err;
+}
+#endif
+
 static esp_err_t state_change_handler(httpd_req_t *req)
 {
     bool json = strcmp(req->uri, "/br/status/counters/reset") != 0;
     if (!request_origin_is_local(req)) return mutation_rejected(req, "403 Forbidden", "Cross-origin mutation refused");
     if (json && !request_has_json_content_type(req)) return mutation_rejected(req, "400 Bad Request", "Content-Type must be application/json");
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    if (strcmp(req->uri, "/br/reboot") == 0) return reboot_handler(req);
+#endif
     if (!management_mutation_begin()) return mutation_rejected(req, "409 Conflict", "RCP update is active");
     esp_err_t result;
     if (strcmp(req->uri, "/br/settings") == 0) result = settings_post_handler_impl(req);
@@ -2783,6 +2828,9 @@ static esp_err_t state_change_handler(httpd_req_t *req)
 }
 
 static const httpd_uri_t s_uri_handlers[] = {
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    {.uri = "/br/reboot", .method = HTTP_POST, .handler = state_change_handler},
+#endif
     {.uri = "/br/settings", .method = HTTP_GET, .handler = settings_get_handler},
     {.uri = "/br/settings", .method = HTTP_POST, .handler = state_change_handler},
     {.uri = "/br/settings/reset", .method = HTTP_POST, .handler = state_change_handler},
@@ -2835,6 +2883,9 @@ static void role_changed_handler(void *arg, esp_event_base_t base, int32_t id, v
 
 esp_err_t esp_br_settings_init(void)
 {
+#if CONFIG_ESP_BR_BOARD_SONOFF_DONGLE_M
+    snprintf(s_boot_id, sizeof(s_boot_id), "%08" PRIx32 "%08" PRIx32, esp_random(), esp_random());
+#endif
     esp_err_t load_error = load_settings();
     if (load_error != ESP_OK) {
         ESP_LOGE(TAG, "Persisted settings could not be loaded: %s", esp_err_to_name(load_error));
