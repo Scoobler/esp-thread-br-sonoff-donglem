@@ -133,7 +133,7 @@ class PromotionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             publisher.validate_remote(remote, VERSION, "notes", expected, True)
 
-    def exercise_publisher(self, route):
+    def exercise_publisher(self, route, lost_response=False):
         record = self.pack()
         records = self.root / "records"
         records.mkdir()
@@ -163,6 +163,8 @@ class PromotionTest(unittest.TestCase):
                 self.assertIn("--verify-tag", args)
                 created = True
                 writes.append("draft")
+                if lost_response:
+                    raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 500")
             elif args[:2] == ("release", "upload"):
                 for name in map(Path, args[3:]):
                     remote["assets"].append(remote_asset(name.name, release.digest(name)))
@@ -196,6 +198,9 @@ class PromotionTest(unittest.TestCase):
 
     def test_tag_build_publishes_once_and_retries_safely(self):
         self.exercise_publisher("build")
+
+    def test_draft_committed_before_http_500_is_published_once(self):
+        self.exercise_publisher("build", lost_response=True)
 
     def test_prebuilt_promotes_only_existing_matching_assets(self):
         self.exercise_publisher("prebuilt")
@@ -398,3 +403,56 @@ class ControlsTest(unittest.TestCase):
                 os.environ[provision.KEYS[-1]] = ""
                 with self.assertRaises(ValueError):
                     provision.restore(path.parent / "wrong.gbl")
+
+
+@patch.object(publisher.time, "sleep")
+class DraftReconciliationTest(unittest.TestCase):
+    empty = "[[]]"
+    visible = json.dumps([[], [{"tag_name": VERSION, "id": 7}]])
+    failure = subprocess.CalledProcessError(1, "gh", stderr="HTTP 500 (https://api.github.com)")
+
+    def test_slow_discovery_after_success_or_lost_response(self, sleep):
+        for result in ("", self.failure, subprocess.TimeoutExpired("gh", 180)):
+            sleep.reset_mock()
+            with patch.object(publisher, "gh", side_effect=[
+                    result, self.empty, self.empty, self.visible]) as gh:
+                self.assertEqual(publisher.create_draft(VERSION, "notes"), 7)
+                self.assertEqual([call.args for call in sleep.call_args_list], [(1,), (2,)])
+                self.assertEqual(sum(c.args[:2] == ("release", "create") for c in gh.call_args_list), 1)
+
+    def test_retry_only_after_confirmed_absence(self, sleep):
+        with patch.object(publisher, "gh", side_effect=[
+                self.failure, *([self.empty] * 5), "", self.visible]) as gh:
+            self.assertEqual(publisher.create_draft(VERSION, "notes"), 7)
+            self.assertEqual(gh.call_args_list[0], gh.call_args_list[6])
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4, 8])
+
+    def test_bounded_exhaustion(self, sleep):
+        for result, attempts in (("", 1), (self.failure, 3)):
+            with patch.object(publisher, "gh", side_effect=([result] + [self.empty]*5)*attempts) as gh:
+                with self.assertRaisesRegex(ValueError, "missing"):
+                    publisher.create_draft(VERSION, "notes")
+                self.assertEqual(gh.call_count, attempts * 6)
+
+    def test_failed_listing_never_authorizes_creation(self, sleep):
+        with patch.object(publisher, "gh", side_effect=self.failure) as gh:
+            with self.assertRaises(subprocess.CalledProcessError):
+                publisher.create_draft(VERSION, "notes")
+            self.assertEqual(gh.call_count, 6)
+            self.assertTrue(all(c.args[:2] == ("api", "--paginate") for c in gh.call_args_list[1:]))
+        with patch.object(publisher, "gh", side_effect=[self.failure, self.visible]):
+            self.assertEqual(publisher.release_id(VERSION), 7)
+
+    def test_conflicts_and_permanent_errors_stop(self, sleep):
+        duplicate = json.dumps(json.loads(self.visible)*2)
+        for listing in (duplicate, "[]", "malformed"):
+            with patch.object(publisher, "gh", side_effect=[self.failure, listing]):
+                with self.assertRaises(ValueError):
+                    publisher.create_draft(VERSION, "notes")
+        for code in (403, 422):
+            with patch.object(publisher, "gh", side_effect=subprocess.CalledProcessError(
+                    1, "gh", stderr=f"HTTP {code}")) as gh:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    publisher.create_draft(VERSION, "notes")
+                gh.assert_called_once()
+        sleep.assert_not_called()

@@ -3,8 +3,10 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from qualified_release import (RECORDS, ROOT, digest,
@@ -12,14 +14,61 @@ from qualified_release import (RECORDS, ROOT, digest,
 
 
 def gh(*args):
-    return subprocess.check_output(["gh", *args], text=True).strip()
+    return subprocess.check_output(["gh", *args], text=True, stderr=subprocess.PIPE, timeout=180).strip()
+
+
+BACKOFF = (1, 2, 4, 8)
+GH_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired)
+
+
+def transient(error):
+    return isinstance(error, subprocess.TimeoutExpired) or re.search(
+        r"HTTP (?:429|5[0-9]{2})\b", error.stderr or "")
+
+
+def read_api(*args):
+    for delay in (*BACKOFF, None):
+        try:
+            return json.loads(gh("api", *args))
+        except GH_ERRORS as error:
+            if delay is None or not transient(error):
+                raise
+            print(f"Transient GitHub read failure, retrying in {delay}s")
+            time.sleep(delay)
+
+
+def create_draft(version, notes_path):
+    # An HTTP error can arrive after GitHub has committed the POST.
+    for attempt in range(3):
+        try:
+            gh("release", "create", version, "--draft", "--verify-tag", "--title", version,
+               "--notes-file", str(notes_path))
+        except GH_ERRORS as error:
+            if not transient(error):
+                raise
+            retry = attempt < 2
+        else:
+            retry = False
+
+        for delay in (0, *BACKOFF):
+            if delay:
+                time.sleep(delay)
+            rid = release_id(version)
+            if rid is not None:
+                return rid
+        if not retry:
+            raise ValueError("release draft missing after reconciliation")
+        print("Transient create failure and no visible draft, retrying creation")
 
 
 def release_id(version):
     # Include private drafts; failure to list must never look like an empty result.
-    pages = json.loads(gh("api", "--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100"))
+    pages = read_api("--paginate", "--slurp", "repos/{owner}/{repo}/releases?per_page=100")
+    require(isinstance(pages, list) and pages and all(isinstance(page, list) for page in pages),
+            "invalid release listing")
     matches = [r["id"] for page in pages for r in page if r["tag_name"] == version]
     require(len(matches) <= 1, "ambiguous GitHub release or draft")
+    require(all(type(rid) is int and rid > 0 for rid in matches), "invalid release ID")
     return matches[0] if matches else None
 
 
@@ -51,7 +100,7 @@ def publish(version, route, temp):
         require(rid is not None, "stage the qualified assets in the release draft first")
         record = json.loads((RECORDS / (version + ".json")).read_text())
         # Check names and remote hashes before downloading anything from the draft.
-        validate_remote(json.loads(gh("api", f"repos/{{owner}}/{{repo}}/releases/{rid}")),
+        validate_remote(read_api(f"repos/{{owner}}/{{repo}}/releases/{rid}"),
                         version, notes, record["assets"])
         assets = temp / "assets"
         gh("release", "download", version, "--dir", str(assets))
@@ -65,21 +114,21 @@ def publish(version, route, temp):
     if route == "build":
         expected["candidate.json"] = digest(evidence)
         if rid is None:
-            gh("release", "create", version, "--draft", "--verify-tag", "--title", version,
-               "--notes-file", str(notes_path))
-            rid = release_id(version)
+            rid = create_draft(version, notes_path)
     require(rid is not None, "release draft missing")
     endpoint = f"repos/{{owner}}/{{repo}}/releases/{rid}"
-    remote = json.loads(gh("api", endpoint))
+    remote = read_api(endpoint)
     missing = validate_remote(remote, version, notes, expected, allow_missing=(route == "build"))
     if missing:
+        require(release_id(version) == rid, "release changed before upload")
         paths = [evidence if name == "candidate.json" else assets / name for name in missing]
         gh("release", "upload", version, *map(str, paths))
-    remote = json.loads(gh("api", endpoint))
+    remote = read_api(endpoint)
     validate_remote(remote, version, notes, expected)
     if remote["draft"]:
+        require(release_id(version) == rid, "release changed before publication")
         gh("api", "--method", "PATCH", endpoint, "-F", "draft=false")
-    published = json.loads(gh("api", endpoint))
+    published = read_api(endpoint)
     require(published["draft"] is False, "release still in draft")
     validate_remote(published, version, notes, expected)
 
