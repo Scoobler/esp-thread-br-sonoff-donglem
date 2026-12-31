@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.5)
 # replace this development designation as part of the normal release flow.
 find_package(Git QUIET)
 if(NOT DEFINED PROJECT_VER)
-set(PROJECT_VER "v3.1.2-dev")
+set(PROJECT_VER "v3.1.3-dev")
 if(GIT_FOUND)
     execute_process(
         COMMAND ${GIT_EXECUTABLE} rev-parse --short=12 HEAD
@@ -16,7 +16,7 @@ if(GIT_FOUND)
         OUTPUT_STRIP_TRAILING_WHITESPACE
         RESULT_VARIABLE DONGLE_M_SOURCE_REVISION_RESULT)
     if(DONGLE_M_SOURCE_REVISION_RESULT EQUAL 0 AND DONGLE_M_SOURCE_REVISION)
-        set(PROJECT_VER "v3.1.2-dev-g${DONGLE_M_SOURCE_REVISION}")
+        set(PROJECT_VER "v3.1.3-dev-g${DONGLE_M_SOURCE_REVISION}")
     endif()
 endif()
 endif()

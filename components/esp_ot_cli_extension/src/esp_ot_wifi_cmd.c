@@ -20,6 +20,7 @@
 #include "esp_netif_ip_addr.h"
 #include "esp_netif_net_stack.h"
 #include "esp_netif_types.h"
+#include "esp_openthread.h"
 #include "esp_openthread_lock.h"
 #include "esp_ot_cli_extension.h"
 #include "esp_wifi.h"
@@ -87,6 +88,14 @@ static nvs_handle_t s_wifi_config_nvs_handle = 0;
 #define SSIDMAXLEN 32
 #define PASSWORDMAXLEN 64
 ESP_EVENT_DEFINE_BASE(WIFI_ADDRESS_EVENT);
+
+#if CONFIG_OPENTHREAD_RADIO_TREL && !CONFIG_OPENTHREAD_BORDER_ROUTER
+__attribute__((weak, noinline)) esp_err_t esp_openthread_set_trel_netif(esp_netif_t *netif)
+{
+    (void)netif;
+    return ESP_OK;
+}
+#endif
 
 static void handle_wifi_addr_init(void)
 {
@@ -311,6 +320,10 @@ otError esp_ot_process_wifi_cmd(void *aContext, uint8_t aArgsLength, char *aArgs
                     ESP_LOGE(OT_EXT_CLI_TAG, "Fail to initialize border router");
                 }
                 s_border_router_initialized = true;
+            }
+#elif CONFIG_OPENTHREAD_RADIO_TREL
+            if (esp_openthread_set_trel_netif(get_example_netif()) != ESP_OK) {
+                ESP_LOGE(OT_EXT_CLI_TAG, "Failed to set Wi-Fi STA as TREL netif");
             }
 #endif
             otCliOutputFormat("wifi sta is connected successfully\n");

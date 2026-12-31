@@ -12,6 +12,8 @@ A protected annotated version tag on a commit reachable from `main` starts the r
 
 v3.0.0 requires its qualified record. Missing records for this version, mismatched bytes, changed firmware source, incomplete prebuilt drafts and failed gates stop the release. The publisher only adds missing assets to a matching tag-build draft. A prebuilt draft must already be complete. Both routes share one tag publisher and a serialized production workflow. The publisher checks GitHub's uploaded asset digests before and after publication. Re-running against identical published assets verifies them without editing them. A different timestamped build cannot replace them.
 
+The publisher retries transient API reads (HTTP 429, 5xx or timeout) up to four times with 1, 2, 4 and 8 second delays. After a successful or uncertain draft creation it checks all release pages immediately and on that same schedule. Only a transient creation failure followed by five successful empty searches permits another creation attempt (three attempts total). A successful creation is never replayed. Ambiguity, failed discovery or a changed release ID stops publication. Upload and publish writes are never blindly retried. Keep the workflow the sole writer and inspect the draft before rerunning with the original assets.
+
 ## Release checks
 
 Before restructuring CI, review prior fixes, engineering decisions and tests for the affected steps. Keep each safeguard ahead of the operations it protects. Test each affected route independently with disposable inputs and record the results and any untested conditions. A pass on one route gives no coverage for steps skipped on that route.

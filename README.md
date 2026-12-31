@@ -34,11 +34,9 @@ There is no need for a separate computer, container or externally hosted OTBR se
 > [!IMPORTANT]
 > **Hardware:** this firmware is for the SONOFF Dongle-M with an ESP32-D0WDR2-V3 host and EFR32MG24 radio. From v3.1.1, the onboard 2 MB PSRAM must initialise and pass its startup test for the firmware to boot. It is not a firmware image for the Dongle-P, Dongle-E, Dongle-MP10 or other models. It provides Thread border routing, not a Zigbee coordinator or Matter controller.
 
-### What's new in v3.1.2
+### What’s new in v3.1.3
 
-Open **Settings** and select **Reboot Device** to restart the Dongle-M remotely. After saving changes that require a restart, choose **Apply and Reboot** or **Cancel** to keep the changes saved for the next restart.
-
-The Web UI reconnects automatically and verifies that the device restarted. If you changed the hostname or network, you may need to open the new address. See the [v3.1.2 release notes](docs/releases/v3.1.2.md).
+The Web UI generates a random network key and PAN identifiers when you form a new Thread network. Existing networks keep their credentials on upgrade. This release also fixes PSKd joins and improves REST discovery for OTBR clients. See the [v3.1.3 release notes](docs/releases/v3.1.3.md).
 
 ### Installation and recovery in v3
 

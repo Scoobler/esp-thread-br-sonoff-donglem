@@ -53,27 +53,6 @@
 #include "openthread/server.h"
 #include "openthread/thread_ftd.h"
 
-/* TODO(IDF-5.2-compat): Remove this fallback once IDF release/v5.2 is no longer maintained. */
-#ifndef ESP_RETURN_VOID_ON_FALSE
-#if defined(CONFIG_COMPILER_OPTIMIZATION_CHECKS_SILENT)
-#define ESP_RETURN_VOID_ON_FALSE(a, log_tag, format, ...) \
-    do {                                                  \
-        (void)log_tag;                                    \
-        if (unlikely(!(a))) {                             \
-            return;                                       \
-        }                                                 \
-    } while (0)
-#else
-#define ESP_RETURN_VOID_ON_FALSE(a, log_tag, format, ...)                                \
-    do {                                                                                 \
-        if (unlikely(!(a))) {                                                            \
-            ESP_LOGE(log_tag, "%s(%d): " format, __FUNCTION__, __LINE__, ##__VA_ARGS__); \
-            return;                                                                      \
-        }                                                                                \
-    } while (0)
-#endif
-#endif
-
 #define API_TAG "web_api"
 
 /* Forward declarations for semaphores initialized in esp_br_web_api_init() */
@@ -744,8 +723,8 @@ otError handle_openthread_join_network_request(const cJSON *request, cJSON *log)
         ERROR_EXIT(otIp6SetEnabled(ins, true), exit, API_TAG, "Failed to set ifconfig up");
 
         s_join_state = OT_ERROR_GENERIC;
-        ERROR_EXIT(otJoinerStart(ins, param.pskd, NULL, "openthread-esp32s3", CONFIG_IDF_TARGET, "a17d2505a0-091f68ed7",
-                                 NULL, &join_network_handler, NULL),
+        ERROR_EXIT(otJoinerStart(ins, param.pskd, NULL, otThreadGetVendorName(ins), otThreadGetVendorModel(ins),
+                                 otThreadGetVendorSwVersion(ins), NULL, &join_network_handler, NULL),
                    exit, API_TAG, "Failed to start joiner");
 
         /* Release lock while waiting for joiner callback to avoid blocking other requests */

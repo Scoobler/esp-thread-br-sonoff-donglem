@@ -65,7 +65,7 @@ not a prerequisite for implementing, testing or committing development code.
   availability, defaults, persisted settings and supported direct upgrades,
   except for explicitly approved changes. Validate affected behavior, not just
   source presence. Historical tests remain evidence for their exact candidates.
-- Latest public upgrade baseline at this revision: v2.4.1. Do not require
+- Previous public upgrade baseline: v3.1.2. Retain direct upgrades from v2.4.1. Do not require
   unpublished development partition layouts, staged payloads or transaction
   state for supported public upgrades. Unpublished-candidate compatibility is
   optional unless explicitly requested. Preserve the stable partition layout.
@@ -122,7 +122,7 @@ qualification record. Never claim hardware validation without user evidence.
 
 ## Upstream integration (only for upstream-sync work)
 
-Current incorporated Espressif baseline on the v3.0.0 candidate: `14fee1d83e5ad9e8a0473fad3a0faf07b08caba3`.
+Current incorporated Espressif baseline in v3.1.3: `5d833edc747c5e28253e0798af1e5f7b1378e387`.
 Update this maintenance reference for a new validated upstream integration;
 record proposed baseline on the candidate branch before promotion.
 
