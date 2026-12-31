@@ -220,6 +220,17 @@ class ControlsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             publisher.publish("v3.0.0", "build", None)
 
+    def test_recovery_release_uses_new_version_for_build_and_downloads(self):
+        version = "v3.1.1"
+        self.assertEqual(release.tag_route(version), "build")
+        notes = (release.ROOT / "docs/releases" / f"{version}.md").read_text()
+        self.assertTrue(notes.startswith(f"# {version} "))
+        self.assertIn(f"/blob/{version}/README.md", notes)
+        for name in (*release.release_names(version)[:2], release.archive_name(version)):
+            self.assertIn(f"`{name}`", notes)
+        self.assertNotIn("-v3.1.0.", notes)
+        self.assertIn("`candidate.json`", notes)
+
     def test_qualified_publication_requires_approval_for_exact_record(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
