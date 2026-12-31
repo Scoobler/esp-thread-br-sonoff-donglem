@@ -7,7 +7,7 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [3.1.0]
+## [3.1.1]
 
 ### Added
 
@@ -17,6 +17,14 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 - Dongle-M now requires working 2 MB PSRAM at startup. OpenThread prefers PSRAM for platform allocations and the message pool. Ordinary heap allocations remain internal.
 - Increased the OpenThread message pool from 65 to 512 buffers to handle bursts of traffic.
+
+### Fixed
+
+- The ESP-IDF container now configures Git trust for the checked-out workspace before verifying the annotated release tag. The hardware-qualified firmware implementation is unchanged.
+
+## [3.1.0] — Unpublished
+
+The production CI job failed before compilation because Git rejected the container workspace ownership. No firmware was published. Use v3.1.1 for the changes above.
 
 ## [3.0.0]
 

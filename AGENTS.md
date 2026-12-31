@@ -171,9 +171,10 @@ For promotion use the normal merge path, compare the firmware-relevant tree
 with the validated candidate, push authorized `main`, create and verify an
 annotated semantic-version tag on the promoted commit, then push that tag.
 Check GitHub Actions and the actual release assets/Pages outcome; do not claim
-success from a tag push alone. Published release tags are immutable. Replacing
-an unpublished release tag requires explicit owner authorisation for that
-specific recovery. Use existing asset conventions and accurate release notes.
+success from a tag push alone. Never move, delete or replace a protected
+release tag, even if unpublished. Published tags are always immutable.
+For a corrected release, use a new version with explicit owner authorisation.
+Use existing asset conventions and accurate release notes.
 Update README links, CHANGELOG and upstream baseline when applicable.
 
 ## Local development environment

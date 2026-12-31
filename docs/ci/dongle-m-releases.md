@@ -24,7 +24,7 @@ For container changes, check the image, effective user, mount ownership, workspa
 
 **Before tagging**, determine the route from the qualified record table above on the exact authorised commit. Confirm the intended route and its validation evidence, clean synchronised source, required checks, versioned notes, tag and release availability, environment policies, distribution inputs and approvals. For prebuilt publication, confirm the qualified record, matching assets and draft staging plan. After creating the local annotated tag, run `python3 tools/release/qualified_release.py tag-route "$version"` at that commit and verify the expected route before pushing.
 
-**After failure**, retain the tag object, commit, run and asset evidence. Check publication state before planning recovery. A rerun uses the original revision. Never replace a published release tag. Replacing an unpublished tag requires explicit owner authorisation identifying the tag and intended target, even when the firmware is unchanged. Keep tag protections in force.
+**After failure**, retain the tag object, commit, run and asset evidence. Check publication state before planning recovery. A rerun uses the original revision. Never move, delete or replace a protected release tag, including an unpublished tag. Published release tags are immutable. Keep protections enabled. If the correction requires a different commit, obtain owner authorisation for a new version. Check local and remote refs, releases and drafts for collisions. Document the failed version, update the new version's notes and asset names, and repeat the route checks before tagging.
 
 ## One-time owner configuration
 

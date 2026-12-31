@@ -32,15 +32,15 @@ There is no need for a separate computer, container or externally hosted OTBR se
 | Multiple Border Routers | Encrypted, selective backups | Home Assistant integration |
 
 > [!IMPORTANT]
-> **Hardware:** this firmware is for the SONOFF Dongle-M with an ESP32-D0WDR2-V3 host and EFR32MG24 radio. From v3.1.0, the onboard 2 MB PSRAM must initialise and pass its startup test for the firmware to boot. It is not a firmware image for the Dongle-P, Dongle-E, Dongle-MP10 or other models. It provides Thread border routing, not a Zigbee coordinator or Matter controller.
+> **Hardware:** this firmware is for the SONOFF Dongle-M with an ESP32-D0WDR2-V3 host and EFR32MG24 radio. From v3.1.1, the onboard 2 MB PSRAM must initialise and pass its startup test for the firmware to boot. It is not a firmware image for the Dongle-P, Dongle-E, Dongle-MP10 or other models. It provides Thread border routing, not a Zigbee coordinator or Matter controller.
 
-### What's new in v3.1.0
+### What's new in v3.1.1
 
 OpenThread now has **512 message buffers**, up from 65, to accommodate bursts of traffic. One message can occupy several buffers, so the buffer count does not indicate how many devices can join.
 
 The firmware enables PSRAM for explicit allocations. OpenThread's platform allocator and message pool prefer PSRAM to reduce demand on internal RAM. The pool reserves its storage at startup. Its 64 KiB of message data and 2 KiB of buffer pointers can each fall back to internal RAM if needed. Ordinary `malloc` allocations stay in internal RAM.
 
-Use **Radio** to check memory and buffer use without connecting USB. See the [v3.1.0 release notes](docs/releases/v3.1.0.md) for installation guidance and validation results.
+Use **Radio** to check memory and buffer use without connecting USB. See the [v3.1.1 release notes](docs/releases/v3.1.1.md) for installation guidance and validation results.
 
 ### Installation and recovery in v3
 
@@ -526,7 +526,7 @@ GitHub Actions validates the browser, settings, host harnesses and release tooli
 
 Version tags support automated builds and publication, or promotion of an explicitly qualified, previously built artifact set. The public release and Web Flasher must reference the same firmware hashes. Build timestamps can change binary hashes; a successful rebuild does not automatically establish byte-for-byte equivalence with a physically tested candidate.
 
-Extended v3.1.0 candidate testing on a Dongle-M and a large Matter network showed stable internal RAM and PSRAM. Peak use reached 88 buffers and all 512 became available again.
+Extended testing of the firmware implementation included in v3.1.1 on a Dongle-M and a large Matter network showed stable internal RAM and PSRAM. Peak use reached 88 buffers and all 512 became available again.
 
 The v3.0.0 release candidate completed 60/60 final operator-reported hardware acceptance checks after the earlier development qualification campaign. Testing included Fresh and Upgrade installations, encrypted backup/restore, Thread attachment, Ethernet/Wi-Fi operation, topology/diagnostics and compatible-radio retention. Earlier campaigns also exercised explicit radio replacement and automatic recovery. Automated regression results and any known limitations belong in the corresponding release notes.
 
