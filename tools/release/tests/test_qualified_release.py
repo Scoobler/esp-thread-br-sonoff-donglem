@@ -306,6 +306,64 @@ class ControlsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not an annotated tag"):
                 restore_tag.restore("v9.1.0", "refs/tags/v9.1.0", commit, runner)
 
+    def test_container_trusts_only_workspace_immediately_after_checkout(self):
+        workflow = (release.ROOT / ".github/workflows/build_dongle_m.yml").read_text()
+        build = workflow.split("\n  build:\n", 1)[1].split("\n  release:\n", 1)[0]
+        steps = build.split("\n      - ")[1:]
+        self.assertTrue(steps[0].startswith("uses: actions/checkout@"))
+        # Checkout's temporary HOME is gone before the first container Git call.
+        command = 'git config --global --add safe.directory "$GITHUB_WORKSPACE"'
+        self.assertEqual(build.count("safe.directory"), 1)
+        self.assertTrue(steps[1].startswith("name: "))
+        self.assertEqual(steps[1].splitlines()[1:], [f"        run: {command}"])
+        self.assertIn("tools/release/restore_annotated_tag.py", steps[2])
+
+    def test_checkout_home_does_not_grant_trust_to_container_steps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            workspace, other = root / "runner workspace", root / "unrelated"
+            checkout, job = root / "checkout", root / "job"
+            checkout.mkdir()
+            job.mkdir()
+
+            def git(home, *args, check=True):
+                env = dict(PATH=os.environ["PATH"], HOME=str(home), LC_ALL="C",
+                           GIT_CONFIG_NOSYSTEM="1", GIT_TEST_ASSUME_DIFFERENT_OWNER="1")
+                return subprocess.run(["git", *args], env=env, text=True,
+                                      capture_output=True, check=check)
+
+            for repo in (workspace, other):
+                git(checkout, "init", "-q", str(repo))
+            trust = ("config", "--global", "--add", "safe.directory", str(workspace))
+            git(checkout, *trust)
+            probe = ("rev-parse", "--show-toplevel")
+            git(checkout, "-C", str(workspace), *probe)
+            rejected = git(job, "-C", str(workspace), *probe, check=False)
+            self.assertIn("dubious ownership", rejected.stderr)
+            git(job, *trust)
+            git(job, "-C", str(workspace), *probe)
+            rejected = git(job, "-C", str(other), *probe, check=False)
+            self.assertIn("dubious ownership", rejected.stderr)
+
+    def test_build_and_publication_route_guards(self):
+        workflow = (release.ROOT / ".github/workflows/build_dongle_m.yml").read_text()
+        build, rest = workflow.split("\n  build:\n", 1)[1].split("\n  release:\n", 1)
+        publish = rest.split("\n  pages_prepare:\n", 1)[0]
+        # Both candidate and tagged builds must gate private input before use.
+        ordered = ["restore_annotated_tag.py", "distribution-gate", "provision_mg24.py restore",
+                   "build_dongle_m.py", "validate_no_fault_injection.py", "actions/upload-artifact@"]
+        positions = [build.index(marker) for marker in ordered]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.operation == 'candidate'", build)
+        self.assertIn("inputs.pages_release_tag == ''", build)
+        self.assertIn("github.event_name == 'push' && github.ref_type == 'tag'", publish)
+        self.assertIn("needs.web_syntax.result == 'success'", publish)
+        for route, result in (("build", "success"), ("prebuilt", "skipped")):
+            with self.subTest(route=route):
+                self.assertIn(f"needs.web_syntax.outputs.route == '{route}' && "
+                              f"needs.build.result == '{result}'", publish)
+        self.assertLess(publish.index("restore_annotated_tag.py"), publish.index("publish_tag.py"))
+
     def test_workflow_restores_tag_in_each_tag_job_and_keeps_manual_pages_route(self):
         workflow = (release.ROOT / ".github/workflows/build_dongle_m.yml").read_text()
         self.assertEqual(workflow.count("restore_annotated_tag.py"), 4)
